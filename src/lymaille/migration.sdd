@@ -137,10 +137,9 @@ Tasks:
     de rédaction ci-dessous.
     Arbitré 2026-11-23 : `Must` amendé (amendement du 2026-11-22, cinq entrées, ordre après `m20261114`), deux `Scenario` ajoutés, libellé de la case corrigé
     (`après m20261114_000001_lymaille_session_events`). Les tests existants portent déjà le `Then` réel de chacun. La case est close.
-    [?] (validator) Prose obsolète des specs parentes, hors cycle : ../migration/mod.sdd dit « trois entrées » (cinq désormais) et le Scenario
-    d'ordre de /src/migration/m20260930_000001_index_api_tokens_subject.sdd « deux de plus … de quatre à huit » (cinq de plus désormais) —
-    ratification en bloc comme `5755d1d` (#73/#81) ou amendement des deux specs au passage ? Choix provisoire : rien touché, les tests alignés
-    portent la vérité.
+    Arbitré 2026-11-23 (développeur principal) : la prose obsolète des specs parentes est **amendée** — ../migration/mod.sdd (« trois entrées » → cinq, liste nommée) et le
+    Scenario d'ordre de /src/migration/m20260930_000001_index_api_tokens_subject.sdd (« deux de plus … de quatre à huit » → cinq de plus, de quatre à onze) ; les tests alignés
+    portaient déjà la vérité.
 
 Done when:
   Les `Scenario` sont verts sous `lymaille` ; la spec est relue et approuvée avant ./migration.rs.

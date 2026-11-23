@@ -8,7 +8,7 @@ l'identité de celui qui le regarde.
 
 ## Scope and Non-goals
 
-- **Ouverte le 2026-11-03**, rien n'est implémenté ni spécifié ; lot non fixé. Sous la feature `lymaille` (donc `db`).
+- **Ouverte le 2026-11-03**, spécifiée et réalisée (voir « SpecDD Realization »). Sous la feature `lymaille` (donc `db`).
 - Couvre le registre des modules d'hôte, leur contrôle d'autorité, l'exécuteur de script.
 - **Non-goal :** les widgets, tableaux de bord et pages de l'application `vanyline` ; le rendu de l'interface ; toute interprétation de HTML ou de code
   exécutable fourni par un LLM (l'application ne reçoit que des descriptions déclaratives).
@@ -89,7 +89,7 @@ peut accorder que ce que son propriétaire peut utiliser), `FR-10` (identité du
 
 ## SpecDD Realization
 
-Aucune.
+Réalisée : `SpecDD /src/lymaille/host_module.sdd`, `/src/lymaille/script_runner.sdd` (tâches closes, validées le 2026-11-11), avec `/src/lymaille/host.sdd` et `/src/lymaille/mod.sdd` pour le câblage.
 
 ## Acceptance Criteria
 

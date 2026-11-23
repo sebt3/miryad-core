@@ -49,8 +49,9 @@ Must:
     en tête (ordre inverse, règle ci-dessous inchangée).
   **Amendement 2026-11-02 (`lymaille`)** : sous `#[cfg(feature = "lymaille")]`, @migrations **ajoute en fin de liste** (après les entrées
     `matrix` éventuelles, jamais avant une entrée existante) les migrations rendues par `crate::lymaille::migrations()`
-    (`../lymaille/migration.sdd` ; trois entrées depuis la migration de provenance du 2026-11-13, `m20261103_000001_create_lymaille_tables`
-    puis `m20261104_000001_lymaille_lot2`, puis `m20261113_000001_lymaille_provenance`) : le module garde ses migrations hors de `src/migration/`,
+    (`../lymaille/migration.sdd` ; cinq entrées depuis la migration de provenance des toolsets du 2026-11-22, `m20261103_000001_create_lymaille_tables`
+    puis `m20261104_000001_lymaille_lot2`, `m20261113_000001_lymaille_provenance`, `m20261114_000001_lymaille_session_events`
+    et `m20261122_000001_lymaille_toolset_provenance`) : le module garde ses migrations hors de `src/migration/`,
     l'hôte les assemble ici. Même table de suivi `seaql_migrations_miryad_core` ; `down` les défait en tête (ordre inverse).
     Écart consigné (2026-11-03, remonté) : sous `lymaille`, un `down` complet traverse le `down` du lot 1 lymaille, qui dropperait
     strictement ses tables internes `context_types`/`contexts` supprimées par le `up` du lot 2 — la remontée au-delà du lot 2

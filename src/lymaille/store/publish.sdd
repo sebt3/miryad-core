@@ -60,7 +60,7 @@ Tasks:
   [x] Tests d'abord (SQLite mémoire, migrations appliquées, aucun utilisateur en base), un test par `Scenario`, puis ./publish.rs. Après ../migration.sdd et ../definitions/{agent,context_type,catalog_context}.sdd (colonnes
     Validé 2026-11-15 (batterie complète verte — hors `lymaille-pg`, feature non déclarée, tâche #81 lot 2 ; relecture `spec-dd` + batterie tenue par le primary). 8 tests de Scenario (rouges d'abord sur stub `Store("publish: non implémenté")`), puis ./publish.rs.
     `managed_*`).
-  [ ] Migration `lymaille` 0.4.0 (2026-11-22, DSD `miryad-core/lymaille#DEC-32`, arbitrages `OI-14`) : `ensure_toolset` ; tests d'abord (les mêmes cas que `ensure_agent` : création, rejeu `Unchanged`, mise à jour sur version supérieure, `Skipped(Modified)`, `Skipped(Unmanaged)`, préfixe `H_` refusé), puis ./publish.rs. Après ../migration.sdd (tâche de migration `m20261122_000001`, colonnes `managed_*` sur `catalog_toolsets`) et ../definitions/toolset.sdd (`check_toolset`).
+  [x] Migration `lymaille` 0.4.0 (2026-11-22, DSD `miryad-core/lymaille#DEC-32`, arbitrages `OI-14`) : `ensure_toolset` ; tests d'abord (les mêmes cas que `ensure_agent` : création, rejeu `Unchanged`, mise à jour sur version supérieure, `Skipped(Modified)`, `Skipped(Unmanaged)`, préfixe `H_` refusé), puis ./publish.rs. Après ../migration.sdd (tâche de migration `m20261122_000001`, colonnes `managed_*` sur `catalog_toolsets`) et ../definitions/toolset.sdd (`check_toolset`).
     Écrit 2026-11-23 (implementer ; validator PASS statique + batterie complète 17+17 + fmt + `cargo tree` verts, 35 OK, aucun FAIL) : @ensure_toolset livrée —
     @check_toolset importé (jamais dupliqué), ordre contenu puis préfixe comme les hooks, `INSERT … ON CONFLICT DO NOTHING`, `decider`/`empreinte`/`tracer`
     partagés sans changement des trois `ensure_*` existants (leurs 8 tests inchangés au bit près) ; 7 tests au `Then` réel (Created avec version hôte et
@@ -68,14 +68,13 @@ Tasks:
     avec zéro ligne, empreinte non crue) ; rouge d'abord démontré (stub `Store`). La case reste `[ ]` sur l'écart ci-dessous.
     Arbitré 2026-11-23 (parité stricte avec les hooks) : `classify(…)` n'est plus propagé par `?` dans @ensure_toolset — tout nom hors catalogue, préfixe
     de mauvaise casse (`g_git`/`h_git`) compris, rend `InvalidDefinition` ; test `ensure_toolset_prefixe_de_mauvaise_casse_est_une_definition_invalide`
-    (rouge d'abord : `MRD-LYMAILLE-003`, puis vert). La case reste `[ ]` : voir ./migration.sdd.
-    [?] Lecture des `managed_*` de `catalog_toolsets` par requête `sea_query` sur la clé (relire_toolset) : le `Model` de ../definitions/toolset.rs n'expose
-    pas ces colonnes (amendement #73 jamais posé sur cette entité) et l'élargir toucherait la surface REST/TS de la ressource, hors `Owns` de la tâche.
-    Options : amender ../definitions/toolset.sdd pour la parité des quatre entités, ou acter la lecture brute comme forme durable (documentée dans le
-    doc-comment ; fenêtre de course couverte par la garde `managed_digest`). Recommandation du validator : les deux sont défendables, amender `toolset.sdd`
-    est un choix d'arbitrage (surface REST/TS) pas une correction. Choix provisoire : lecture brute conservée.
-    [?] Branche « ligne gérée disparue entre les deux lectures » de relire_toolset → `Store`, sans équivalent dans les trois autres `relire_*` (qui rendent
-    `None`) : acceptable tel quel ? Choix provisoire : conservée (échec fermé).
+    (rouge d'abord : `MRD-LYMAILLE-003`, puis vert). La dépendance ./migration.sdd est close (arbitré 2026-11-23).
+    Arbitré 2026-11-23 (développeur principal) : la lecture des `managed_*` de `catalog_toolsets` par requête `sea_query` sur la clé (relire_toolset) est la **forme
+    durable** — le `Model` de ../definitions/toolset.rs n'expose pas ces colonnes et ne les exposera pas (surface REST/TS de la ressource inchangée) ; la forme est
+    documentée dans le doc-comment de `relire_toolset`, la fenêtre de course est couverte par la garde `managed_digest`. Asymétrie assumée avec les trois autres
+    entités, qui lisent leurs `managed_*` par le `Model`.
+    Arbitré 2026-11-23 (développeur principal) : la branche « ligne gérée disparue entre les deux lectures » de relire_toolset rend `Store` (échec fermé), là où les
+    trois autres `relire_*` rendent `None` ; asymétrie conservée : une suppression concurrente est une anomalie, pas un chemin normal.
 
 Done when:
   Les `Scenario` sont verts sous `lymaille` ; la spec est relue et approuvée avant ./publish.rs.

@@ -7,7 +7,7 @@ et les effets de bord d'une ressource se décident **à la sauvegarde**, par RES
 
 ## Scope and Non-goals
 
-- **Ouverte le 2026-11-03**, **Open Issues soldés le 2026-11-11** (séance de questions) ; rien n'est implémenté ni spécifié (les specs `src/**/*.sdd` suivent). Hors lot 2 de `miryad-core/lymaille`. **Lot 3 de `miryad-core`, avant `miryad-core/scripts-hote`** (arbitrage du
+- **Ouverte le 2026-11-03**, **Open Issues soldés le 2026-11-11** (séance de questions) ; **spécifiée et réalisée le 2026-11-11** (voir « SpecDD Realization »). Hors lot 2 de `miryad-core/lymaille`. **Lot 3 de `miryad-core`, avant `miryad-core/scripts-hote`** (arbitrage du
   2026-11-05, user instruction : le changement transversal du trait d'abord ; vanyline peut en attendant passer par un module hôte pour les actions Kubernetes). Les quatre
   Open Issues ont été tranchés en atelier le 2026-11-11 (`DEC-2` à `DEC-5`).
 - Concerne le trait `MiryadResource` et la séquence d'appel des hooks de `rest::core` et du handler MCP. Les politiques d'accès
