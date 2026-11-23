@@ -283,6 +283,16 @@ Tasks:
     Arbitré (2026-11-23, développeur principal) : budget live **5 s** (le 500 de Palpo est mesuré à 0,0 s), 10 s conservé en unitaire (plafond anti-hang) — tâche J2.
     Arbitré (2026-11-23, développeur principal) : le `Must` est **amendé** — la règle d'échec de récupération est @fetch_failure, dont `from_fetch_error` et `from_edit_error` délèguent (sémantique identique).
   [ ] Tâche J2 (arbitré le 2026-11-23, issue des `[?]` de la tâche J) : dans ../../tests/matrix_live.rs (`#[ignore]`) — (1) budget live de `relation_to_unknown_event_fails_fast` ramené de 15 s à **5 s** ; (2) correction du commentaire du cas (e) : « un 403 ou un 203 ferait échouer ce test » est faux (`from_fetch_error` traduit tout `Fetch` non retryable en `EventNotFound`, un 403 passe par `RoomUnavailable` puis `EventNotFound`) — seul un succès 2xx le ferait échouer ; réécrire en une ligne exacte. Aucun test ajouté, aucun changement de code de production. À l'exécution réelle (avec la tâche J) : consigner le statut HTTP réel vu par Palpo. Fichier : ../../tests/matrix_live.rs (déjà dans `Can modify`). Après la tâche J.
+    Exécutable ici : budget 15 s → 5 s fait (constante `UNKNOWN_RELATION_BUDGET` et message `.expect`) ; le volet « commentaire du cas (e) »
+    est **sans objet en réécriture** — le commentaire faux a déjà été supprimé par le commit J (`f443e18`) et le bloc actuel est exact sur le
+    chemin Fetch testé. Validé 2026-11-23 (validator PASS partie exécutable : diff réduit à 2 lignes du banc `#[ignore]`, 10 s unitaire
+    conservé, batterie 17 tests + 17 clippy + fmt + 10 contrôles `cargo tree` verts). La case reste `[ ]` : exécution réelle due contre Palpo
+    (consigner le statut HTTP vu avec le budget 5 s), comme la tâche J.
+    [?] Le validator : au bullet `Reply` du commentaire du cas (e), la parenthèse « toute autre erreur non retryable devenant `EventNotFound` »
+    déborde d'un cheveu sur les chemins non-Fetch (`ReplyError::{Deserialization, StateEvent}` rendent `Sdk`) — irréaliste dans le cas testé
+    (identifiant inconnu ⇒ chemin Fetch seul). Resserrer (« seul un 2xx ferait échouer ») ou garder comme résumé ? choix provisoire : gardé tel quel.
+    [?] Le validator : le rejeu réel avec budget 5 s (jamais joué) est à faire en même temps que le rejeu de la tâche J, pour clore les deux
+    cases d'un coup et consigner le statut HTTP. choix provisoire : attendu.
   [x] Tâche K (arbitré le 2026-11-22) : documenter dans la doc de `import_session` (./client.rs) l'absence de rafraîchissement du jeton d'accès (401 `M_UNKNOWN_TOKEN` après expiration, 300 s côté MAS) et le renvoi vers `login_with_device_code` ; documentation seule, sans test.
     Validé 2026-11-22 (validator PASS : diff limité au doc-comment de `import_session`, batterie complète 17+17 + fmt + 8 contrôles `cargo tree`
     verts, zéro warning clippy et rustdoc sur ./client.rs ; l'hypothèse `client_id` de `matrix#OI-1` n'est pas affirmée dans la doc, constat seul).

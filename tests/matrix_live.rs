@@ -87,7 +87,7 @@ const OWN_MESSAGE_WAIT: Duration = Duration::from_secs(8);
 
 /// Délai maximal accordé à un `send` vers un événement inconnu (tâche J, `matrix#OI-7` (b)) :
 /// la vérification de racine est une requête unique, jamais la retente prolongée d'un 500.
-const UNKNOWN_RELATION_BUDGET: Duration = Duration::from_secs(15);
+const UNKNOWN_RELATION_BUDGET: Duration = Duration::from_secs(5);
 
 /// Paramètres lus dans l'environnement. `Debug` absent : la session contient des jetons.
 struct Live {
@@ -636,7 +636,7 @@ async fn relation_to_unknown_event_fails_fast() {
     })
     .await
     .expect(
-        "un fil vers une racine inconnue doit rendre la main en moins de 15 s (tâche J, \
+        "un fil vers une racine inconnue doit rendre la main en moins de 5 s (tâche J, \
              jamais de retente prolongée du 500 de Palpo)",
     );
     println!(
