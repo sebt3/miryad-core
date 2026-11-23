@@ -1,7 +1,7 @@
 //! `PgEventRelay` — relais d'événements entre répliques par LISTEN/NOTIFY PostgreSQL
 //! (`src/lymaille/interactive/pg_relay.sdd`, DSD `FR-11`, `DEC-31`, issue #81 lot 2).
 //!
-//! L'implémentation partagée de la couture [`EventRelay`] (./hub.sdd) : les messages que le hub
+//! L'implémentation partagée de la couture `EventRelay` (./hub.sdd) : les messages que le hub
 //! publie (événements, curseurs, `Missed`, commandes `Cancel` et `Close`) partent par
 //! `pg_notify` sur un canal unique de la base de l'application et sont reçus par chaque
 //! réplique qui y écoute (`LISTEN`) — un abonné SSE d'une réplique voit ainsi les événements
