@@ -859,9 +859,12 @@ mod tests {
         let max_age: u64 = max_age_raw
             .parse()
             .expect("`Max-Age` numérique terminal, sans `;` finale");
+        // `Max-Age = exp - t1` côté handler, `t1 <= now_secs()` lu ici : la valeur vaut `expected`
+        // ou `expected + 1` si la seconde bascule entre les deux lectures. Borne haute : la durée
+        // de vie posée par le helper (`exp = now + 3600`, horloge lue avant l'émission).
         let expected = exp - now_secs();
         assert!(
-            (expected.saturating_sub(1)..=expected).contains(&max_age),
+            (expected..=3600).contains(&max_age),
             "Max-Age {max_age} aligné sur l'`exp` du jeton ({expected})"
         );
         assert_eq!(
