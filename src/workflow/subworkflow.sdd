@@ -150,10 +150,9 @@ Tasks:
     l'impose pas ; si besoin, passer par un champ optionnel `inputs` du `config` du step copié dans la
     `config` des steps racine enfants, pas par un nouveau canal Restate. Non bloquant pour
     l'implémentation. À arbitrer par Sébastien.
-  [ ] [reporté, approuvé 2026-10-04 : prochaine livraison, non bloquant] **Branche de repli sur échec d'enfant** (#26, point « propagation d'échec ») : v1 = l'échec de
-    l'enfant fait échouer le parent. Une sortie exposant l'échec (`{"error": ...}`) pour une branche de
-    repli demande un contrat d'échec dans ./interpreter.sdd (aujourd'hui : tout `Err` interrompt le
-    run). Non bloquant ; à rouvrir sur besoin.
+  [ ] **Branche de repli sur échec d'enfant** (#26, point « propagation d'échec », reportée le 2026-10-04, **livrée dans la 0.5.0** — arbitré le 2026-11-23, DSD `workflow` `FR-22`, `DEC-16`) : aucun code dans ce fichier — l'échec de l'enfant est déjà une erreur terminale du step parent ; le contrat d'échec
+    vit dans ./definition.sdd (`on_failure` sur le step `subworkflow` du parent) et ./interpreter.sdd (`settle`). Cette case se ferme avec la tâche « Intégration AC-18 » de ./interpreter.sdd, dont le cas (2) fait échouer un enfant sous `on_failure: continue`. Le comportement par défaut
+    est inchangé : sans `on_failure`, l'échec de l'enfant fait échouer le parent (test `subworkflow_echec_enfant_fait_échouer_le_parent_message_conservé`).
   [x] T6b (2026-11-02, lot 0 de `dsd/miryad-core/lymaille.md`, `FR-10`, `DEC-12`) : **Autorisation / droits du déclencheur** (#26, case reportée du 2026-10-04) : l'enfant hérite de l'identité du
     déclencheur du parent par `run_child_dag` (./durable.sdd, T6a), sans que le `config` du step `subworkflow` puisse la fixer ni la
     changer. Intégration `#[ignore]` : un parent déclenché avec `trigger = Some("sub-42")` fait rendre `sub-42` à un kind de fixture du

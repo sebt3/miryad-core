@@ -178,6 +178,7 @@ Tasks:
     reporté : correction de doc-comment dans ../store/catalog.rs (second `unwrap_or_default()` de la branche update, :252), à faire avec la prochaine tâche sur ce fichier.
     Piège amont (lymaille 0.3.0, relevé au cycle #72) : avertissements macro `ts-rs` « failed to parse this attribute » sur les alias de lecture `main`/`project` ; trois attributs `alias` dans les sources 0.3.0 (`agents/definition.rs:23`, `agents/provider.rs:23`, `toolsets/toolset_context.rs:24`), non rendus dans les `.ts` (les clés écrites font le contrat). Hors de nos fichiers, non masqués. Le validator en a relevé 12 à la compilation : ce comptage n'est pas recalculé ici.
 
+  [ ] Modules amont (arbitré le 2026-11-23, DSD `lymaille` `DEC-34`) : ./mod.rs déclare `pub mod upstream;` et ré-exporte à plat `upstream::UpstreamModules` ; le test de chemins plats l'ajoute à la liste, rouge d'abord ; amendement du `Must` (liste plate) en même temps. Après ./upstream.sdd, même branche `feat/upstream`. Fichiers : ./mod.rs et le test de chemins plats de la crate.
 Done when:
   Les `Scenario` sont verts ; `cargo build --no-default-features --features lymaille` et `--all-features` compilent sans
     avertissement ; la spec est relue et approuvée avant ./mod.rs.

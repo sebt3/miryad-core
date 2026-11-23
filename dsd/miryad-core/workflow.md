@@ -186,6 +186,16 @@ S'appliquent `miryad-core#CON-1` (bibliothèque, pas déployable), `miryad-core#
     - **Realized by:** SpecDD /src/workflow/predicate.sdd, SpecDD /src/workflow/definition.sdd, SpecDD /src/workflow/interpreter.sdd
     - **Verified by:** `AC-17`
 
+- **FR-22 - MUST:** Un step peut porter une **politique d'échec** `on_failure` (`"fail"` par défaut, jamais réécrit ; `"continue"`). Avec `"continue"`, un échec **terminal** du
+  step (échec du kind, d'un run enfant `subworkflow`, profondeur maximale dépassée, `config` de step invalide) n'interrompt plus le run : le step compte comme **terminé** avec la
+  sortie `{"error": {"message": <texte de l'échec>}}`, présente dans la table de sortie du run, et ses dépendants **s'exécutent** (pas de propagation d'ignorance, ils lisent cette
+  sortie). Un dépendant décide de sa branche par son propre `when` (repli : `{step, path: "/error", op: "exists"}`). Un échec transitoire reste rejoué par Restate et n'atteint jamais
+  cette politique ; un DAG invalide reste refusé en `400` avant tout step. Un step ignoré par `when` n'a pas échoué : la politique ne s'applique pas. La décision est une fonction
+  pure du résultat journalisé : rejeu identique après crash (`NFR-1`).
+    - **Source:** issue #26 (point « propagation d'échec », reporté le 2026-10-04) ; user instruction, 2026-11-23 (arbitrage : champ sur tout step, sortie `{"error": {"message"}}`, aval exécuté, tous les échecs terminaux)
+    - **Realized by:** SpecDD /src/workflow/definition.sdd, SpecDD /src/workflow/interpreter.sdd, SpecDD /src/workflow/mod.sdd
+    - **Verified by:** `AC-18`
+
 ## Constraints
 
 - **CON-1 - MUST:** Le fan-out d'une couche passe par `ctx.request(...).call()` poussé dans un
@@ -415,6 +425,22 @@ S'appliquent `miryad-core#CON-1` (bibliothèque, pas déployable), `miryad-core#
       construisent par littéral, API instable avant 1.0).
     - **Source:** user instruction, 2026-11-18
 
+- **DEC-16 - Politique d'échec `on_failure` : champ générique, sortie d'erreur, aval exécuté (2026-11-23)**
+    - **Context:** tout `Err` de step interrompt le run (premier échec de couche, `interpreter.sdd`) ; le seul contournement était d'encapsuler l'échec dans le kind lui-même
+      (`on_fail: "continue"` de `systemone`). Le besoin (#26, « branche de repli sur échec d'enfant ») est qu'un DAG parent puisse décider d'un repli quand un `subworkflow` échoue,
+      sans que chaque kind réinvente la convention.
+    - **Decision:** un champ `on_failure` sur `StepDefinition` (`fail` par défaut, `continue`), vrai pour tous les kinds. Un échec terminal absorbé devient la sortie
+      `{"error": {"message": ...}}` ; le step est terminé (jamais ignoré), ses dépendants s'exécutent et lisent l'erreur, le repli se déclare avec un `when` `exists` sur `/error`
+      (aucun nouvel opérateur). Sont absorbés tous les échecs terminaux du step, y compris une `config` de step invalide : un `on_failure: "continue"` masque donc aussi une
+      erreur de définition, qu'on retrouve dans `error.message` (contrepartie assumée, documentée).
+    - **Alternatives:** option dans le seul `config` du `subworkflow` (écarté : deux contrats d'échec dans le même moteur) ; dépendants ignorés par propagation (écarté : le repli
+      lirait un `null`, sans le message) ; objet d'erreur plus riche `message`/`kind`/`step` (écarté : contrat figé pour un besoin non exprimé, l'objet reste ouvert) ; ne viser que les
+      échecs d'exécution (écarté : exige de classer chaque cause de `StepError`).
+    - **Consequences:** `StepDefinition` gagne un quatrième champ (`on_failure`, cassure assumée pour les hôtes qui la construisent par littéral, API instable avant 1.0) ; `OnFailure`
+      est ré-exporté à plat ; l'interpréteur absorbe l'`Err` d'un step `continue` sans interrompre la couche ; le kind `subworkflow` ne change pas (l'échec de l'enfant est déjà une
+      erreur terminale du step parent) ; aucune migration, un DAG sans le champ se relit et se réécrit à l'identique.
+    - **Source:** user instruction, 2026-11-23
+
 ## Operations and Resilience
 
 - **Rollout :** `force: true` (CON-2) peut, selon l'OpenAPI de l'admin API de Restate, laisser des invocations en cours
@@ -484,6 +510,9 @@ leurs clients (TBD).
 - **AC-17:** Un DAG `A → B → C` où `A` déclare l'export `verdict` (`/v`) et `C`, qui ne dépend que de `B`, porte `when: {export: verdict, op: eq, value: "ok"}` :
   `C` s'exécute quand `A` rend `{"v":"ok"}` et est ignoré avec `{"v":"ko"}` ; si `A` est ignoré, l'export est absent, le `when` de `C` est faux et un `C` sans
   `when` s'exécute (aucune propagation). Un `when` qui lit un export déclaré par un step qui n'est pas un ancêtre, ou par deux steps, est refusé à la création.
+- **AC-18:** Un DAG `A → B`, `A → C` où `A` porte `on_failure: "continue"`, `B` porte `when: {step: A, path: "/error", op: "exists"}` (repli) et `C` porte `when: {step: A, path: "/v", op: "eq", value: "ok"}`
+  (nominal) : quand `A` échoue (kind en échec terminal, ou `subworkflow` dont l'enfant échoue), le run se termine en **succès**, la table de sortie porte `{"A": {"error": {"message": ...}}}`, `B` s'exécute et
+  `C` est ignoré ; quand `A` rend `{"v": "ok"}`, `C` s'exécute et `B` est ignoré. Le même DAG sans `on_failure` sur `A` interrompt le run sur l'échec de `A`, comme avant.
 
 - **AC-8:** Reprise sur crash du service en milieu de couche sans rejeu des steps journalisés.
     - **Verification:** par la méthode du spike du 2026-09-22 (tuer le processus, le relancer, vérifier). Les tests

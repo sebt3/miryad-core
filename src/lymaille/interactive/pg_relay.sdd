@@ -55,6 +55,7 @@ Tasks:
   [x] Déclaration et ré-export dans ./mod.rs ; test d'import étendu d'abord. Même cycle que la tâche précédente.
     Validé 2026-11-15 (batterie COMPLÈTE verte `BATTERY_FAIL=0`, `lymaille-pg` comprise ; relecture `spec-dd` + batterie tenue par le primary). `pub mod pg_relay;` gated + ré-export, témoin ajouté au test des chemins plats (rouge d'abord).
 
+  [ ] Cycle I8 (arbitré par le développeur principal le 2026-11-23, repris de la case I8 de ../../workflow/client.sdd ; même règle que I7 : lien converti en texte inline, item reste privé ; documentation seule, sans test) : la doc de @PgEventRelay (./pg_relay.rs:4) cite [`EventRelay`] dont la cible (./hub.rs) n'est pas ré-exportée à plat — `cargo doc --all-features --no-deps` relève « unresolved link to `EventRelay` » ; convertir le lien en texte inline (`EventRelay`), sans changer le sens. Preuve : `cargo doc --all-features --no-deps` sans ce warning, batterie clippy `lymaille-pg` verte. Fichier : ./pg_relay.rs seul.
 Done when:
   Les `Scenario` sont verts (ceux qui exigent PostgreSQL contre un serveur réel) ; la batterie de `/AGENTS.md` est verte sur toutes ses combinaisons, y compris la nouvelle ; la spec est relue et approuvée avant ./pg_relay.rs.
 

@@ -63,11 +63,15 @@ References:
 
 Must:
   `StepDefinition` — struct `pub`, `#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]`,
-    sept champs `pub` : `id: @String`, `depends_on: @Vec<@String>`, `kind: @String`,
+    huit champs `pub` : `id: @String`, `depends_on: @Vec<@String>`, `kind: @String`,
     `config: @serde_json::Value`, et (amendement 2026-11-18, issue #84, DSD `workflow` `FR-20`) `when: @Option<@Predicate>`
     (`#[serde(default, skip_serializing_if = "Option::is_none")]` : condition d'exécution, ./predicate.sdd) et `run_if_skipped: @bool`
     (`#[serde(default, skip_serializing_if = "std::ops::Not::not")]` : le step s'exécute même si l'une de ses dépendances a été ignorée, ./interpreter.sdd) —
     et (amendement 2026-11-18, issue #85, DSD `workflow` `FR-21`) `exports: @BTreeMap<@String, @String>` (`#[serde(default, skip_serializing_if = "BTreeMap::is_empty")]` : nom d'export → pointeur JSON RFC 6901 dans la sortie du step, `""` pour la sortie entière ; `BTreeMap` pour un ordre déterministe) — un DAG écrit sans ces trois champs reste lisible à l'identique et se réécrit sans eux. Aucune validation portée par le type lui-même — n'importe quel
+    — et (amendement 2026-11-23, issue #26, DSD `workflow` `FR-22`, `DEC-16`) `on_failure: @OnFailure` (`#[serde(default, skip_serializing_if = "OnFailure::is_fail")]` : politique d'échec du step, ./interpreter.sdd ; `fail` par défaut, jamais réécrit).
+    `OnFailure` — enum `pub`, `#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]`, `#[serde(rename_all = "lowercase")]`, deux variantes : `Fail` (`#[default]`) et `Continue` ;
+    `OnFailure::is_fail(&self) -> bool` (`pub(crate)`, pour `skip_serializing_if`). Une valeur de texte inconnue est une erreur de désérialisation (aucune tolérance : `"retry"` ou `"Continue"` sont refusés). `validate_dag` ne change pas :
+    `on_failure` n'est jamais une erreur structurelle.
     `StepDefinition` isolé est constructible, seule la liste complète d'un DAG est validable
     (`validate_dag`).
   `DagSteps` — struct `pub` tuple à un champ `pub`, `DagSteps(pub @Vec<StepDefinition>)`,
@@ -192,7 +196,8 @@ Depends on:
   @std::sync::OnceLock — cellule `POLICY`, aucune dépendance externe
 
 Exposes:
-  `StepDefinition` — struct `pub`, sept champs `pub` (amendements 2026-11-18, `when`, `run_if_skipped` et `exports`)
+  `StepDefinition` — struct `pub`, huit champs `pub` (amendements 2026-11-18, `when`, `run_if_skipped` et `exports` ; 2026-11-23, `on_failure`)
+  `OnFailure` — enum `pub`, `Fail` (défaut) ou `Continue` (amendement 2026-11-23)
   `DagSteps` — struct `pub`, un champ `pub` (tuple)
   `validate_dag` — `pub(crate) fn validate_dag(steps: &[StepDefinition]) -> Result<(), WorkflowError>`
   `WorkflowPolicy` — struct `pub`, deux champs `pub`, `Default`
@@ -323,6 +328,7 @@ Tasks:
   [x] Exports nommés (issue #85, arbitré le 2026-11-18, DSD `workflow` `FR-21`) : `StepDefinition` gagne `exports`, `validate_dag` les étapes 6 et 7 ; tests d'abord (les `Scenario` « export… » ci-dessous, rouges avant le code), puis ./definition.rs ; les littéraux `StepDefinition` des mêmes fichiers que la tâche `when` (./definition.rs, ./interpreter.rs, ./client.rs, `../../tests/workflow_restate.rs`) reçoivent `exports: std::collections::BTreeMap::new()` sans autre modification de leurs assertions. Après ./predicate.sdd. Périmètre : ./definition.rs, et pour les littéraux seulement ./interpreter.rs (tests), ./client.rs (tests), `../../tests/workflow_restate.rs`.
     Validé 2026-11-18 (implementer Qwen `qwen3.8-flash-next`, validator Sonnet GO, batterie 17+17, fmt, `cargo tree`, `specdd lint` verts ; ni PostgreSQL ni serveur Restate réels) ; mutations rouges (contrôle d'ancêtre retiré, unicité retirée, `skip_serializing_if` retiré) ; calcul des ancêtres itératif, sans récursion ; ordre des erreurs inchangé pour les DAG sans `when` ni `exports`.
 
+  [ ] Politique d'échec `on_failure` (issue #26, arbitré le 2026-11-23, DSD `workflow` `FR-22`, `DEC-16`) : `OnFailure` et le champ `on_failure` de `StepDefinition` (voir le `Must`) ; tests d'abord (les `Scenario` « on_failure… » ci-dessous, rouges avant le code), puis ./definition.rs. Aucun changement de `validate_dag`. **Les littéraux `StepDefinition { … }` de ./client.rs, ./interpreter.rs et de ../../tests/workflow_restate.rs ne compilent plus** : ils sont complétés (`on_failure: OnFailure::default()`) par les tâches « Politique d'échec » de ./client.sdd et ./interpreter.sdd ; ces tâches (dans l'ordre : ici, ./client.sdd, ./interpreter.sdd, ./mod.sdd) s'exécutent dans une branche `feat/on-failure`, un seul commit vert à la fin (même protocole que la tâche L0 de /miryad-core.sdd). Fichier : ./definition.rs seul.
 Done when:
   Les `Scenario` ont chacun un test nommé distinct et vert, sur la feature `workflow`.
   ./error.sdd (amendée) est approuvée avant ou avec cette spec.
@@ -491,3 +497,23 @@ Scenario: un DAG sans exports garde son JSON (#85)
   Given un DAG écrit sans le champ `exports`
   When il est désérialisé puis resérialisé
   Then le JSON est identique et `exports` est vide
+
+Scenario: un DAG sans on_failure garde son JSON (#26)
+  Given un DAG écrit comme avant l'amendement (aucun champ `on_failure`)
+  When il est désérialisé puis resérialisé
+  Then le JSON est identique, `on_failure` vaut `OnFailure::Fail` et n'est jamais réécrit
+
+Scenario: on_failure continue se lit et se réécrit (#26)
+  Given un step portant `"on_failure": "continue"`
+  When il est désérialisé puis resérialisé
+  Then `on_failure` vaut `OnFailure::Continue` et le JSON réécrit contient `"on_failure":"continue"`
+
+Scenario: une valeur d'on_failure inconnue est refusée (#26)
+  Given un step portant `"on_failure": "retry"` (puis `"Continue"`, majuscule)
+  When il est désérialisé
+  Then la désérialisation échoue, aucune valeur par défaut n'est substituée
+
+Scenario: on_failure n'est jamais une erreur structurelle (#26)
+  Given un DAG valide dont un step porte `on_failure: continue` et dont un dépendant lit `/error` par `when`
+  When `validate_dag` est appelé
+  Then `Ok(())` (la lecture de `/error` est un `when` ordinaire sur une dépendance directe)

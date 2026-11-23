@@ -109,13 +109,13 @@ Must:
     Option<&EventId>) -> RoomMessageEventContent` qui pose la relation `m.thread` (cible du repli : `latest`, sinon `root`,
     avec `is_falling_back: true`) ; aucune requête réseau. `Reply` : l'événement visé est **récupéré** par
     `Room::make_reply_event` (`Reply { enforce_thread: Unthreaded }`), ce qui produit `m.in_reply_to` et les mentions.
-    Une erreur de cette récupération est traduite par `fn from_fetch_error`: retryable (429, 5xx, réseau) → conservée ;
+    Une erreur de cette récupération est traduite par la règle commune @fetch_failure (dont `from_fetch_error` et `from_edit_error` délèguent, amendement 2026-11-23) : retryable (429, 5xx, réseau) → conservée ;
     sinon @MatrixError::EventNotFound(identifiant de l'événement visé) ; `ReplyError::{Deserialization, StateEvent}` →
     @MatrixError::Sdk. La relation fonctionne telle quelle dans une salle chiffrée (le chiffrement est transparent,
     `Purpose`).
     - Arbitré par le développeur principal le 2026-11-22 (`matrix#OI-7`, point (b), après la mesure de Palpo : 500 immédiat, le SDK retente
       plus de 300 s) : `Thread` **vérifie la racine avant l'envoi** (une requête de récupération de l'événement `root`, la même que celle de
-      `Reply`, via `from_fetch_error`) ; racine inconnue → @MatrixError::EventNotFound(racine), sans envoi. La relation reste construite à la main
+      `Reply`, via @fetch_failure) ; racine inconnue → @MatrixError::EventNotFound(racine), sans envoi. La relation reste construite à la main
       (honore `latest`, `apply_thread` inchangée) ; `latest` n'est pas vérifié. Voir la tâche J.
     - Arbitré par Sébastien le 2026-11-16 : `Reply` ne forme **pas** de fil, même si l'événement visé est dans un fil
       (`EnforceThread::Unthreaded`, conforme à l'issue : « sans fil ») ; pour rester dans un fil l'hôte utilise `Thread`.
@@ -240,11 +240,7 @@ Tasks:
     `send` à six paramètres, `parse_relation` avant tout réseau (3 cas mal formés → `InvalidId`, `MRD-MATRIX-005`, prouvés sans
     homeserver) ; `from_fetch_error` : 404 → `EventNotFound` portant l'identifiant visé, 429 retryable conservée, autres → `Sdk` ;
     4 tests ajoutés, 1 adapté ; appelants à `None` (les vraies valeurs viennent en M1/G).
-    - [?] **choix consigné (Must, `matrix#OI-7` point (b)) :** `Thread` construit sa relation à la main (`Thread::plain`, aucune
-      requête) et ne détecte pas une racine inconnue du serveur ; `Reply` passe par `Room::make_reply_event` (une requête, erreur
-      typée → `EventNotFound`) et ne forme pas de fil (`EnforceThread::Unthreaded`, `AddMentions::Yes`). Choix retenu, conforme à
-      l'arbitrage du 2026-11-16 ; la mesure du comportement de Palpo pour une relation vers un événement inconnu reste attendue de la
-      tâche D bis.
+    - Choix consigné, **supplanté** (2026-11-23) : `Thread` ne construisait la relation qu'à la main sans détecter une racine inconnue ; l'arbitrage du 2026-11-22 (`matrix#OI-7` (b), tâche J) fait vérifier la racine avant l'envoi. `Reply` reste via `Room::make_reply_event` (une requête, erreur typée → `EventNotFound`), sans former de fil.
   [x] Tâche G (2026-11-16, `matrix#FR-10`) : `edit` et sa traduction d'erreurs — tests d'abord (identifiants mal formés sans réseau),
     puis ./client.rs. Après la tâche F. La partie qui parle au serveur (remplacement effectivement affiché, `NotAuthor`,
     événement inconnu, salle chiffrée) n'est prouvée que par le test live.
@@ -252,11 +248,8 @@ Tasks:
     arbitré 2026-11-16), validations avant réseau (`InvalidId`), `make_edit_event` avec `m.new_content` (relation de l'original non
     reprise — déréférencée par le SDK), rend l'`event_id` de remplacement ; `from_edit_error` : 404 → `EventNotFound` (-009),
     NotAuthor → -010, retryable 429 conservée, reste → `Sdk` ; 3 tests (dont volet `edit` du Scenario mal formé, dette F soldée).
-    - [?] **choix consigné (implementer, qualifié par le validator) :** la règle `Fetch` est dupliquée de `from_fetch_error` dans
-      `from_edit_error` (≈4 lignes, deux enums SDK distincts, « même règle » et non « même code »). Option : helper commun sur
-      `matrix_sdk::Error`. Recommandation : factoriser seulement si un troisième appelant apparaît.
-    - [?] **choix consigné (implementer, qualifié conforme par le validator) :** `edit` utilise `joined_room` comme `send` (jonction
-      à la demande, retryable conservée, reste → `RoomUnavailable`) — cas salle non jointe vérifiable seulement en live (D bis).
+    - Soldé (2026-11-23) : le troisième appelant est apparu avec la tâche J, la règle est factorisée en @fetch_failure (dont `from_fetch_error` et `from_edit_error` délèguent, parité vérifiée en diff).
+    - Ratifié (2026-11-23, développeur principal) : `edit` utilise `joined_room` comme `send` (jonction à la demande, retryable conservée, reste → `RoomUnavailable`) ; le cas salle non jointe n'est vérifiable qu'en live (limite connue).
   [x] Tâche H (2026-11-16, `matrix#DEC-3`) : `recent_messages` porte `thread_root` et `in_reply_to` (site d'appel de `to_message`
     dans `text_message`) — après ./sync.sdd et la tâche F ; test unitaire sur la fonction pure de ./sync.sdd, le reste en live.
     Validé 2026-11-17 (validator GO, cycle 5/8, batterie 47/47 verte) : `text_message` lit `sync::relation_ids` sur le contenu du
@@ -275,17 +268,10 @@ Tasks:
     **Exécutée en réel le 2026-11-17** (Palpo 0.1.4 / MAS, `media-test`) : fil (`send_in_thread_relreads_thread_root`), réponse (`send_reply_relreads_in_reply_to`), édition (`edit_body_visible_in_recent_messages`) et rejeu du `txn_id` passent, une session fraîche par test (voir les deux `[?]` ci-dessous) ; mesure de Palpo consignée dans le DSD `matrix#OI-7` (b) : HTTP 500 immédiat sur une relation vers un événement inconnu.
     - Arbitré le 2026-11-22 (option 2, tâche J) ; constat d'origine : `MatrixClient::send` avec `MessageRelation::Thread` vers une racine inconnue **ne rend pas la main pendant plus de 300 s** : Palpo répond `500 M_UNKNOWN "unknown db error"` en 0,0 s (mesuré en requête directe) et le SDK retente ; le test `relation_to_unknown_event_measures_palpo` n'a fini (306 s) que parce que le jeton d'accès a expiré. La spec ne promet aucune erreur pour le fil. Options : (1) borner la durée de `send` (délai d'ensemble ou nombre de tentatives, erreur typée) ; (2) vérifier l'existence de la racine avant l'envoi (une requête de plus, erreur `EventNotFound` comme pour la réponse) ; (3) documenter seulement. Recommandation : (2), cohérent avec `FR-13`.
     - Arbitré par le développeur principal le 2026-11-22 : **limite actée, documentation seule** (`matrix#OI-1` reste ouverte pour la preuve MAS ; tâche K). Constat d'origine : une session importée par `import_session` ne se rafraîchit pas à l'expiration du jeton d'accès (300 s côté MAS) : `401 M_UNKNOWN_TOKEN: Invalid refresh token`, y compris avec un jeton de rafraîchissement neuf (hypothèse non vérifiée : le SDK n'a pas le `client_id` OAuth de l'enregistrement). `login_with_device_code` persiste et fait tourner le refresh (banc PostgreSQL du 2026-10-18). Conséquence pratique : le banc D/D bis demande une session fraîche par test. À documenter dans `import_session`, ou à traiter.
-    - [?] (implementer + validator) : forme « quatre tests, cinq cas » retenue pour le rejeu (d) — la phrase « cinq tests » de la case
-      mérite d'être relue « quatre tests couvrant cinq cas » à la prochaine édition de la spec (domaine développeur principal).
-    - [?] (validator) : dans le cas (e), le commentaire « un 403 ou un 203 ferait échouer ce test » est faux — `from_fetch_error`
-      traduit tout `Fetch` non retryable en `EventNotFound` (403 → `RoomUnavailable` → `EventNotFound`) ; seul un succès 2xx ferait
-      échouer. Corriger le commentaire (une ligne) et, à l'exécution, consigner le statut HTTP réel vu par Palpo, pas seulement
-      l'erreur traduite.
-    - [?] (validator) : le volet `NotAuthor` du Scenario (« édition d'un message d'un autre compte ») attend le second compte, listé
-      en tête du fichier — à acter comme limite ou à écrire quand le banc à deux comptes sera posé.
-    - [?] (validator) : à l'exécution, signaler que les chemins `make_reply_event`/`make_edit_event` et la salle chiffrée n'ont jamais
-      été prouvés en réel (`device_code_login_then_echo` ne prouvait que les `send` sans relation) ; consigner la mesure `OI-7(b)`
-      dans `dsd/miryad-core/matrix.md` (domaine développeur principal).
+    - Ratifié (2026-11-23, développeur principal) : la phrase « cinq tests » de la tâche D bis se lit « quatre tests couvrant cinq cas » (forme retenue pour le rejeu (d)).
+    - Arbitré (2026-11-23) : le commentaire faux du cas (e) (« un 403 ou un 203 ferait échouer ce test ») est corrigé par la tâche J2 ci-dessous ; le statut HTTP réel vu par Palpo y est consigné à l'exécution.
+    - Acté comme **limite connue** (2026-11-23, développeur principal) : le volet `NotAuthor` n'est couvert que par les tests unitaires ; le banc à deux comptes n'est pas posé (noté aux Limites connues du CHANGELOG 0.5.0).
+    - Acté comme **limite connue** (2026-11-23) : les chemins `make_reply_event`/`make_edit_event` et la salle chiffrée n'ont jamais été prouvés en réel (le banc live ne prouvait que les `send` sans relation et le fil vers racine inconnue) ; la mesure `OI-7` (b) est consignée et arbitrée.
   [ ] Tâche J (arbitré le 2026-11-22, `matrix#OI-7` (b)) : `send` avec `Thread` vérifie la racine avant l'envoi (`EventNotFound`, voir le `Must` et le Scenario « un fil vers une racine inconnue échoue vite ») — test d'abord (cas pur : identifiant bien formé, double `Sender` ou traduction d'erreur sans réseau ; le cas serveur dans ../../tests/matrix_live.rs, `#[ignore]`, mesure `relation_to_unknown_event_measures_palpo` à réécrire en assertion `EventNotFound` rapide), puis ./client.rs. Après la tâche F.
     Écrit 2026-11-22 (implementer ; validator PASS : unitaire `send_thread_to_unknown_root_fails_before_publishing` vert — `EventNotFound` portant
     la racine, `/event/` émis, aucun `/send/` (faux homeserver HTTP local, aucune sortie réseau) ; rouge d'abord vérifié en source (à HEAD, `send`
@@ -293,19 +279,14 @@ Tasks:
     appelant que le `[?]` de la tâche G conditionnait, parité des deux appelants existants vérifiée en diff). Le test live réécrit
     (`relation_to_unknown_event_fails_fast`, compilé, listé ignoré) **n'a pas été rejoué** sur ce pod (aucune variable `MIRYAD_MATRIX_*`) :
     la case reste `[ ]` jusqu'à une exécution réelle contre Palpo, comme la tâche D bis.
-    [?] Renommage `relation_to_unknown_event_measures_palpo` → `relation_to_unknown_event_fails_fast` et en-tête de ../../tests/matrix_live.rs
-    (« mesure » → « assertion », OI-7(b) étant consigné et arbitré) — wording sans contrat, fait, consigné en tête du fichier.
-    [?] Budgets de « vite » : 10 s (unitaire, plafond anti-hang) et 15 s (live) choisis ; le Scenario dit « quelques secondes au plus » et le 500
-    de Palpo est mesuré à 0,0 s — serrer le budget live (p. ex. 5 s) ? Recommandation du validator : oui. Choix provisoire : 15 s conservé.
-    [?] La spec dit « via `from_fetch_error` » ; le code factorise la règle en @fetch_failure, dont `from_fetch_error` et `from_edit_error`
-    délèguent — sémantique identique, nom différent ; tracer la factorisation ici (recommandé) ou amender le `Must` au prochain passage.
-    Choix provisoire : tracé ici, `Must` non amendé (hors cycle).
+    Ratifié (2026-11-23) : renommage `relation_to_unknown_event_measures_palpo` → `relation_to_unknown_event_fails_fast` et en-tête de ../../tests/matrix_live.rs (« mesure » → « assertion »), wording sans contrat.
+    Arbitré (2026-11-23, développeur principal) : budget live **5 s** (le 500 de Palpo est mesuré à 0,0 s), 10 s conservé en unitaire (plafond anti-hang) — tâche J2.
+    Arbitré (2026-11-23, développeur principal) : le `Must` est **amendé** — la règle d'échec de récupération est @fetch_failure, dont `from_fetch_error` et `from_edit_error` délèguent (sémantique identique).
+  [ ] Tâche J2 (arbitré le 2026-11-23, issue des `[?]` de la tâche J) : dans ../../tests/matrix_live.rs (`#[ignore]`) — (1) budget live de `relation_to_unknown_event_fails_fast` ramené de 15 s à **5 s** ; (2) correction du commentaire du cas (e) : « un 403 ou un 203 ferait échouer ce test » est faux (`from_fetch_error` traduit tout `Fetch` non retryable en `EventNotFound`, un 403 passe par `RoomUnavailable` puis `EventNotFound`) — seul un succès 2xx le ferait échouer ; réécrire en une ligne exacte. Aucun test ajouté, aucun changement de code de production. À l'exécution réelle (avec la tâche J) : consigner le statut HTTP réel vu par Palpo. Fichier : ../../tests/matrix_live.rs (déjà dans `Can modify`). Après la tâche J.
   [x] Tâche K (arbitré le 2026-11-22) : documenter dans la doc de `import_session` (./client.rs) l'absence de rafraîchissement du jeton d'accès (401 `M_UNKNOWN_TOKEN` après expiration, 300 s côté MAS) et le renvoi vers `login_with_device_code` ; documentation seule, sans test.
     Validé 2026-11-22 (validator PASS : diff limité au doc-comment de `import_session`, batterie complète 17+17 + fmt + 8 contrôles `cargo tree`
     verts, zéro warning clippy et rustdoc sur ./client.rs ; l'hypothèse `client_id` de `matrix#OI-1` n'est pas affirmée dans la doc, constat seul).
-    [?] (validator) : la dette rustdoc intra-doc-links préexistante que la validation a relevée sous `RUSTDOCFLAGS=-D warnings` (`hub`, attributs
-    ts-rs, en plus des fichiers des cycles I8 en cours) — faut-il la tracer dans les `Tasks` de /tooling.sdd, ou la traiter au fil des prochaines
-    tâches sur ces fichiers ? Choix provisoire : rien de tracé, hors exigence actuelle de `tooling.sdd` (doc builds sans `-D warnings`).
+    Arbitré (2026-11-23, développeur principal) : la dette rustdoc est tracée dans /tooling.sdd (deux warnings, deux cases I8), non exigible.
   [x] Montée de `matrix-sdk` en 0.19 (arbitré le 2026-11-18, DSD `matrix` `DEC-4`, tâche de `/miryad-core.sdd`) : dans le bloc `#[cfg(test)]` de ./client.rs, les deux constructions de `matrix_sdk::RumaApiError::from_http_response(response)` (vers les lignes 994 et 1045) passent de `Response<Vec<u8>>` à `Response<&[u8]>` (signature de `ruma` 0.17) ; `../../tests/matrix_live.rs` déclare `#![recursion_limit = "256"]` (profondeur de layout de ses futures asynchrones, mesurée). Assertions et noms de tests inchangés. **Hors tests (constaté par l'implementer le 2026-11-18)** : sous `ruma` 0.17, la fermeture `|id| id.to_string()` de `text_message` (vers la ligne 553, `.map_or_else(|| "inconnu".to_owned(), |id| id.to_string())`) devient redondante et fait échouer `cargo clippy` (pedantic, `redundant_closure_for_method_calls`) : elle est remplacée par `ToString::to_string`, comportement strictement identique. Preuve : `cargo check --no-default-features --features matrix --all-targets` rouge avant (E0308 ×2, « queries overflow the depth limit » ×2 pour `matrix_live`), vert après ; `cargo clippy --no-default-features --features matrix --all-targets -- -D warnings` vert. Périmètre : ./client.rs (bloc de tests, plus cette seule ligne de `text_message`) et ../../tests/matrix_live.rs (attribut de crate seul).
     Validé 2026-11-18 (implementer Qwen `qwen3.8-flash-next`, validator Sonnet GO, batterie 17+17, fmt, `cargo tree`, `specdd lint` verts ; banc live Matrix rejoué 7/7 sous `matrix-sdk` 0.19 contre Palpo/MAS ; PostgreSQL réel non joué) ; rouge E0308 ×2 et overflow ×2 avant, vert après ; assertions inchangées.
   [x] Provider TLS (arbitré le 2026-11-18) : `build_client` appelle `install_crypto_provider()` avant `Client::builder()` ; test d'abord : les tests existants de `build_client`/`connect` sur SQLite mémoire sans réseau (aujourd'hui en panique « No rustls crypto provider is configured » sous 0.19 : `connect_without_session_is_not_logged_in` et ses voisins) sont rouges avant, verts après. Après ./tls.sdd. Périmètre : ./client.rs (`build_client`) seul.

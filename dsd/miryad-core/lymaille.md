@@ -578,6 +578,16 @@ et appels d'MCP externes depuis les scripts.
     - **Consequences:** chaque sous-feature entre dans la batterie de `tooling.sdd` (tests, clippy, `cargo tree -i` de non-fuite) et dans `miryad-core.sdd`. Noms, périmètre et ordre sont en `OI-15`. `vynil-core` passe à 0.10.0 dans le même lot que `lymaille` 0.4.0 (les deux sont mêlés dans le graphe par `lymaille`).
     - **Source:** user instruction, 2026-11-22
 
+- **DEC-34 - Modules amont `prometheus`, `loki` et `feeds` : client fourni au montage, accès choisi par l'hôte, `AdminOnly` par défaut (2026-11-23, amende `DEC-33`, `OI-15`)**
+    - **Context:** `lymaille` 0.4.0 offre `Capabilities::with_prometheus(QueryClient)` et `with_loki(QueryClient)` (le client est construit et configuré par l'hôte : URL, jeton) et enregistre `feeds` dans `Capabilities::compiled()` quand sa feature est compilée. Avec un client **unique** par application,
+      tout principal qui peut déclarer `prometheus` ou `loki` en dépendance d'un toolset lit les mêmes métriques et logs ; `feeds` fait récupérer par le serveur des URL fournies par le script (risque SSRF). Contrairement à un `HostModule`, ces modules viennent de `vynil-core` : aucun enrobage
+      ne revalide l'accès à chaque appel.
+    - **Decision:** (1) le client est fourni **au montage** par l'application (un `QueryClient` unique par module, pas de méthode de `LymailleHost`) ; (2) la politique d'accès de chaque module est **choisie par l'hôte** (`HostAccess`, `Authenticated` ou `AdminOnly`) à l'enregistrement, `feeds` valant `AdminOnly` tant que l'hôte n'en décide pas autrement ;
+      (3) un module `AdminOnly` entre dans la liste réservée de `check_grants` **à l'assemblage** (comme les modules d'hôte), la sauvegarde ne contrôlant que `ADMIN_ONLY_MODULES` (limite héritée de `DEC-32`) ; (4) aucune revalidation par appel pour ces modules (limite assumée, voir `OI-16`).
+    - **Alternatives:** méthode de `LymailleHost` à défaut `None` (écarté : le client unique ne bénéficie pas du `subject`) ; `AdminOnly` imposé (écarté par l'utilisateur : l'hôte connaît mieux le risque de ses données) ; enrobage de revalidation par appel (écarté pour ce lot : réécrit les modules amont).
+    - **Consequences:** une surface `UpstreamModules` (`SpecDD /src/lymaille/upstream.sdd`) construite par l'application et passée aux dépendances d'assemblage, de script et du step `subagent` ; features `lymaille-prometheus`, `lymaille-loki`, `lymaille-feeds` ; un module amont retiré à un utilisateur par retrait de groupe n'est refusé qu'à la prochaine ouverture de session (`OI-16`).
+    - **Source:** user instruction, 2026-11-23 (client au montage, politique par module fournie par l'hôte) ; `AdminOnly` par défaut : proposition Claude, à approuver
+
 ## Contour du lot 2
 
 Le lot 2 est **un seul lot, sans sous-découpage** (arbitré le 2026-11-03 : la spec Matrix n'a pas besoin du code REST). Il est **spécifié et réalisé**
@@ -764,7 +774,11 @@ recouper avec leurs tests nommés avant la release.
     - **(f) Nouveautés 0.4.0 non retenues ici :** `McpAuth`/`McpHeaders` désormais sans feature `mcp-http`, `memory_module_read_only`, `native_modules`, `Selection` (`select_toolsets`), `ProviderSummarizer`. Aucune n'est demandée ; elles s'ajoutent par `DEC` propre quand un besoin apparaît.
 - **OI-15:** **Soldé le 2026-11-22 (user instruction)** : relais des features amont (`DEC-33`). Noms : `lymaille-feeds`, `lymaille-prometheus`, `lymaille-loki`, `lymaille-embedder` (modèle de `lymaille-pg`) ; modules enregistrés au registre `Capabilities` de l'hôte quand un client est fourni
       (`with_prometheus` / `with_loki` prennent un `QueryClient` construit par l'application) ; recherche sémantique : qui fournit l'`Embedder` à l'assemblage (trait `LymailleHost`, ou configuration de montage). **Arbitré :** lot 1 `prometheus` + `loki` (cas des agents d'alerting), lot 2 `embedder` + `feeds` ; `embedder` : l'`Embedder` vient d'une méthode de `LymailleHost` à défaut `None`.
-      (cas des agents d'alerting), `embedder` et `feeds` ensuite.
+      (cas des agents d'alerting), `embedder` et `feeds` ensuite. **Révisé le 2026-11-23 (user instruction) :** le lot 1 (`prometheus`, `loki`) et `feeds` passent par `UpstreamModules` (`DEC-34`, client fourni au montage) ; `embedder` **sort** du plan : la bibliothèque ne construit ni ne met à jour l'index sémantique, ce qui exige une Solution dédiée (`miryad-core/memoire-semantique`, `OI-16`).
+
+- **OI-16:** **Limites des modules amont et de la mémoire sémantique** (2026-11-23). (a) **Revalidation par appel** : un module `prometheus`, `loki` ou `feeds` n'est contrôlé qu'à l'assemblage de la session (`DEC-34`) ; un utilisateur dont le groupe `admin` est retiré garde l'accès jusqu'à la fin de sa session. **TBD :** enrobage de revalidation (comme `HostModule`, `scripts-hote#AC-2`) si le risque devient
+  inacceptable. (b) **Contrôle à la sauvegarde** : la sauvegarde d'un toolset privé ne connaît que `ADMIN_ONLY_MODULES`, pas la politique choisie par l'hôte ; un toolset privé déclarant `prometheus` est donc accepté à la sauvegarde et refusé à l'assemblage (même limite que les modules d'hôte `AdminOnly`). **TBD :** rendre la liste réservée de l'hôte lisible par les hooks.
+  (c) **`embedder`** : sorti du lot, voir `miryad-core/memoire-semantique` (`OI-1` à `OI-5` de cette Solution).
 
 ## References
 

@@ -57,7 +57,7 @@ Must:
       retryable) ; client d'inférence : `RigProvider::new(&RigConfig::new(address, api_key))` (`[?]`). Le secret est enregistré auprès du
       `Redactor` de la session (`[?]`) et n'en sort jamais.
     7. Toolsets (amendement DEC-27 : les rôles MCP de ces toolsets sont résolus par `resolve_role(deps.host, db, caller, <contexte>, <rôle>, <serveur lié>)` de ../lymaille/mcp_access.sdd sous le principal du
-      déclencheur ; un refus (`Forbidden`) ou un `forward` est un `StepError` **non retryable**, sans repli ; le jeton de l'hôte n'est jamais persisté) : `toolsets().get_active(name)` pour chaque nom de `select_toolsets(contexte du step, définition).names()` (liste du `ToolsetContext` lié, restreinte par `toolset_restriction` du sous-agent ; absent → non retryable ; `ignored()` → avis) ; `check_grants(caller, dépendances du toolset, ADMIN_ONLY_MODULES)` pour chacun (défense en profondeur ; refus → non retryable nommant le module) ; capacités (amendement 2026-11-22) : un `Capabilities::compiled()` auquel on ajoute `resources` (`resources_module(registry, db, trigger)`, `with_module`), les modules d'hôte enregistrés et les rôles MCP ; les modules natifs (`todo`, `memory_*`, `result`) viennent de la nature `Sub` de `lymaille` (`native_modules`), jamais d'une liste ; un nom de dépendance absent du registre → non retryable « unknown module: <nom> ». `assemble(toolsets, &capabilities, &contexte, &limites)` produit la `Presentation` ; une panne d'assemblage d'un toolset est non retryable.
+      déclencheur ; un refus (`Forbidden`) ou un `forward` est un `StepError` **non retryable**, sans repli ; le jeton de l'hôte n'est jamais persisté) : `toolsets().get_active(name)` pour chaque nom de `select_toolsets(contexte du step, définition).names()` (liste du `ToolsetContext` lié, restreinte par `toolset_restriction` du sous-agent ; absent → non retryable ; `ignored()` → avis) ; `check_grants(caller, dépendances du toolset, ADMIN_ONLY_MODULES)` pour chacun (défense en profondeur ; refus → non retryable nommant le module) ; capacités (amendement 2026-11-22) : un `Capabilities::compiled()` auquel on ajoute `resources` (`resources_module(registry, db, trigger)`, `with_module`), les modules d'hôte enregistrés (**interactif seulement**, amendement 2026-11-23 : `SubagentDeps` ne porte pas de `HostModules`, le batch n'en monte aucun) et les rôles MCP ; les modules natifs (`todo`, `memory_*`, `result`) viennent de la nature `Sub` de `lymaille` (`native_modules`), jamais d'une liste ; un nom de dépendance absent du registre → non retryable « unknown module: <nom> ». `assemble(toolsets, &capabilities, &contexte, &limites)` produit la `Presentation` ; une panne d'assemblage d'un toolset est non retryable.
     8. Session : `SessionId` déterministe `"wf-"` + 32 premiers hexadécimaux de `sha256(run_key + "\0" + step_id)` (`sha2`, `hex`) ;
       `sessions().load(id)` : présente → `restore_session` (reprise ; les avis de provenance de `lymaille` sont transmis à l'agent, DSD
       `OI-8` : **accepté au lot 1**, pas d'échec sur empreinte différente) ; absente → nouvel état de nature `Sub`.
@@ -167,17 +167,14 @@ Tasks:
     signature amont `FnOnce(&mut RhaiEngine) -> ScratchpadResult<()>`) ; les 8 tests rouges laissés par les passes précédentes de la branche sont
     adaptés (fixtures `with_modules` tombées → toolsets déclarant la dépendance), le `Scenario` « un toolset à dépendance réservée admin échoue sans
     exécution » est vert, rien d'autre dans l'arbre n'est rouge.
-    [?] Parité d'aspect assumée mais asymétrique, à ratifier : une panne d'assemblage d'un toolset est **non retryable** ici (lettre du `Must` de cette
-    spec) alors qu'elle est omise en **avis** en interactif (`Must` de ../lymaille/interactive/assemble.sdd). Les deux Must le disent ; le batch ferme
-    l'échec, l'interactif le signale. Ratifier tel quel ou aligner ? Choix provisoire : chaque surface suit son `Must`.
-    [?] La clause du `Must` « les modules d'hôte enregistrés » est **vacuieuse** pour ce step : `SubagentDeps` ne porte pas de `HostModules` et le batch
-    n'en enregistre aucun — la clause n'a d'effet que si un appelant futur en monte. Le validator (E4) propose de la retirer ou de la marquer
-    marquer « interactif seulement » à l'amendement. Choix provisoire : clause laissée telle quelle, le registre du step = compiled + ressources + rôles
-    MCP.
+    Arbitré 2026-11-23 (développeur principal) : (1) l'asymétrie est **ratifiée** — une panne d'assemblage d'un toolset est non retryable en batch (le batch ferme l'échec : aucun humain ne lit un avis), omise en avis en
+    interactif (`Must` de ../lymaille/interactive/assemble.sdd) ; chaque surface suit son `Must`. (2) La clause « les modules d'hôte enregistrés » du `Must` est **marquée « interactif seulement »** à l'amendement
+    (`SubagentDeps` ne porte pas de `HostModules`, le registre du step = compiled + ressources + rôles MCP) : amendement de texte du `Must`, aucun code, aucun test.
     [?] Couture de test `#[cfg(test)] with_admin_only` sur `SubagentDeps` (champ privé `admin_only`, défaut `ADMIN_ONLY_MODULES`) pour tester le refus
     d'une dépendance réservée sans dépendre d'un module d'hôte inexistant en batch — même forme que les coutures `inference`/`mcp` déjà actées.
     Acceptable ? Choix provisoire : conservée, sous `cfg(test)` uniquement.
 
+  [ ] Modules amont `prometheus`, `loki` et `feeds` (arbitré le 2026-11-23, DSD `lymaille` `DEC-34`) : `SubagentDeps` gagne un champ `pub upstream: Arc<UpstreamModules>` (`Default` : aucun client) ; le registre du step devient `Capabilities::compiled()` + **`upstream.apply(…)`** + `resources` + rôles MCP (mêmes ordre et garde de collision que ./../lymaille/interactive/assemble.sdd) ; la liste `admin_only` lue par `check_grants` (aujourd'hui `&'static [&'static str]`) devient `ADMIN_ONLY_MODULES` ∪ `upstream.reserved_names()` (un `Vec`, la couture `#[cfg(test)] with_admin_only` suit). Test d'abord (un seul `Scenario` ci-dessous), puis ./subagent_step.rs. Après ./../lymaille/upstream.sdd, même branche `feat/upstream`. Fichier : ./subagent_step.rs.
 Done when:
   Les `Scenario` unitaires sont verts sous `all(workflow, lymaille)` et `--all-features` ; les specs de ../lymaille/ sont approuvées avant
     ou avec celle-ci ; la spec est relue et approuvée avant ./subagent_step.rs.
@@ -291,3 +288,8 @@ Scenario: un toolset à dépendance réservée admin échoue sans exécution (20
   Given un déclencheur non-admin et un sous-agent dont le toolset du contexte dépend d'un module réservé admin
   When le step s'exécute
   Then `StepError` non retryable nommant le module, avant tout tour d'inférence
+
+Scenario: un toolset à dépendance amont AdminOnly échoue sans exécution pour un non-admin (2026-11-23, feature lymaille-prometheus)
+  Given `SubagentDeps` avec `upstream` portant `with_prometheus(client, HostAccess::AdminOnly)`, un toolset du contexte du step qui déclare `prometheus`, et un déclencheur non-admin
+  When le step `subagent` s'exécute
+  Then `StepError` non retryable nommant `prometheus`, aucune inférence lancée (même forme que le `Scenario` « un toolset à dépendance réservée admin échoue sans exécution »)

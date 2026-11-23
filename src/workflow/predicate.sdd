@@ -40,6 +40,7 @@ Tasks:
   [x] Source `export` des feuilles (issue #85, arbitré le 2026-11-18, DSD `workflow` `FR-21`, `DEC-15`) : la feuille gagne la source `export`, `evaluate` le paramètre `exports`, `validate` la règle « exactement une source parmi trois », `referenced_exports` ; tests d'abord (les `Scenario` « export… » ci-dessous, rouges avant le code, et les appels existants d'`evaluate` reçoivent une table `exports` vide sans autre changement), puis ./predicate.rs. Avant ./definition.sdd et ./interpreter.sdd (qui le consomment). Périmètre : ./predicate.rs seul.
     Validé 2026-11-18 (implementer Qwen `qwen3.8-flash-next`, validator Sonnet GO, batterie 17+17, fmt, `cargo tree`, `specdd lint` verts ; ni PostgreSQL ni serveur Restate réels) ; mutation « `ne` vrai sur export absent » rouge ; les messages distincts « source en trop » et « aucune source » de `validate` fusionnent en « exactement une source (`step`, `var` ou `export`) » (conforme au `Must`).
 
+  [ ] Cycle I8 (arbitré par le développeur principal le 2026-11-23, repris de ../workflow/client.sdd ; documentation seule, sans test) : la doc publique de `Predicate` (./predicate.rs:40) lie [`Predicate::validate`], item privé — `cargo doc --all-features --no-deps` relève « public documentation for `Predicate` links to private item » ; convertir le lien en texte inline (`Predicate::validate`). Preuve : `cargo doc --all-features --no-deps` sans ce warning. Fichier : ./predicate.rs seul.
 Done when:
   Les `Scenario` sont verts sous `workflow` ; la spec est relue et approuvée avant ./predicate.rs.
 

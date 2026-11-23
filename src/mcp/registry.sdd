@@ -485,7 +485,9 @@ Tasks:
     Validé 2026-11-17 (implementer Haiku + validator Sonnet GO, batterie 17+17, fmt, `cargo tree`, `specdd lint` verts ; PostgreSQL réel non joué, sans objet ici) : `OPERATIONS` `pub(super)`, suffixes dérivés aux deux sites de collision, `ENTITY_TOOL_SUFFIXES` supprimée ; mutation « boucle de collision aveugle » rouge, tests de collision existants inchangés.
   [x] Assertions d'état (arbitré 2026-11-17) : aux cas B et C de panic de `register_tool` (collisions), asserter après la panic que le registre est inchangé (nombre d'outils applicatifs et absence du nom refusé), comme le cas A ; tests seuls, dans le `mod tests` de ./registry.rs ; verts d'emblée (verrou d'une garantie structurelle existante).
     Validé 2026-11-17 (implementer Haiku + validator Sonnet GO, batterie 17+17, fmt, `cargo tree`, `specdd lint` verts ; PostgreSQL réel non joué, sans objet ici) : `collision_entite_ne_modifie_pas_le_registre` et `collision_outil_ne_modifie_pas_le_registre` ; mutation « insertion avant l'assert de collision » rouge sur le premier, observée aussi sur le second par l'implementer.
-    - [?] (validator, 2026-11-17, préexistant) : le message de panic de `register_tool` cite `{name}` deux fois (« collides with the generated tool `{name}` of entity … ») — `{entity_name}{suffix}` était sans doute voulu. Non corrigé : le texte peut être épinglé par un `should_panic(expected = …)`. À arbitrer.
+    - Constat 2026-11-23 (vérifié au source, faux positif du validator, arbitrage « corriger » caduc) : l'`assert!` de `register_tool` échoue exactement quand `name == format!("{entity_name}{suffix}")` ; dans le message,
+      `{name}` **est donc** le nom de l'outil généré, et le texte (« collides with the generated tool `{name}` of entity `{entity_name}` (suffix `{suffix}`) ») est exact — redondant, pas faux. Aucun changement, aucune tâche ;
+      les deux `should_panic(expected = "recipes")` de ./registry.rs n'épinglent que le nom d'entité.
 
 Done when:
   La spec porte exactement vingt `Scenario` (amendement du 2026-11-15 : le vingtième, « liste MCP

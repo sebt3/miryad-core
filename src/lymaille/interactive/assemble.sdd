@@ -103,12 +103,13 @@ Tasks:
     `failures()` en avis, jamais fatal ; `kind=Config` sans client MCP ; ./manager.rs lit `toolset_restriction`. Les trois nouveaux `Scenario` verts
     (« un toolset qui dépend d'un module réservé admin » refusé, « un module brut n'est jamais présenté », « la restriction d'un sous-agent n'étend pas
     le contexte »).
-    [?] Deux comportements 0.3 changés sont portés par le `Must` amendé du 2026-11-22 mais par aucun `Scenario` du corps : un module que la définition
-    déclarait et que le registre d'hôte ne connaissait pas était monté silencieusement, et la panne d'assemblage d'un toolset était fatale
-    (`InvalidDefinition`). Sous DEC-32 : le toolset dont une dépendance manque au registre `Capabilities` est omis et signalé en avis (admin), refusé en
-    `Forbidden` (non-admin) — le test `un_module_hote_reserve_refuse_assemblage` porte ce Then réel. Faut-il un `Scenario` dédié à cette omission ? Choix
-    provisoire : les tests portent le Then, le corps attend un amendement du domaine du développeur principal.
+    Arbitré 2026-11-23 (développeur principal) : deux `Scenario` dédiés (ci-dessous) à l'omission d'un toolset dont une dépendance manque au registre `Capabilities`, rien de plus ; le `Forbidden`
+    d'un module **réservé** admin reste porté par le `Scenario` du 2026-11-22 existant. Lecture du code (`gather_capabilities`) : seuls les modules réservés sont refusés, un module absent n'est pas
+    réservé donc ne lève jamais `Forbidden` — il est omis en avis pour **tout** appelant. Le volet admin est déjà asserté dans `un_module_hote_reserve_refuse_assemblage` (mêlé au refus) ; le volet
+    non-admin n'a aucun test.
 
+  [ ] Scenarios d'omission (arbitré le 2026-11-23, DSD `lymaille` `DEC-32`) : tests d'abord — (1) extraire le volet admin de `un_module_hote_reserve_refuse_assemblage` en un test distinct `un_toolset_a_dependance_absente_est_omis_en_avis_pour_un_admin` (même fixtures `G_fantome`, mêmes assertions, le test d'origine garde le refus et le montage) ; (2) écrire `un_toolset_a_dependance_absente_est_omis_en_avis_pour_un_non_admin` : non-admin dont le contexte liste `G_fantome` (dépendance `fantome` absente du registre, non réservée) → l'assemblage **réussit**, `notices` nomme `G_fantome`, aucun `Forbidden`, le toolset n'est pas présenté. Si (2) échoue (le code refuse en fait), **STOP et question** : la spec se trompe ou le code a une asymétrie. Puis, si besoin, ./assemble.rs. Fichier : ./assemble.rs (`mod tests` d'abord).
+  [ ] Modules amont `prometheus`, `loki` et `feeds` (arbitré le 2026-11-23, DSD `lymaille` `DEC-34`) : `AssembleDeps` gagne un champ `pub upstream: Arc<UpstreamModules>` (`Default` : aucun client) ; `build_capabilities` enregistre dans cet ordre `Capabilities::compiled()`, **`upstream.apply(…)`**, `resources`, puis les modules d'hôte (voir le `Must` de ./../upstream.sdd) ; `gather_capabilities` augmente la liste réservée de `check_grants` de `upstream.reserved_names()` (en plus de `ADMIN_ONLY_MODULES` et de `HostModules::admin_only_names()`). Tests d'abord : les trois `Scenario` « modules amont » ci-dessous (clients de test, aucune connexion), puis ./assemble.rs. Après ./../upstream.sdd. Fichier : ./assemble.rs ; les littéraux `AssembleDeps { … }` de tests de ./manager.rs, ./../chat/bridge.rs, ./../http/routes.rs et ./../http/sse.rs (relevés par `grep -rn 'AssembleDeps {' src tests`) gagnent `upstream: Arc::default()` — mécanique, **une tâche littéraux dans chacune de ces quatre specs** (même modèle que celle de ./../../workflow/client.sdd pour `on_failure`), à créer à l'exécution si leur spec n'a pas de `Can modify` sur ces lignes — **branche `feat/upstream`, un seul commit vert à la fin**.
 Done when:
   Les `Scenario` sont verts sous `lymaille` ; la spec est relue et approuvée avant ./assemble.rs.
 
@@ -186,3 +187,28 @@ Scenario: la restriction d'un sous-agent n'étend pas le contexte (2026-11-22)
   Given un contexte qui liste `a` et `b` et un sous-agent restreint à `a` et `c`
   When la session est assemblée
   Then seul `a` est présenté et `c` figure dans les avis
+
+Scenario: un toolset dont une dépendance manque au registre est omis en avis pour un admin (2026-11-23)
+  Given un registre `Capabilities` sans module `fantome`, un toolset actif `G_fantome` qui le déclare en dépendance dans le contexte lié, et un appelant admin
+  When `assemble_session` est appelé
+  Then l'assemblage réussit, `notices` nomme `G_fantome` (« toolset omitted »), le toolset n'est pas présenté, les autres toolsets du contexte le sont, aucune erreur (`InvalidDefinition` fatale en 0.3)
+
+Scenario: la même omission vaut pour un non-admin (2026-11-23)
+  Given le même registre et le même toolset `G_fantome` dans le contexte d'un appelant non-admin (`fantome` n'est pas un module réservé)
+  When `assemble_session` est appelé
+  Then l'assemblage réussit avec le même avis, jamais `Forbidden` (le refus ne vise que les modules réservés admin)
+
+Scenario: un module amont AdminOnly est refusé à un non-admin (2026-11-23, feature lymaille-prometheus)
+  Given `UpstreamModules::with_prometheus(client, HostAccess::AdminOnly)`, un toolset actif qui déclare `prometheus` en dépendance dans le contexte lié, et un appelant non-admin
+  When `assemble_session` est appelé
+  Then `Forbidden` nommant `prometheus`, sans source de toolset ; avec un appelant admin l'assemblage réussit et `prometheus` n'est jamais présenté tel quel (appelable seulement depuis le toolset)
+
+Scenario: un module amont Authenticated est accordé à un non-admin (2026-11-23, feature lymaille-prometheus)
+  Given `with_prometheus(client, HostAccess::Authenticated)` et le même toolset dans le contexte d'un appelant non-admin
+  When `assemble_session` est appelé
+  Then l'assemblage réussit, aucun refus
+
+Scenario: un module d'hôte du nom d'un module amont échoue fermé (2026-11-23, feature lymaille-prometheus)
+  Given `with_prometheus(client, …)` et un `HostModule` de l'hôte enregistré sous le nom `prometheus`
+  When `assemble_session` est appelé
+  Then l'assemblage échoue en « host module name invalid or taken: prometheus » — le module amont n'est pas remplacé en silence

@@ -105,6 +105,10 @@ Must:
         autres steps de la même couche déjà en vol — un step frère déjà dispatché continue de
         s'exécuter côté `StepDispatcher` (aucun mécanisme d'annulation posé ici) mais son résultat
         n'est plus attendu.
+      d'. (amendement 2026-11-23, issue #26, DSD `workflow` `FR-22`, `DEC-16`) Avant d et e, chaque `result` passe par `settle(step, result)` (`Must` ci-dessous), `step` étant le
+        `StepDefinition` poussé à l'index `idx` (retrouvé comme `ready_ids`, jamais par indexation `[]`) : un `Err` d'un step `on_failure: continue` est **absorbé** en `Ok` de sa sortie
+        d'erreur et suit l'étape e (`results`, `completed`, **pas** `skipped` : ses dépendants s'exécutent, sans propagation) ; une `tracing::warn!` portant `step_id` (jamais le message, qui peut
+        citer des valeurs) l'accompagne ; les steps frères de la couche ne sont ni attendus de façon particulière ni interrompus. Un `Err` d'un step `fail` suit l'étape d inchangée.
       e. Chaque `result` en @Ok : `results.insert(id, valeur)`, `completed.insert(id)`.
     3. `Ok(Json(results))` une fois `completed.len() == dag.0.len()`.
   `ready_steps<'a>(dag: &'a [StepDefinition], completed: &HashSet<String>) -> Vec<&'a StepDefinition>`,
@@ -177,6 +181,11 @@ Depends on:
   ./dispatcher.rs — `StepInvocation` (champs `kind`/`config`/`inputs`/`run_key`/`step_id`/`depth`), noms de service/handler
     `"StepDispatcher"`/`"execute"`, `handler_name` (amendement DEC-29)
   @std::collections::{HashMap, HashSet} — aucune dépendance externe
+  `failure_output(message: &str) -> serde_json::Value` (amendement 2026-11-23, issue #26, `FR-22`), `pub(crate)`, pure : `{"error": {"message": <message>}}`, rien d'autre (l'objet reste ouvert, aucun champ
+    inventé).
+  `settle(step: &StepDefinition, result: Result<serde_json::Value, TerminalError>) -> Result<serde_json::Value, TerminalError>` (même amendement), `pub(crate)`, pure, sans `ctx` : `Ok(v)` rend `Ok(v)` ;
+    `Err(e)` rend `Err(e)` **inchangée** (code et message intacts) si `step.on_failure` vaut `OnFailure::Fail` ; `Err(e)` rend `Ok(failure_output(e.message()))` si `step.on_failure` vaut `OnFailure::Continue`
+    (`TerminalError::message()` de `restate-sdk` 0.12.1, texte sans code). La décision est une fonction pure du résultat journalisé et du champ du step : **rejeu identique après crash** (`NFR-1`).
 
 Exposes:
   `DagInterpreter` — struct `pub`, unitaire
@@ -184,6 +193,7 @@ Exposes:
     &HashSet<String>) -> Vec<&'a StepDefinition>`
   `build_inputs` — `pub(crate) fn build_inputs(step: &StepDefinition, results: &HashMap<String,
     serde_json::Value>) -> HashMap<String, serde_json::Value>`
+  `failure_output`, `settle` — `pub(crate)` (amendement 2026-11-23, `FR-22`) : `fn failure_output(message: &str) -> serde_json::Value`, `fn settle(step: &StepDefinition, result: Result<serde_json::Value, TerminalError>) -> Result<serde_json::Value, TerminalError>`
   Le service Restate `DagInterpreter` (handler `run`) — consommé uniquement via le protocole
     `restate-sdk`, par ./client.sdd (déclenchement) et par Restate lui-même (reprise)
 
@@ -197,7 +207,7 @@ Accepts:
 Returns:
   `run` : `Ok(Json(results))`, `results` portant la sortie de `run` de chaque step exécuté, clé = id
     du step, valeur = @serde_json::Value tel que retourné par ./dispatcher.rs — jamais de valeur pour
-    un step non atteint (échec amont, propagation immédiate d'un @Err de couche). `Err(HandlerError)`
+    un step non atteint (échec amont, propagation immédiate d'un @Err de couche). Un step `on_failure: continue` en échec terminal porte, lui, la valeur `{"error": {"message": …}}` (amendement 2026-11-23, `FR-22`). `Err(HandlerError)`
     — toujours une @TerminalError sous-jacente (via `?` d'un `ctx.request(...).call()` en échec ou
     via l'étape 1) : ./interpreter.rs ne construit jamais de @HandlerError retryable lui-même, seul
     ./dispatcher.rs décide de la retryabilité d'un échec de step.
@@ -289,13 +299,17 @@ Tasks:
     Validé 2026-11-18 (implementer Qwen `qwen3.8-flash-next`, validator Sonnet GO, batterie 17+17, fmt, `cargo tree`, `specdd lint` verts ; ni PostgreSQL ni serveur Restate réels) ; mutation « propagation retirée de `decide` » rouge. **Réserve du validator** : le câblage réel de l'étape a' dans `run` n'est prouvé que par simulation (`marche_simulee`) ; retirer `completed.insert` ou `skipped.insert` de la vraie boucle laisse tous les tests verts — voir les deux tâches ci-dessous.
   [x] Câblage de l'étape a' prouvé par du code partagé (arbitré le 2026-11-18, réserve du validator sur la case `when`) : extraire de `run` une fonction pure `pub(crate)` qui applique les décisions d'une couche — entrées : les steps prêts, `completed`, `skipped`, `vars`, `results` ; sorties : les steps à dispatcher et la mise à jour de `completed` et `skipped` pour les steps ignorés, plus la liste (id, raison) à tracer — appelée par `run` ET par la simulation de test (qui n'a plus sa propre copie de la boucle) ; tests d'abord : un test qui échoue si l'ignorance n'entre pas dans `completed` ou dans `skipped` (mutation : retirer l'une des deux insertions doit faire rougir un test) ; comportement de `run` inchangé. Périmètre : ./interpreter.rs seul.
     Validé 2026-11-18 (implementer Qwen `qwen3.8-flash-next`, validator Sonnet GO, batterie 17+17, fmt, `cargo tree`, `specdd lint` verts ; ni PostgreSQL ni serveur Restate réels) ; `apply_decisions` extraite et appelée par `run` ET par la simulation de test ; mutations « `completed.insert` retiré » et « `skipped.insert` retiré » rouges ; comportement de `run` inchangé (relecture ligne à ligne, trace désormais émise après la boucle de décision, sans incidence fonctionnelle). **Limite** : une mutation de `run` qui ignore la liste « à dispatcher » reste invisible ici (le corps de `run` exige un `WorkflowContext` Restate) ; seule l'intégration AC-16 ci-dessous la prouve.
-  [ ] Intégration AC-16 (arbitré le 2026-11-18) : dans `../../tests/workflow_restate.rs`, test `#[ignore]` contre un vrai `restate-server` : DAG `A → B → C`, `B` ignoré par `when`, `C` par propagation → table de sortie réduite à `A` ; puis `run_if_skipped: true` sur `C` → `C` s'exécute et lit `null` pour `B`. À rejouer sur le banc Restate réel (podman et image `restate-server`) ; la case reste `[ ]` jusqu'à une exécution réelle, comme les autres tests de ce fichier. Périmètre : `../../tests/workflow_restate.rs`.
+  [x] Intégration AC-16 (arbitré le 2026-11-18) : dans `../../tests/workflow_restate.rs`, test `#[ignore]` contre un vrai `restate-server` : DAG `A → B → C`, `B` ignoré par `when`, `C` par propagation → table de sortie réduite à `A` ; puis `run_if_skipped: true` sur `C` → `C` s'exécute et lit `null` pour `B`. À rejouer sur le banc Restate réel (podman et image `restate-server`) ; la case reste `[ ]` jusqu'à une exécution réelle, comme les autres tests de ce fichier. Périmètre : `../../tests/workflow_restate.rs`.
+    Validé 2026-11-23 (exécution réelle, `restate-server` image `latest` sous podman, `cargo test --features workflow --test workflow_restate -- --ignored --test-threads=1 ac16 ac17` : 2 passés sur 2, 11,7 s) : le Then de la case est tenu contre un vrai serveur.
     Écrit 2026-11-18 (implementer Qwen ; validator Sonnet : relecture GO, compile, listé ignoré, **non exécuté** — ni `podman` ni `restate-server` sur ce pod) : la case reste `[ ]` jusqu'à une exécution réelle sur un banc Restate ; elle porte aussi la preuve du câblage de `run` (voir la case précédente).
   [x] Exports nommés (issue #85, arbitré le 2026-11-18, DSD `workflow` `FR-21`, `DEC-15`) : `collect_exports`, table `exports` de `run`, paramètre `exports` de `decide` et de `apply_decisions` (voir le paragraphe « Exports nommés » et les `Scenario` « export… » ci-dessous) ; tests d'abord (rouges avant le code), puis ./interpreter.rs ; la simulation de test (`marche_simulee`) alimente la table `exports` par `collect_exports`, la même fonction que `run`. Après ./definition.sdd. Périmètre : ./interpreter.rs seul.
     Validé 2026-11-18 (implementer Qwen `qwen3.8-flash-next`, validator Sonnet GO, batterie 17+17, fmt, `cargo tree`, `specdd lint` verts ; ni PostgreSQL ni serveur Restate réels) ; mutation « `collect_exports` insère `Null` » rouge ; même limite de preuve que `when` : la boucle de `run` n'est prouvée que par lecture et par les fonctions pures partagées.
-  [ ] Intégration des exports (issue #85, arbitré le 2026-11-18) : dans `../../tests/workflow_restate.rs`, test `#[ignore]` contre un vrai `restate-server` : DAG `A → B → C` où `A` déclare l'export `verdict` et `C` (qui ne dépend que de `B`) porte `when: {export: verdict, op: eq, value: "ok"}` → `C` s'exécute quand `A` rend `{"v":"ok"}`, est ignoré quand `A` rend `{"v":"ko"}` ; et quand `A` est lui-même ignoré, `C` lit un export absent (donc `when` faux) sans être ignoré par propagation s'il n'a pas de `when`. À rejouer sur le banc Restate réel ; la case reste `[ ]` jusqu'à une exécution réelle. Périmètre : `../../tests/workflow_restate.rs`.
+  [x] Intégration des exports (issue #85, arbitré le 2026-11-18) : dans `../../tests/workflow_restate.rs`, test `#[ignore]` contre un vrai `restate-server` : DAG `A → B → C` où `A` déclare l'export `verdict` et `C` (qui ne dépend que de `B`) porte `when: {export: verdict, op: eq, value: "ok"}` → `C` s'exécute quand `A` rend `{"v":"ok"}`, est ignoré quand `A` rend `{"v":"ko"}` ; et quand `A` est lui-même ignoré, `C` lit un export absent (donc `when` faux) sans être ignoré par propagation s'il n'a pas de `when`. À rejouer sur le banc Restate réel ; la case reste `[ ]` jusqu'à une exécution réelle. Périmètre : `../../tests/workflow_restate.rs`.
+    Validé 2026-11-23 (exécution réelle, `restate-server` image `latest` sous podman, `cargo test --features workflow --test workflow_restate -- --ignored --test-threads=1 ac16 ac17` : 2 passés sur 2, 11,7 s) : le Then de la case est tenu contre un vrai serveur.
     Écrit 2026-11-18 (implementer Qwen ; validator Sonnet : relecture GO, compile, listé ignoré, **non exécuté** — ni `podman` ni `restate-server` sur ce pod) : la case reste `[ ]` jusqu'à une exécution réelle sur un banc Restate, avec l'intégration AC-16.
 
+  [ ] Politique d'échec `on_failure` (issue #26, arbitré le 2026-11-23, DSD `workflow` `FR-22`, `DEC-16`) : `failure_output`, `settle` et l'étape d' de `run` ; **complète les littéraux `StepDefinition { … }`** de ./interpreter.rs (tests inclus) et de ../../tests/workflow_restate.rs (`on_failure: OnFailure::default()`, mécanique) ; tests d'abord (les `Scenario` « on_failure… » ci-dessous, unitaires, rouges avant le code), puis ./interpreter.rs. Après ./definition.sdd (champ) et ./client.sdd (littéraux), même branche `feat/on-failure`, un seul commit vert à la fin. Fichiers : ./interpreter.rs, ../../tests/workflow_restate.rs (littéraux seulement).
+  [ ] Intégration AC-18 (arbitré le 2026-11-23) : dans `../../tests/workflow_restate.rs`, deux tests `#[ignore]` contre un vrai `restate-server` (même banc que AC-16) : (1) DAG `A → B`, `A → C` où `A` est un kind de fixture qui échoue (`StepError` non retryable) avec `on_failure: continue`, `B` portant `when: {step: A, path: "/error", op: exists}` et `C` `when: {step: A, path: "/v", op: eq, value: "ok"}` → run en succès, table de sortie `{A: {error: {message}}, B: …}` sans `C` ; (2) même DAG où `A` est un `subworkflow` dont l'enfant échoue (kind de fixture en échec) → mêmes assertions, `error.message` portant le texte de l'échec de l'enfant ; puis un `A` qui rend `{"v": "ok"}` : `C` s'exécute, `B` est ignoré ; et le même DAG sans `on_failure` sur `A` échoue le run (régression). À rejouer sur le banc podman ; la case reste `[ ]` jusqu'à une exécution réelle. Après la tâche précédente. Périmètre : `../../tests/workflow_restate.rs`.
 Done when:
   Les `Scenario` ont chacun un test nommé distinct et vert, sur la feature `workflow` — périmètre
     borné par le tranchage de Sébastien (2026-09-23, `Tasks`) : les cinq décidables sans
@@ -442,3 +456,28 @@ Scenario: l'export d'un producteur ignoré est absent et ne propage rien (#85)
   Given `A` ignoré par son `when`, donc aucune entrée dans `exports`, et `C` (sans `when`, qui ne dépend que de `B` non ignoré) 
   When `decide(C, …)` est appelé
   Then `Run` : un export n'est pas une dépendance, il ne propage pas l'ignorance
+
+Scenario: settle laisse passer un succès (#26)
+  Given un step `on_failure: continue` et un `result` `Ok({"v": 1})`
+  When `settle` est appelé
+  Then `Ok({"v": 1})`, valeur inchangée
+
+Scenario: settle absorbe l'échec d'un step continue (#26)
+  Given un step `on_failure: continue` et un `result` `Err(TerminalError::new("boom"))`
+  When `settle` est appelé
+  Then `Ok({"error": {"message": "boom"}})`, sans aucun autre champ
+
+Scenario: settle propage l'échec d'un step fail (#26)
+  Given un step `on_failure: fail` (défaut) et un `result` `Err(TerminalError::new_with_code(422, "boom"))`
+  When `settle` est appelé
+  Then `Err` avec le même code `422` et le même message `boom`, rien d'absorbé
+
+Scenario: l'échec absorbé laisse les dépendants s'exécuter (#26)
+  Given `A` (`continue`) en échec dans `ready`, `B` dépendant de `A` sans `when`, `A` n'étant pas dans `skipped`
+  When `decide(B, …)` est appelé après insertion de la sortie d'erreur de `A` dans `results`
+  Then `StepDecision::Run` (aucune propagation d'ignorance), et `build_inputs(B)` porte `{"error": {"message": …}}` pour `A`
+
+Scenario: la sortie d'erreur se lit par when (#26)
+  Given `results` portant `{"A": {"error": {"message": "boom"}}}` et un `when` `{step: A, path: "/error", op: exists}`
+  When `decide` est appelé
+  Then `Run` ; et avec `results` portant `{"A": {"v": "ok"}}` il rend `Skip(When)`

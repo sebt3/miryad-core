@@ -119,9 +119,7 @@ Tasks:
     Validé 2026-11-17 (validator GO, cycle 2/8, batterie 45/45 verte) : 5 tests nommés (to_message étendu, fil avec repli, réponse
     seule, à plat, remplacement) ; `relation_ids` lue sur le contenu déchiffré dans `deliver_message` ; `#[non_exhaustive]` posé ;
     incursion `None, None` dans `text_message` de ./client.rs autorisée par la case, régularisée par la tâche F de ./client.sdd.
-    - [?] (validator) : incursion **hors `Owns`** de 3 lignes dans le fixture `texte` du `mod tests` de ./../lymaille/chat/bridge.rs
-      (champs `None, None` imposés par la compilation, contrat inchangé) — à régulariser soit par un `Can modify` ponctuel de cette
-      spec, soit par reprise dans la tâche de ./client.sdd qui suit.
+    - Ratifié par une note (2026-11-23, développeur principal) : incursion **hors `Owns`** de 3 lignes dans le fixture `texte` du `mod tests` de ./../lymaille/chat/bridge.rs (champs `None, None` imposés par la compilation, contrat inchangé, diff déjà commité) ; aucun `Can modify` rétroactif.
   [x] Partie pure d'abord (amendement 2026-10-18 : `client.rs` et `run_sync` se dépendent mutuellement ; ordre
     sync pur → client → run_sync) : `MatrixMessage`, `MatrixEventHandler`, `MessageParts`, `should_deliver`,
     `to_message`, `invite_allowed`, `lease_ms`, `backoff` — tests unitaires d'abord, puis ./sync.rs.

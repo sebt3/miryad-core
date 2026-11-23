@@ -72,6 +72,7 @@ Must:
   Exiger qu'une spec de N `Scenario` soit accompagnée d'au moins N tests distincts nommés, chacun
     vérifiant le `Then` de son `Scenario` — les tests inline ou rattachés par `Owns`/`Can modify`
     comptent seulement s'ils exercent réellement le contrat.
+  Convention « un test par casse » (arbitrée le 2026-11-23, appliquée aux hooks de `private_agent` et `private_toolset`, tracée par le validator) : quand un `Scenario` vaut pour plusieurs casses d'une même entrée (`G_`/`g_`, `H_`/`h_`), la spec nomme un test **par casse** — jamais un test qui boucle sur les deux identifiants — de sorte qu'un échec nomme la casse fautive.
   **Amendement 2026-10-06** : le graphe de features compte huit entrées ; `systemone` et `matrix` y sont ajoutées,
     **hors défaut**. `matrix-sdk` est épinglé en `0.18` (conflit `libsqlite3-sys` avec `sqlx` à partir de la
     `0.19`, spike 2026-10-06 — voir `./src/matrix/store/mod.sdd`) et sa feature `sqlite` n'est jamais activée.
@@ -313,13 +314,18 @@ Tasks:
     batterie complète 17 tests + 17 clippy + fmt + trees — 35 combos, un échec unique intermittent rejoué vert (voir `[?]` ci-dessous) ; les onze
     tâches « Migration `lymaille` 0.4.0 » du lot sont réalisées, validées et closes `[x]`. La case est close le 2026-11-23, une fois les deux points de dépendance
     soldés : amendement de `Must` de ./src/lymaille/migration.sdd, parité d'erreur de ./src/lymaille/store/publish.sdd (lecture brute et `Store` conservés).
-    [?] Flaky mesuré pendant la batterie du lot : `auth::tests::callback_success_sets_session_then_purges_pending` (src/auth/mod.rs:863, assertion
+    Flaky mesuré pendant la batterie du lot (soldé, voir la tâche de ./src/auth/mod.sdd) : `auth::tests::callback_success_sets_session_then_purges_pending` (src/auth/mod.rs:863, assertion
     `Max-Age` aligné sur l'`exp`) a échoué une fois sur `swagger-ui,db` — course de frontière de seconde (`exp - now_secs()` selon l'instant où le test
     lit l'horloge), `src/auth` intact dans tout le lot ; rejoué 5/5 vert. Dépendance connue hors migration : resserrer l'assertion (`now_secs()` avant
     l'émission du jeton, ou tolérance ±1) relève d'une tâche ./src/auth/cookie.sdd ou mod.sdd, hors cycle. Arbitré 2026-11-23 (développeur principal) : tâche dédiée **avant la release** (étape suivante), rien touché dans ce lot.
     Arbitré 2026-11-23 (développeur principal) : la mention de la tâche A1 est réécrite en « vynil-core 0.10 ; alors en 0.9 » (état courant nommé, état d'époque conservé).
-  [ ] L1 — relais `lymaille-prometheus` et `lymaille-loki` (`DEC-33`, `OI-15`, lot 1) : **les specs s'écrivent à l'ouverture du lot, pas avant** (une question reste à poser : d'où vient le `QueryClient` fourni par l'hôte). Après L0.
-  [ ] L2 — relais `lymaille-embedder` et `lymaille-feeds` (`DEC-33`, `OI-15`, lot 2) : idem, specs à l'ouverture du lot ; `LymailleHost` gagne une méthode à défaut `None` pour l'`Embedder`. Après L1.
+  [ ] L1 — Modules amont `prometheus`, `loki` et `feeds` (`DEC-33`, `DEC-34`, `OI-15` révisé le 2026-11-23) : client fourni au montage, politique d'accès choisie par l'hôte (`AdminOnly` par défaut pour `feeds`), **scripts hors lot**. Tâches, **dans cet ordre exact**, branche `feat/upstream`, un seul commit vert à la fin (les littéraux `AssembleDeps`/`SubagentDeps` cassent la compilation entre les tâches) :
+    1. **Features** : dans `./Cargo.toml`, `lymaille-prometheus = ["lymaille", "lymaille/prometheus", "vynil-core/prometheus"]`, `lymaille-loki = ["lymaille", "lymaille/loki", "vynil-core/loki"]`, `lymaille-feeds = ["lymaille", "lymaille/feeds", "vynil-core/feeds"]` (hors `default`, modèle de `lymaille-pg`) ; batterie de ./tooling.sdd (tâche « Features `lymaille-prometheus`… ») ; `cargo tree --no-default-features -e normal -i sea-orm` toujours vide ; delta de `Cargo.lock` relevé et justifié par ces features (`feed-rs` et ses dépendances, noyau `query_client`) ; tout paquet sans lien avec elles → **STOP et question**. Comme `lymaille-pg`, la case tient à l'accord de ./tooling.sdd.
+    2. **./src/lymaille/upstream.sdd** : tests puis `upstream.rs`.
+    3. **Intégrations** : ./src/lymaille/interactive/assemble.sdd, ./src/workflow/subagent_step.sdd, ./src/lymaille/mod.sdd (dans cet ordre).
+    4. **Preuve de sortie** : batterie complète à vingt combinaisons (tests + clippy) + fmt + les `cargo tree` ; `CHANGELOG.md` (Ajouts, Limites connues : pas de revalidation par appel, scripts sans modules amont, `OI-16`).
+    Hors lot, acté le 2026-11-23 : `embedder` (voir `dsd/miryad-core/memoire-semantique.md`, conception à faire) et le montage de modules amont dans `ScriptRunner`. L'ancienne tâche L2 (`lymaille-embedder` et `lymaille-feeds`) est **retirée** : `feeds` est dans L1, `embedder` sort du plan.
+  [ ] R — Release 0.5.0 (arbitré le 2026-11-23) : **dernière tâche**, après toutes les cases `[ ]` énumérées ici — `on_failure` (./src/workflow/definition.sdd, ./src/workflow/client.sdd, ./src/workflow/interpreter.sdd, ./src/workflow/mod.sdd, puis le cas de ./src/workflow/subworkflow.sdd), L1 (ci-dessus), le test de `auth` (./src/auth/mod.sdd), les verrous (./src/lymaille/chat/bridge.sdd, ./src/lymaille/identity.sdd), les scénarios d'omission (./src/lymaille/interactive/assemble.sdd), J2 (./src/matrix/client.sdd), les deux cases I8 (./src/lymaille/interactive/pg_relay.sdd, ./src/workflow/predicate.sdd). `CHANGELOG.md` (entrée 0.5.0 : ajouter `on_failure` en rupture — `StepDefinition` gagne un champ —, les features `lymaille-prometheus`/`-loki`/`-feeds`, retirer « relais reportés » des Limites connues ; relire l'entrée 0.4.1 rétroactive) ; `Cargo.toml`/`Cargo.lock` à `0.5.0` ; batterie complète (vingt combinaisons) ; `specdd lint` ; `cargo clean`. **Pas de tag ni de push sans demande explicite du développeur principal.**
 
 Done when:
   Chaque fichier de `src/` est couvert par une spec `.sdd` relue et approuvée par Sébastien, sans

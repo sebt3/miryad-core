@@ -48,7 +48,7 @@ Must:
   Ré-exporter à plat, `pub use`, exactement : `client::{WorkflowConfig, RunHandle,
     register_deployment, trigger_run, invocation_statuses, list_invocations, cancel_invocation, invocation_journal, InvocationStatus, InvocationFilter, JournalEntry}` (amendement du 2026-11-13, issue #80) ; `definition::{Entity as WorkflowDefinition, Column as
     WorkflowDefinitionColumn, Model as WorkflowDefinitionModel, ActiveModel as
-    WorkflowDefinitionActiveModel, StepDefinition, DagSteps, WorkflowPolicy, configure_policy}` ;
+    WorkflowDefinitionActiveModel, StepDefinition, OnFailure, DagSteps, WorkflowPolicy, configure_policy}` ;
     `dispatcher::{StepDispatcher, recommended_options}` ; `durable::{MiryadDurableStep, StepContext}` ; `error::WorkflowError` ;
     `interpreter::DagInterpreter` ; `rhai_step::RhaiStep` ; `subworkflow::SubWorkflowStep` ;
     `step::{MiryadWorkflowStep, RunInfo, StepError, StepRegistry}`. Chemins consommés : `miryad_core::workflow::WorkflowConfig`,
@@ -234,6 +234,7 @@ Tasks:
   [x] Conditions d'exécution `when` (issue #84, arbitré le 2026-11-18) : ./mod.rs déclare `pub mod predicate;` et ré-exporte à plat `predicate::{Predicate, Op}` ; le test de chemins plats (`../../tests/workflow_flat_paths.rs` et le `mod tests` de ./mod.rs) gagne ces deux chemins. Après ./predicate.sdd. Périmètre : ./mod.rs et `../../tests/workflow_flat_paths.rs`.
     Validé 2026-11-18 (implementer Qwen `qwen3.8-flash-next`, validator Sonnet GO, batterie 17+17, fmt, `cargo tree`, `specdd lint` verts ; ni PostgreSQL ni serveur Restate réels).
 
+  [ ] Politique d'échec `on_failure` (issue #26, arbitré le 2026-11-23, DSD `workflow` `FR-22`, `DEC-16`) : ./mod.rs ré-exporte à plat `definition::OnFailure` (avec `StepDefinition`, dont il figure dans la signature publique) ; le test de chemins plats (`../../tests/workflow_flat_paths.rs` et le `mod tests` de ./mod.rs) l'ajoute à la liste, rouge d'abord ; mise à jour du `Must` (liste plate) en même temps. Après ./definition.sdd, même branche `feat/on-failure` ; `StepDefinition` y figure déjà, donc seul le chemin plat de `OnFailure` est neuf. Fichiers : ./mod.rs, ../../tests/workflow_flat_paths.rs.
 Done when:
   Les neuf specs enfants (`error`, `client`, `step`, `dispatcher`, `definition`, `interpreter`,
     `rhai_step`, `durable`, `subworkflow`) sont approuvées.

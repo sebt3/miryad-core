@@ -78,9 +78,7 @@ Tasks:
     après le garde sur le contexte résolvable — seule la branche « aucun contexte » change ; les quatre autres chemins vérifiés à la
     lecture et par leurs tests (`!new <contexte>` explicite, repli sur contexte de session, sans session ni contexte, erreur du
     résolveur) sont inchangés. Test rouge d'abord (`send` → `NotFound` = discriminant de fermeture), vert après correctif.
-    - [?] (validator) : la combinaison « session `context` NULL + `RoomContextResolver` rendant `Some` » (close puis rouverte sur le
-      contexte du résolveur) n'est verrouillée par aucun test — comportement inchangé par ce correctif, mais non testé. Ajouter un
-      verrou, ou s'en tenir aux quatre chemins testés ?
+    - Arbitré (2026-11-23, développeur principal) : le cinquième chemin est **verrouillé** par la tâche ci-dessous.
   [x] Amendement R13 fait le 2026-11-06 (`RoomContextResolver` en trait async, arbitrage du 2026-11-06 ; `default_agent` retiré de `ChatConfig`). Historique : amendement R13 à finaliser en spec (arbitrage de Sébastien du 2026-11-05) : le `Must` point 4 est resté pré-R13 (`!new [agent]`, `!agent <id>`)
     alors que le code est écrit au contrat R13 — remplacer par `!new [<contexte> [agent]]` (ferme la session de la salle puis ouvre via
     `SessionManager::open(subject, contexte, agent)`, nature par le type — DEC-28) ; le **contexte d'une salle est fourni par l'hôte** : @ChatConfig
@@ -94,6 +92,7 @@ Tasks:
     Ratifié 2026-11-12 (arbitrage du développeur principal) — garder. (validator, cycle du 2026-11-11) : le site `SessionOutcome::Failed` dérive `-007` via une instance `Run { message: String::new(), retryable: false }` fabriquée — `code()` ne dépend d'aucun champ, comportement observable identique, mais la valeur `retryable: false` fictive pourrait prêter à lire une sémantique qui n'existe pas. Options : garder (recommandé, verrouillé par test) ou exposer plus tard une formulation sans champ fictif (constante de variante). Choix provisoire : garder la forme actuelle.
   [?] Le banc live (`tests/matrix_live.rs`, cluster media-test) pourra porter un test `#[ignore]` de bout en bout ; non exigé par ce lot. reporté (Sébastien, 2026-11-16)
 
+  [ ] Verrou du cinquième chemin de `!new` (arbitré le 2026-11-23, constat du validator, cycle I6) : session de la salle dont la colonne `context` est `NULL` **et** `RoomContextResolver` rendant `Some(<contexte>)` → `!new` sans argument ferme la session puis la **rouvre sur le contexte du résolveur** ; test nommé `new_sans_contexte_de_session_rouvre_sur_le_resolveur`, d'abord (comportement inchangé par le correctif I6 : il doit être vert d'emblée ; la preuve de non-vacuité est une mutation à jeter — par exemple l'ordre `close`/garde inversé ou le repli sur le résolveur retiré — qui le rend rouge). Aucun changement de production attendu ; si le test échoue, **STOP et question**. Fichier : ./bridge.rs (`mod tests` seul).
 Done when:
   Les `Scenario` sont verts sous `lymaille,matrix` ; la spec est relue et approuvée avant ./bridge.rs.
 
