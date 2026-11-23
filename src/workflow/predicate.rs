@@ -37,7 +37,7 @@ pub enum Op {
 
 /// Prédicat structuré d'un champ `when` de step : feuille, conjonction `all` ou alternative
 /// `any`. Les trois formes refusent tout champ inconnu à la désérialisation ; une forme
-/// structurellement valide n'est pas pour autant correcte — voir [`Predicate::validate`].
+/// structurellement valide n'est pas pour autant correcte — voir `Predicate::validate`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 pub enum Predicate {
