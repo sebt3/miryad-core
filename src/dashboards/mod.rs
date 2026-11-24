@@ -4,3 +4,4 @@
 //! `MRD-DASHBOARDS-*` est déclarée à ce stade.
 
 pub mod error;
+pub mod model;
