@@ -3,6 +3,7 @@
 //! Les déclarations de modules suivent les tâches de `./mod.sdd`, en ordre alphabétique.
 
 pub(crate) mod builtin;
+pub mod config;
 pub mod error;
 pub mod model;
 pub mod registry;
