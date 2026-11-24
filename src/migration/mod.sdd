@@ -56,6 +56,12 @@ Must:
     Écart consigné (2026-11-03, remonté) : sous `lymaille`, un `down` complet traverse le `down` du lot 1 lymaille, qui dropperait
     strictement ses tables internes `context_types`/`contexts` supprimées par le `up` du lot 2 — la remontée au-delà du lot 2
     rend un @DbErr « no such table » ; les tests de remontée complète du graphe `lymaille` ne franchissent plus cette frontière.
+  **Amendement 2026-11-24 (`dashboards`)** : sous `#[cfg(feature = "dashboards")]`, @migrations **ajoute en fin de liste** (après les entrées `lymaille` éventuelles, jamais avant une entrée existante) la migration rendue par
+    `crate::dashboards::migrations()` (`../dashboards/migration.sdd` ; une entrée, `m20261124_000001_create_dashboards`, table `miryad_dashboards`) : le module garde sa migration hors de `src/migration/`, l'hôte l'assemble ici.
+    Même table de suivi `seaql_migrations_miryad_core` ; `down` la défait en tête (ordre inverse). Aucune exception de modification en place n'est ouverte pour cette migration.
+  **Amendement 2026-11-24 (`events`, `triggers`)** : sous `#[cfg(feature = "events")]` puis `#[cfg(feature = "triggers")]`, @migrations ajoute **en fin de liste, dans cet ordre exact**, après les entrées `dashboards` éventuelles, `crate::events::migrations()`
+    (`../events/migration.sdd` : `m20261124_000002_create_events`, tables `miryad_events` et `miryad_event_deliveries`) puis `crate::triggers::migrations()` (`../triggers/migration.sdd` : `m20261124_000003_create_triggers`, table `miryad_workflow_triggers`). Même table de suivi ;
+    `down` les défait en tête (ordre inverse). Aucune exception de modification en place.
   Ordre d'application = ordre du @Vec écrit ici, vérifié au source de sea-orm-migration 2.0.2 :
     @get_migration_files préserve l'ordre de @migrations, @exec_up_with itère les pending dans cet
     ordre, aucun tri ni graphe de dépendance n'existe (@MigrationOrder a disparu en 2.x) — toute
@@ -281,6 +287,9 @@ Tasks:
     **Après** ../matrix/store/migration.rs.
     Validé 2026-10-15 (Claude) : liste étendue en fin sous `matrix`, test inline vert ; spec 0930 amendée en conséquence.
 
+  [ ] Amendement 2026-11-24 (`dashboards`) : @migrations ajoute `crate::dashboards::migrations()` en fin de liste sous `#[cfg(feature = "dashboards")]` (paragraphe de `Must` ci-dessus) ; le Scenario « @migrations enregistre exactement les
+    entrées internes » gagne l'entrée `m20261124_000001_create_dashboards` sous cette feature. Tests d'abord, puis ./mod.rs. Dépend de ../dashboards/migration.sdd.
+  [ ] Amendement 2026-11-24 (`events`, `triggers`) : @migrations ajoute `crate::events::migrations()` puis `crate::triggers::migrations()` en fin de liste, sous leur feature respective (paragraphe de `Must` ci-dessus) ; le Scenario d'énumération gagne `m20261124_000002_create_events` sous `events` et `m20261124_000003_create_triggers` sous `triggers`. Tests d'abord, puis ./mod.rs. Dépend de ../events/migration.sdd et ../triggers/migration.sdd.
 Done when:
   Les dix `Scenario` (neuf originaux, un pour l'amendement 2026-09-23) sont chacun vérifiés par au
     moins un test nommé distinct identifié dans `Tasks`, la batterie de /tooling.sdd passe verte sur
