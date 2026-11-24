@@ -6,6 +6,13 @@
 //! de la pose se limite ici aux accès publics : premier `configure` `Ok`, second
 //! `AlreadyConfigured` sans effet — le reste du `Scenario` (« `current()` rend la config posée »)
 //! est hors de portée de la surface publique d'une crate d'intégration.
+//!
+//! Protocole des scénarios à pose de cellule (consigné) : les `Scenario` de `./validate.sdd` qui
+//! exigent la cellule posée s'ajoutent ici en **fonctions nommées d'après leur Scenario**,
+//! appelées en séquence depuis l'unique `#[test]`, après la pose et le contrôle
+//! `AlreadyConfigured` existants — pas de second `#[test]`, pas de `#[serial]`. La config posée
+//! porte un registre unique couvrant tous les types que ces scénarios exigent : les six types
+//! génériques (dont `scripted`) plus les types d'hôte `kpi` et `ctx`.
 
 // Famille panic/unwrap/indexation tolérée dans cette crate de test : en-tête d'exemption
 // équivalent à celui de `src/lib.rs`, posé d'après le `Must` de `tooling.sdd` — une crate
@@ -39,7 +46,16 @@ use miryad_core::dashboards::config::DashboardsConfig;
 use miryad_core::dashboards::config::configure;
 use miryad_core::dashboards::error::DashboardsError;
 use miryad_core::dashboards::model::DashboardDef;
+use miryad_core::dashboards::model::Layout;
+use miryad_core::dashboards::model::Widget;
+use miryad_core::dashboards::registry::ContextCheck;
+use miryad_core::dashboards::registry::TimeseriesLimits;
 use miryad_core::dashboards::registry::WidgetRegistry;
+use miryad_core::dashboards::registry::WidgetTypeDef;
+use miryad_core::dashboards::validate::validate_definition;
+use miryad_core::dashboards::validate::validate_ephemeral;
+use serde_json::Value;
+use serde_json::json;
 
 /// Source de défauts nulle : aucun écran n'a de tableau par défaut.
 struct NoDefaults;
@@ -50,6 +66,35 @@ impl DashboardDefaults for NoDefaults {
     }
 }
 
+/// Le registre posé par la config unique du processus : les six types génériques (dont
+/// `scripted`, pour le scénario éphémère), le type d'hôte `kpi` de schéma `{value: number}`
+/// fermé, et le type d'hôte `ctx` dont le `ContextCheck` refuse tout écran hors `project/`.
+fn host_registry() -> WidgetRegistry {
+    let mut registry = WidgetRegistry::with_generic_types(TimeseriesLimits::default());
+    registry
+        .register(WidgetTypeDef::new(
+            "kpi",
+            json!({
+                "type": "object",
+                "properties": { "value": { "type": "number" } },
+                "required": ["value"],
+                "additionalProperties": false
+            }),
+        ))
+        .expect("le type d'hôte kpi s'enregistre");
+    let context_check: ContextCheck = Arc::new(|screen: &str, _config: &Value| {
+        if screen.starts_with("project/") {
+            Ok(())
+        } else {
+            Err("screen must start with project/")
+        }
+    });
+    registry
+        .register(WidgetTypeDef::new("ctx", json!({"type": "object"})).with_context_check(context_check))
+        .expect("le type d'hôte ctx s'enregistre");
+    registry
+}
+
 /// Une configuration distincte pour la seconde tentative : bornes différentes.
 fn other_config() -> DashboardsConfig {
     DashboardsConfig::new(WidgetRegistry::default(), Arc::new(NoDefaults)).with_bounds(DashboardBounds {
@@ -58,13 +103,168 @@ fn other_config() -> DashboardsConfig {
     })
 }
 
+/// Un widget `kpi` de grille `x=0 w=4 h=4`, à la `config` donnée.
+fn kpi_widget(id: &str, config: Value) -> Widget {
+    Widget {
+        id: id.to_string(),
+        widget_type: "kpi".to_string(),
+        config,
+        x: 0,
+        y: 0,
+        w: 4,
+        h: 4,
+    }
+}
+
+/// Une définition de titre « tableau », grille par défaut, portant `widgets`.
+fn def_with(widgets: Vec<Widget>) -> DashboardDef {
+    DashboardDef {
+        title: "tableau".to_string(),
+        layout: Layout::default(),
+        widgets,
+    }
+}
+
+/// Scenario « la première règle manquée est celle rendue » (`./validate.sdd`) : quatre
+/// définitions fautives rendent chacune un code unique — 25 widgets de type connu → `001` ;
+/// 25 widgets dont un de type inconnu → `001` (la borne de nombre prime sur le type) ; un
+/// widget `x=11 w=4` → `004` ; un widget à config scalaire `3` → `006`.
+fn la_premiere_regle_manquee_est_celle_rendue() {
+    let bornes_depassees: Vec<Widget> = (1..=25)
+        .map(|index| kpi_widget(&format!("w{index}"), json!({"value": 1})))
+        .collect();
+    let err = validate_definition(&def_with(bornes_depassees.clone()), "home")
+        .expect_err("25 widgets dépassent la borne par défaut de 24");
+    assert_eq!(err.code(), "MRD-DASHBOARDS-001", "{err}");
+    let mut type_inconnu = bornes_depassees;
+    if let Some(first) = type_inconnu.first_mut() {
+        first.widget_type = "inconnu".to_string();
+    }
+    let err = validate_definition(&def_with(type_inconnu), "home")
+        .expect_err("un type inconnu parmi 25 widgets ne doit rien changer au code rendu");
+    assert_eq!(
+        err.code(),
+        "MRD-DASHBOARDS-001",
+        "la borne de nombre prime : {err}"
+    );
+    let mut hors_grille = kpi_widget("w1", json!({"value": 1}));
+    hors_grille.x = 11;
+    hors_grille.w = 4;
+    let err = validate_definition(&def_with(vec![hors_grille]), "home")
+        .expect_err("x + w = 15 > 12 est une grille invalide");
+    assert_eq!(err.code(), "MRD-DASHBOARDS-004", "{err}");
+    let err = validate_definition(&def_with(vec![kpi_widget("w1", json!(3))]), "home")
+        .expect_err("une config scalaire n'est pas un objet");
+    assert_eq!(err.code(), "MRD-DASHBOARDS-006", "{err}");
+}
+
+/// Scenario « la config est contrôlée par le type d'hôte » (`./validate.sdd`) : sous le type
+/// `kpi` de schéma `{value: number}` fermé, `{value: "x"}` rend `ConfigInvalid` (`007`) — sans
+/// citer la valeur ni le message du registre — et `{value: 3}` rend `Ok`.
+fn la_config_est_controlee_par_le_type_d_hote() {
+    let err = validate_definition(&def_with(vec![kpi_widget("w1", json!({"value": "x"}))]), "home")
+        .expect_err("une config hors schéma du type d'hôte doit être refusée");
+    assert_eq!(err.code(), "MRD-DASHBOARDS-007", "{err}");
+    let rendered = err.to_string();
+    assert!(
+        !rendered.contains("schema") && !rendered.contains('x'),
+        "le message du registre n'est jamais cité : {rendered}"
+    );
+    validate_definition(&def_with(vec![kpi_widget("w1", json!({"value": 3}))]), "home")
+        .expect("une config conforme au schéma du type d'hôte passe");
+}
+
+/// Scenario « le validateur de contexte de l'hôte refuse » (`./validate.sdd`) : le type `ctx`
+/// refuse l'écran `"home"` par `ContextRejected` (`008`) et accepte `"project/p"`.
+fn le_validateur_de_contexte_de_l_hote_refuse() {
+    let def = def_with(vec![Widget {
+        id: "w1".to_string(),
+        widget_type: "ctx".to_string(),
+        config: json!({}),
+        x: 0,
+        y: 0,
+        w: 4,
+        h: 4,
+    }]);
+    let err = validate_definition(&def, "home").expect_err("le ContextCheck de l'hôte doit refuser home");
+    assert_eq!(err.code(), "MRD-DASHBOARDS-008", "{err}");
+    validate_definition(&def, "project/p").expect("le même widget passe sur un écran project/");
+}
+
+/// Scenario « un écran invalide est refusé avant le reste » (`./validate.sdd`) : écran vide,
+/// écran de 256 octets et écran contenant un saut de ligne rendent `InvalidScreen` (`014`) sur
+/// une définition valide ; sur une définition dépassant aussi le nombre de widgets, `014`
+/// prime sur `001` — la règle 1 est avant la règle 3.
+fn un_ecran_invalide_est_refuse_avant_le_reste() {
+    let def = def_with(vec![kpi_widget("w1", json!({"value": 1}))]);
+    for screen in ["", &"a".repeat(256), "accueil\n"] {
+        let err = validate_definition(&def, screen)
+            .expect_err("un écran vide, trop long ou de contrôle est refusé");
+        assert_eq!(err.code(), "MRD-DASHBOARDS-014", "écran {screen:?}");
+    }
+    let beaucoup: Vec<Widget> = (1..=25)
+        .map(|index| kpi_widget(&format!("w{index}"), json!({"value": 1})))
+        .collect();
+    let err = validate_definition(&def_with(beaucoup), "").expect_err("la règle 1 prime sur la règle 3");
+    assert_eq!(err.code(), "MRD-DASHBOARDS-014", "{err}");
+}
+
+/// Scenario « la taille sérialisée est bornée » (`./validate.sdd`) : un corps
+/// `{layout, widgets}` sérialisé dépassant `max_bytes` (65 536 par défaut) rend
+/// `DefinitionTooLarge` (`002`) avant toute règle de contenu — ici avant la grille, fautive
+/// aussi ; le titre de la définition n'entre pas dans la mesure.
+fn la_taille_serialisee_est_bornee() {
+    let mut gros = kpi_widget("w1", json!({"text": "x".repeat(70_000)}));
+    gros.widget_type = "markdown".to_string();
+    gros.x = 11;
+    gros.w = 4;
+    let err = validate_definition(&def_with(vec![gros]), "home")
+        .expect_err("un corps au-delà de max_bytes doit être refusé");
+    assert_eq!(
+        err.code(),
+        "MRD-DASHBOARDS-002",
+        "la taille prime sur la grille : {err}"
+    );
+    let mut titre_gros = def_with(vec![kpi_widget("w1", json!({"value": 1}))]);
+    titre_gros.title = "t".repeat(70_000);
+    validate_definition(&titre_gros, "home").expect(
+        "le titre n'entre pas dans la mesure de la taille : seul le corps {layout, widgets} est borné",
+    );
+}
+
+/// Scenario « un tableau éphémère refuse un widget scripté » (`./validate.sdd`) : une définition
+/// valide portant un widget `scripted` à config valide rend `EphemeralScripted` (`009`) par
+/// `validate_ephemeral` et `Ok` par `validate_definition` ; sans widget `scripted`, la voie
+/// éphémère passe.
+fn un_tableau_ephemere_refuse_un_widget_scripte() {
+    let def = def_with(vec![Widget {
+        id: "w1".to_string(),
+        widget_type: "scripted".to_string(),
+        config: json!({"script": "1 + 1", "ttl_secs": 60}),
+        x: 0,
+        y: 0,
+        w: 4,
+        h: 4,
+    }]);
+    let err = validate_ephemeral(&def, "home")
+        .expect_err("un widget scripted ne peut pas venir d'un contenu éphémère");
+    assert_eq!(err.code(), "MRD-DASHBOARDS-009", "{err}");
+    validate_definition(&def, "home")
+        .expect("validate_definition accepte le widget scripted d'un tableau non éphémère");
+    validate_ephemeral(&def_with(vec![kpi_widget("w1", json!({"value": 1}))]), "home")
+        .expect("un éphémère sans widget scripted passe");
+}
+
 /// Scenario « une configuration se pose une fois » : le premier `configure` du processus rend
 /// `Ok` ; un second appel avec une autre configuration rend `AlreadyConfigured`
 /// (`MRD-DASHBOARDS-013`) et ne change rien — la première pose reste la seule effective
 /// (`current()`, `pub(crate)`, n'est pas nommable depuis cette crate : voir l'en-tête).
+///
+/// Les fonctions des scénarios à pose de cellule de `./validate.sdd` s'exécutent ensuite, en
+/// séquence, dans ce même processus (protocole consigné dans l'en-tête).
 #[test]
 fn une_configuration_se_pose_une_fois() {
-    let first = DashboardsConfig::new(WidgetRegistry::default(), Arc::new(NoDefaults));
+    let first = DashboardsConfig::new(host_registry(), Arc::new(NoDefaults));
     configure(first).expect("première pose du processus : ne peut pas échouer");
     let err =
         configure(other_config()).expect_err("une seconde pose dans le même processus doit être refusée");
@@ -74,4 +274,10 @@ fn une_configuration_se_pose_une_fois() {
         "le second appel rend AlreadyConfigured, la première config reste posée"
     );
     assert_eq!(err.code(), "MRD-DASHBOARDS-013");
+    la_premiere_regle_manquee_est_celle_rendue();
+    la_config_est_controlee_par_le_type_d_hote();
+    le_validateur_de_contexte_de_l_hote_refuse();
+    un_ecran_invalide_est_refuse_avant_le_reste();
+    la_taille_serialisee_est_bornee();
+    un_tableau_ephemere_refuse_un_widget_scripte();
 }
