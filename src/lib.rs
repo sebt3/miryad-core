@@ -217,6 +217,11 @@ pub mod users;
 #[cfg(feature = "workflow")]
 pub mod workflow;
 
+/// Backend de tableaux de bord (feature `dashboards`, désactivée par défaut, implique `db`) :
+/// registre de widgets, définitions et rendu ; voir `dsd/miryad-core/dashboards.md`.
+#[cfg(feature = "dashboards")]
+pub mod dashboards;
+
 #[cfg(test)]
 mod tests {
     /// Scénario verrouillé : « workflow gated par la feature workflow » (`./lib.sdd`, amendement
