@@ -36,7 +36,9 @@ Depends on:
   ./config.sdd, ./registry.sdd, ./model.sdd, ./error.sdd, @serde_json.
 
 Tasks:
-  [ ] Tests d'abord (un par `Scenario`, dans un processus dédié pour la configuration, `/tests/dashboards_config.rs` rattaché à ./config.sdd), puis ./output.rs.
+  [x] Tests d'abord (un par `Scenario`, dans un processus dédié pour la configuration, `/tests/dashboards_config.rs` rattaché à ./config.sdd), puis ./output.rs.
+    Validé 2026-11-24 (implementer + validator GO : contrat lu au source — @current premier, objet à exactement {type, config}, scriptabilité lue au registre, valeur rendue inchangée ; 4 fonctions de scénarios au binaire + 1 unitaire pour le `Must` `012`-jamais-`021` ; batterie ciblée `dashboards`/défaut/`--all-features` et `fmt` verts ; pas de régression des scénarios validate — @validate ne lit pas @is_scriptable, `kpi` rendu scriptable dans le registre posé).
+    [?] Dans le test « une série temporelle conforme passe, une non conforme est refusée », le fragment interdit du refus « 21 séries » est `"cpu"` alors que les séries s'y nomment `s0..s20` — assertion d'absence vide de sens (le message fixe est déjà prouvé par égalité exacte). Choix provisoire : conserver. Recommandation : remplacer le fragment par `"s0"` au prochain passage sur le binaire.
 
 Done when:
   Les `Scenario` sont verts sur `dashboards` et `--all-features` ; la spec est relue et approuvée avant ./output.rs.

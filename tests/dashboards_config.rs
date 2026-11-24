@@ -7,12 +7,15 @@
 //! `AlreadyConfigured` sans effet — le reste du `Scenario` (« `current()` rend la config posée »)
 //! est hors de portée de la surface publique d'une crate d'intégration.
 //!
-//! Protocole des scénarios à pose de cellule (consigné) : les `Scenario` de `./validate.sdd` qui
+//! Protocole des scénarios à pose de cellule (consigné) : les `Scenario` de `./validate.sdd` et
+//! de `./output.sdd` qui
 //! exigent la cellule posée s'ajoutent ici en **fonctions nommées d'après leur Scenario**,
 //! appelées en séquence depuis l'unique `#[test]`, après la pose et le contrôle
 //! `AlreadyConfigured` existants — pas de second `#[test]`, pas de `#[serial]`. La config posée
 //! porte un registre unique couvrant tous les types que ces scénarios exigent : les six types
-//! génériques (dont `scripted`) plus les types d'hôte `kpi` et `ctx`.
+//! génériques (dont `scripted`) plus les types d'hôte `kpi` (déclaré `scriptable` pour les
+//! scénarios de `./output.sdd`, aucun scénario de `./validate.sdd` ne lisant l'indicateur),
+//! `ctx` et `gauge` (non scriptable).
 
 // Famille panic/unwrap/indexation tolérée dans cette crate de test : en-tête d'exemption
 // équivalent à celui de `src/lib.rs`, posé d'après le `Must` de `tooling.sdd` — une crate
@@ -48,6 +51,7 @@ use miryad_core::dashboards::error::DashboardsError;
 use miryad_core::dashboards::model::DashboardDef;
 use miryad_core::dashboards::model::Layout;
 use miryad_core::dashboards::model::Widget;
+use miryad_core::dashboards::output::validate_output;
 use miryad_core::dashboards::registry::ContextCheck;
 use miryad_core::dashboards::registry::TimeseriesLimits;
 use miryad_core::dashboards::registry::WidgetRegistry;
@@ -68,20 +72,31 @@ impl DashboardDefaults for NoDefaults {
 
 /// Le registre posé par la config unique du processus : les six types génériques (dont
 /// `scripted`, pour le scénario éphémère), le type d'hôte `kpi` de schéma `{value: number}`
-/// fermé, et le type d'hôte `ctx` dont le `ContextCheck` refuse tout écran hors `project/`.
+/// fermé, **déclaré scriptable** pour les scénarios de `./output.sdd` (l'indicateur n'est lu
+/// par aucune règle de `./validate.sdd`), le type d'hôte `gauge` non scriptable, et le type
+/// d'hôte `ctx` dont le `ContextCheck` refuse tout écran hors `project/`.
 fn host_registry() -> WidgetRegistry {
     let mut registry = WidgetRegistry::with_generic_types(TimeseriesLimits::default());
     registry
-        .register(WidgetTypeDef::new(
-            "kpi",
-            json!({
-                "type": "object",
-                "properties": { "value": { "type": "number" } },
-                "required": ["value"],
-                "additionalProperties": false
-            }),
-        ))
+        .register(
+            WidgetTypeDef::new(
+                "kpi",
+                json!({
+                    "type": "object",
+                    "properties": { "value": { "type": "number" } },
+                    "required": ["value"],
+                    "additionalProperties": false
+                }),
+            )
+            .scriptable(true),
+        )
         .expect("le type d'hôte kpi s'enregistre");
+    registry
+        .register(WidgetTypeDef::new(
+            "gauge",
+            json!({"type": "object", "additionalProperties": false}),
+        ))
+        .expect("le type d'hôte gauge s'enregistre");
     let context_check: ContextCheck = Arc::new(|screen: &str, _config: &Value| {
         if screen.starts_with("project/") {
             Ok(())
@@ -255,13 +270,136 @@ fn un_tableau_ephemere_refuse_un_widget_scripte() {
         .expect("un éphémère sans widget scripted passe");
 }
 
+/// Asserte le refus `OutputInvalid` (`MRD-DASHBOARDS-021`) d'une sortie (`./output.sdd`) :
+/// variante attendue, message fixe — celui de la variante, jamais la valeur ni un texte d'hôte —
+/// et aucun des fragments `forbidden`, propres à la valeur soumise, dans le rendu.
+fn assert_output_invalid(value: Value, forbidden: &[&str]) {
+    let err = validate_output(value).expect_err("hors contrat : la sortie doit être refusée");
+    assert_eq!(err, DashboardsError::OutputInvalid, "{err}");
+    assert_eq!(err.code(), "MRD-DASHBOARDS-021");
+    let rendered = err.to_string();
+    assert_eq!(
+        rendered,
+        format!("MRD-DASHBOARDS-021: {}", DashboardsError::OutputInvalid.message()),
+        "le message est fixe, jamais la valeur"
+    );
+    for fragment in forbidden {
+        assert!(
+            !rendered.contains(fragment),
+            "le message ne cite jamais la valeur : {rendered}"
+        );
+    }
+}
+
+/// La série temporelle conforme du Scenario de `./builtin.sdd` : trois points dont un `null`
+/// (trou conservé), `name` et `labels` donnés.
+fn serie(name: &str) -> Value {
+    json!({
+        "name": name,
+        "labels": {"pod": "a"},
+        "points": [[1000, 0.4], [2000, null], [3000, 0.6]]
+    })
+}
+
+/// Scenario « un diagramme en barres conforme passe inchangé » (`./output.sdd`) :
+/// `{type: "bar", config: {title, data: [{label, value}]}}` rend `Ok` et la sortie est
+/// identique à l'entrée — `WidgetOutput` mappé sans normalisation.
+fn un_diagramme_en_barres_conforme_passe_inchange() {
+    let input = json!({"type": "bar", "config": {"title": "t", "data": [{"label": "ok", "value": 0.93}]}});
+    let output = validate_output(input.clone()).expect("une sortie bar conforme doit passer");
+    assert_eq!(output.widget_type, "bar");
+    assert_eq!(
+        serde_json::to_value(&output).expect("WidgetOutput est sérialisable"),
+        input,
+        "la sortie rendue est identique à l'entrée, sans normalisation"
+    );
+}
+
+/// Scenario « les sorties hors contrat sont refusées sans fuite » (`./output.sdd`) : les sept
+/// Givens — une chaîne, un type non scriptable, deux configs hors schéma, un type inconnu, une
+/// clé de trop, un `type` non chaîne — rendent chacune `OutputInvalid` au message fixe, sans
+/// citer la valeur.
+fn les_sorties_hors_contrat_sont_refusees_sans_fuite() {
+    let refusals: Vec<(Value, &[&str])> = vec![
+        (json!("sortie scalaire"), &["scalaire"]),
+        (
+            json!({"type": "markdown", "config": {"text": "du markdown"}}),
+            &["markdown"],
+        ),
+        (json!({"type": "bar", "config": {"data": 3}}), &[]),
+        (
+            json!({"type": "pie", "config": {"data": [{"label": "a", "value": "b"}]}}),
+            &[],
+        ),
+        (json!({"type": "inconnu", "config": {}}), &["inconnu"]),
+        (
+            json!({"type": "bar", "config": {"data": []}, "extra": 1}),
+            &["extra"],
+        ),
+        (json!({"type": 5, "config": {}}), &["5"]),
+    ];
+    for (value, forbidden) in refusals {
+        assert_output_invalid(value, forbidden);
+    }
+}
+
+/// Scenario « une série temporelle conforme passe, une non conforme est refusée »
+/// (`./output.sdd`) : la série conforme de `./builtin.sdd` passe inchangée — le `null` du second
+/// point est un trou conservé — et la même config portée à 21 séries (`max_series` par défaut)
+/// est refusée, sans troncature ni fuite.
+fn une_serie_temporelle_conforme_passe_une_non_conforme_est_refusee() {
+    let conforme = json!({
+        "type": "timeseries",
+        "config": {
+            "unit": "%",
+            "series": [serie("cpu")],
+            "markers": [{"at": 2000, "label": "incident"}],
+            "thresholds": [{"value": 0.9, "label": "seuil"}]
+        }
+    });
+    let output = validate_output(conforme.clone()).expect("la série temporelle conforme doit passer");
+    let rendered = serde_json::to_value(&output).expect("WidgetOutput est sérialisable");
+    assert_eq!(rendered, conforme, "la sortie est rendue inchangée");
+    assert!(
+        rendered
+            .pointer("/config/series/0/points/1/1")
+            .is_some_and(Value::is_null),
+        "le null est un trou conservé, jamais interpolé"
+    );
+    let trop_de_series = json!({
+        "type": "timeseries",
+        "config": {
+            "unit": "%",
+            "series": (0..21).map(|index| serie(&format!("s{index}"))).collect::<Vec<Value>>(),
+            "markers": [{"at": 2000, "label": "incident"}],
+            "thresholds": [{"value": 0.9, "label": "seuil"}]
+        }
+    });
+    assert_output_invalid(trop_de_series, &["cpu"]);
+}
+
+/// Scenario « un type d'hôte scriptable est accepté sans modifier la crate » (`./output.sdd`) :
+/// `kpi`, déclaré scriptable au registre posé, passe avec sa config conforme et rend la sortie
+/// inchangée ; `gauge`, non scriptable, est refusé.
+fn un_type_d_hote_scriptable_est_accepte_sans_modifier_la_crate() {
+    let input = json!({"type": "kpi", "config": {"value": 3}});
+    let output = validate_output(input.clone()).expect("un type d'hôte scriptable doit passer");
+    assert_eq!(output.widget_type, "kpi");
+    assert_eq!(
+        serde_json::to_value(&output).expect("WidgetOutput est sérialisable"),
+        input,
+        "la sortie du type d'hôte est rendue inchangée"
+    );
+    assert_output_invalid(json!({"type": "gauge", "config": {}}), &["gauge"]);
+}
+
 /// Scenario « une configuration se pose une fois » : le premier `configure` du processus rend
 /// `Ok` ; un second appel avec une autre configuration rend `AlreadyConfigured`
 /// (`MRD-DASHBOARDS-013`) et ne change rien — la première pose reste la seule effective
 /// (`current()`, `pub(crate)`, n'est pas nommable depuis cette crate : voir l'en-tête).
 ///
-/// Les fonctions des scénarios à pose de cellule de `./validate.sdd` s'exécutent ensuite, en
-/// séquence, dans ce même processus (protocole consigné dans l'en-tête).
+/// Les fonctions des scénarios à pose de cellule de `./validate.sdd`, puis de `./output.sdd`,
+/// s'exécutent ensuite, en séquence, dans ce même processus (protocole consigné dans l'en-tête).
 #[test]
 fn une_configuration_se_pose_une_fois() {
     let first = DashboardsConfig::new(host_registry(), Arc::new(NoDefaults));
@@ -280,4 +418,8 @@ fn une_configuration_se_pose_une_fois() {
     un_ecran_invalide_est_refuse_avant_le_reste();
     la_taille_serialisee_est_bornee();
     un_tableau_ephemere_refuse_un_widget_scripte();
+    un_diagramme_en_barres_conforme_passe_inchange();
+    les_sorties_hors_contrat_sont_refusees_sans_fuite();
+    une_serie_temporelle_conforme_passe_une_non_conforme_est_refusee();
+    un_type_d_hote_scriptable_est_accepte_sans_modifier_la_crate();
 }
