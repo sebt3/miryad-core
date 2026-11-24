@@ -7,8 +7,8 @@
 //! `AlreadyConfigured` sans effet — le reste du `Scenario` (« `current()` rend la config posée »)
 //! est hors de portée de la surface publique d'une crate d'intégration.
 //!
-//! Protocole des scénarios à pose de cellule (consigné) : les `Scenario` de `./validate.sdd` et
-//! de `./output.sdd` qui
+//! Protocole des scénarios à pose de cellule (consigné) : les `Scenario` de `./validate.sdd`, de
+//! `./output.sdd` et de `./entity.sdd` qui
 //! exigent la cellule posée s'ajoutent ici en **fonctions nommées d'après leur Scenario**,
 //! appelées en séquence depuis l'unique `#[test]`, après la pose et le contrôle
 //! `AlreadyConfigured` existants — pas de second `#[test]`, pas de `#[serial]`. La config posée
@@ -43,11 +43,19 @@
 
 use std::sync::Arc;
 
+use chrono::TimeZone;
+use chrono::Utc;
+use miryad_core::auth::AuthPrincipal;
+use miryad_core::auth::PrincipalSource;
 use miryad_core::dashboards::config::DashboardBounds;
 use miryad_core::dashboards::config::DashboardDefaults;
 use miryad_core::dashboards::config::DashboardsConfig;
 use miryad_core::dashboards::config::configure;
+use miryad_core::dashboards::entity::ActiveModel;
+use miryad_core::dashboards::entity::Entity;
+use miryad_core::dashboards::entity::Model;
 use miryad_core::dashboards::error::DashboardsError;
+use miryad_core::dashboards::model::DashboardBody;
 use miryad_core::dashboards::model::DashboardDef;
 use miryad_core::dashboards::model::Layout;
 use miryad_core::dashboards::model::Widget;
@@ -58,6 +66,9 @@ use miryad_core::dashboards::registry::WidgetRegistry;
 use miryad_core::dashboards::registry::WidgetTypeDef;
 use miryad_core::dashboards::validate::validate_definition;
 use miryad_core::dashboards::validate::validate_ephemeral;
+use miryad_core::resource::MiryadResource;
+use sea_orm::ActiveValue;
+use sea_orm::IntoActiveModel;
 use serde_json::Value;
 use serde_json::json;
 
@@ -393,6 +404,273 @@ fn un_type_d_hote_scriptable_est_accepte_sans_modifier_la_crate() {
     assert_output_invalid(json!({"type": "gauge", "config": {}}), &["gauge"]);
 }
 
+/// Connexion simulée pour appeler les hooks de `./entity.sdd` depuis ce binaire : les hooks ne
+/// touchent jamais la base ; une connexion à file vide suffit — et le prouve, toute requête émise
+/// paniquerait faute de requête attendue.
+fn hook_db() -> sea_orm::DatabaseConnection {
+    sea_orm::MockDatabase::new(sea_orm::DbBackend::Sqlite).into_connection()
+}
+
+/// Attendre le futur d'un hook dans ce binaire synchrone (protocole de l'en-tête : un seul
+/// `#[test]`, des fonctions en séquence) : les futurs des hooks n'ont aucun point d'attente et ne
+/// touchent jamais la base, un runtime mono-thread les mûrit instantanément.
+fn block<T>(future: impl std::future::Future<Output = T>) -> T {
+    tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("runtime de test pour attendre le futur d'un hook")
+        .block_on(future)
+}
+
+/// Un principal de test : les hooks de `./entity.sdd` ne le lisent pas.
+fn principal() -> AuthPrincipal {
+    AuthPrincipal {
+        subject: "sujet-de-test".to_string(),
+        email: None,
+        preferred_username: None,
+        source: PrincipalSource::ApiToken { token_id: 1 },
+    }
+}
+
+/// Un corps de définition sous la config posée : grille par défaut, les widgets donnés.
+fn body_avec(widgets: Vec<Widget>) -> DashboardBody {
+    DashboardBody {
+        layout: Layout::default(),
+        widgets,
+    }
+}
+
+/// Le corps valide des scénarios d'entité : un seul widget `kpi` conforme.
+fn body_valide() -> DashboardBody {
+    body_avec(vec![kpi_widget("w1", json!({"value": 1}))])
+}
+
+/// L'`ActiveModel` d'une écriture dans la forme que produit `rest::core::mark_all_set` : tout
+/// `Set`, clé non posée, `owner_id` posé à la valeur donnée (le hook ne doit jamais le toucher).
+fn active_ligne(kind: &str, screen: &str, title: &str, body: DashboardBody, owner_id: i32) -> ActiveModel {
+    ActiveModel {
+        id: ActiveValue::NotSet,
+        owner_id: ActiveValue::Set(owner_id),
+        screen: ActiveValue::Set(screen.to_string()),
+        kind: ActiveValue::Set(kind.to_string()),
+        title: ActiveValue::Set(title.to_string()),
+        body: ActiveValue::Set(body),
+        created_at: ActiveValue::NotSet,
+        updated_at: ActiveValue::NotSet,
+    }
+}
+
+/// Ligne existante des scénarios `before_update` : `custom` sur l'écran `"home"`, corps valide,
+/// horodatages figés (toute écriture doit conserver `created_at`).
+fn existing_custom_home() -> Model {
+    let fige = Utc
+        .timestamp_opt(1_700_000_000, 0)
+        .single()
+        .expect("horodatage figé de test");
+    Model {
+        id: 3,
+        owner_id: 7,
+        screen: "home".to_string(),
+        kind: "custom".to_string(),
+        title: "tableau".to_string(),
+        body: body_valide(),
+        created_at: fige,
+        updated_at: fige,
+    }
+}
+
+/// Le refus attendu d'un hook de `./entity.sdd` : `HookError` de code `"dashboard_invalid"` dont le
+/// message commence par l'identifiant `MRD-DASHBOARDS-NNN` attendu.
+fn assert_refus(err: &miryad_core::resource::HookError, mrd: &str, context: &str) {
+    assert_eq!(
+        err.code.as_deref(),
+        Some("dashboard_invalid"),
+        "{context} : le code du HookError est la constante applicative : {err:?}"
+    );
+    assert!(
+        err.message.starts_with(mrd),
+        "{context} : le message doit porter l'identifiant {mrd} : {}",
+        err.message
+    );
+}
+
+/// La valeur posée d'un champ horodaté par un hook ; `NotSet` est un échec du hook.
+fn set_datetime(value: &ActiveValue<sea_orm::prelude::DateTimeUtc>) -> sea_orm::prelude::DateTimeUtc {
+    match value {
+        ActiveValue::Set(at) | ActiveValue::Unchanged(at) => *at,
+        ActiveValue::NotSet => panic!("l'horodatage doit être posé par le hook, pas laissé `NotSet`"),
+    }
+}
+
+/// La valeur posée d'un champ chaîne par un hook.
+fn set_str(value: &ActiveValue<String>) -> &str {
+    match value {
+        ActiveValue::Set(text) | ActiveValue::Unchanged(text) => text,
+        ActiveValue::NotSet => panic!("le champ doit être posé, pas laissé `NotSet`"),
+    }
+}
+
+/// Scenario « une définition valide s'écrit » (`./entity.sdd`) : `kind = "custom"`, écran et titre
+/// valides, corps valide, sous la configuration posée par ce processus — `before_create` rend
+/// `Ok`, `created_at` et `updated_at` sont posés à l'instant courant, `owner_id` n'est pas touché
+/// (l'injection de la crate le pose après les hooks), et le `kind`/le titre/le corps traversent
+/// intacts — le hook ne corrige rien.
+fn une_definition_valide_secrit() {
+    let rendu = block(Entity::before_create(
+        &hook_db(),
+        active_ligne("custom", "home", "tableau", body_valide(), 7),
+        &principal(),
+    ))
+    .expect("une définition valide sous configuration posée doit s'écrire");
+    let now = Utc::now();
+    let created = set_datetime(&rendu.created_at);
+    assert!(
+        created <= now,
+        "`created_at` posé à l'instant courant : {created}"
+    );
+    assert!(
+        now.signed_duration_since(created).num_seconds() < 60,
+        "`created_at` est posé à l'instant courant, pas à une valeur fixe : {created}"
+    );
+    let updated = set_datetime(&rendu.updated_at);
+    assert!(
+        updated >= created,
+        "`updated_at` est posé avec `created_at` : {updated}"
+    );
+    assert!(
+        matches!(rendu.owner_id, ActiveValue::Set(7)),
+        "`owner_id` n'est pas touché par le hook : {:?}",
+        rendu.owner_id
+    );
+    assert_eq!(
+        set_str(&rendu.title),
+        "tableau",
+        "le titre traverse sans correction"
+    );
+    assert_eq!(
+        set_str(&rendu.kind),
+        "custom",
+        "le genre traverse sans correction"
+    );
+    assert_eq!(
+        *set_body(&rendu.body),
+        body_valide(),
+        "le corps traverse sans correction ni troncature"
+    );
+}
+
+/// La valeur posée d'un champ corps par un hook.
+fn set_body(value: &ActiveValue<DashboardBody>) -> &DashboardBody {
+    match value {
+        ActiveValue::Set(body) | ActiveValue::Unchanged(body) => body,
+        ActiveValue::NotSet => panic!("le corps doit être posé, pas laissé `NotSet`"),
+    }
+}
+
+/// Scenario « une définition invalide est refusée, jamais corrigée » (`./entity.sdd`) : un corps de
+/// 25 widgets, un widget de type inconnu, une config hors schéma du type d'hôte — chacun rend un
+/// `HookError` de code `"dashboard_invalid"` dont le message commence par `MRD-DASHBOARDS-001`,
+/// `003`, `007` respectivement. L'`ActiveModel` n'est pas modifié : sur le chemin `Err` le trait ne
+/// rend que le `HookError` (le modèle de l'appelant ne peut pas avoir été muté) et la connexion
+/// factice sans requête attendue paniquerait à la moindre requête — le hook ne corrige ni ne sonde
+/// la base.
+fn une_definition_invalide_est_refusee_jamais_corrigee() {
+    let beaucoup: Vec<Widget> = (1..=25)
+        .map(|index| kpi_widget(&format!("w{index}"), json!({"value": 1})))
+        .collect();
+    let refusals: Vec<(DashboardBody, &str, &str)> = vec![
+        (body_avec(beaucoup), "MRD-DASHBOARDS-001", "25 widgets"),
+        (
+            body_avec(vec![Widget {
+                id: "w1".to_string(),
+                widget_type: "inconnu".to_string(),
+                config: json!({"value": 1}),
+                x: 0,
+                y: 0,
+                w: 4,
+                h: 4,
+            }]),
+            "MRD-DASHBOARDS-003",
+            "un type inconnu",
+        ),
+        (
+            body_avec(vec![kpi_widget("w1", json!({"value": "x"}))]),
+            "MRD-DASHBOARDS-007",
+            "une config hors schéma",
+        ),
+    ];
+    for (body, mrd, context) in refusals {
+        let outcome = block(Entity::before_create(
+            &hook_db(),
+            active_ligne("custom", "home", "tableau", body, 7),
+            &principal(),
+        ));
+        match outcome {
+            Err(err) => assert_refus(&err, mrd, context),
+            Ok(_) => panic!("{context} : une définition invalide ne doit jamais être acceptée"),
+        }
+    }
+}
+
+/// Scenario « l'écran et le genre sont immuables » (`./entity.sdd`) : sur la ligne existante
+/// `custom` de l'écran `"home"`, `before_update` recevant `screen = "project/p"` puis
+/// `kind = "complementary"` rend `ImmutableField` (`MRD-DASHBOARDS-027`) dans les deux cas ; un
+/// titre seul modifié passe, `created_at` reste celui de la ligne existante, `updated_at` est
+/// l'instant courant et `owner_id` n'est pas touché.
+fn lecran_et_le_genre_sont_immuables() {
+    let existing = existing_custom_home();
+    let created_fige = existing.created_at;
+
+    let mut active = existing.clone().into_active_model();
+    active.screen = ActiveValue::Set("project/p".to_string());
+    match block(Entity::before_update(&hook_db(), active, &existing, &principal())) {
+        Err(err) => {
+            assert_refus(&err, "MRD-DASHBOARDS-027", "le champ screen");
+            assert!(
+                err.message.contains("screen"),
+                "le message nomme le champ immuable : {}",
+                err.message
+            );
+        }
+        Ok(_) => panic!("changer l'écran après création doit être refusé"),
+    }
+
+    let mut active = existing.clone().into_active_model();
+    active.kind = ActiveValue::Set("complementary".to_string());
+    match block(Entity::before_update(&hook_db(), active, &existing, &principal())) {
+        Err(err) => {
+            assert_refus(&err, "MRD-DASHBOARDS-027", "le champ kind");
+            assert!(
+                err.message.contains("kind"),
+                "le message nomme le champ immuable : {}",
+                err.message
+            );
+        }
+        Ok(_) => panic!("changer le genre après création doit être refusé"),
+    }
+
+    let mut active = existing.clone().into_active_model();
+    active.title = ActiveValue::Set("nouveau titre".to_string());
+    let rendu = block(Entity::before_update(&hook_db(), active, &existing, &principal()))
+        .expect("un titre seul modifié passe, la définition fusionnée restant valide");
+    assert_eq!(
+        set_datetime(&rendu.created_at),
+        created_fige,
+        "`created_at` reste celui de la ligne existante"
+    );
+    let now = Utc::now();
+    let updated = set_datetime(&rendu.updated_at);
+    assert!(
+        updated > created_fige,
+        "`updated_at` est l'instant courant : {updated}"
+    );
+    assert!(updated <= now, "`updated_at` est récent : {updated}");
+    assert!(
+        matches!(rendu.owner_id, ActiveValue::Unchanged(7)),
+        "`owner_id` n'est pas touché par le hook : {:?}",
+        rendu.owner_id
+    );
+}
+
 /// Scenario « une configuration se pose une fois » : le premier `configure` du processus rend
 /// `Ok` ; un second appel avec une autre configuration rend `AlreadyConfigured`
 /// (`MRD-DASHBOARDS-013`) et ne change rien — la première pose reste la seule effective
@@ -422,4 +700,7 @@ fn une_configuration_se_pose_une_fois() {
     les_sorties_hors_contrat_sont_refusees_sans_fuite();
     une_serie_temporelle_conforme_passe_une_non_conforme_est_refusee();
     un_type_d_hote_scriptable_est_accepte_sans_modifier_la_crate();
+    une_definition_valide_secrit();
+    une_definition_invalide_est_refusee_jamais_corrigee();
+    lecran_et_le_genre_sont_immuables();
 }
