@@ -476,7 +476,7 @@ leurs clients (TBD).
   rend `MRD-WORKFLOW-004` sans exécuter de step.
 - **AC-3:** Un step de kind inconnu rend 404 et son template n'est pas rendu.
 - **AC-4:** Deux `trigger_run` successifs produisent deux `run_key` distincts ; une clé fournie par l'appelant est
-  refusée ; deux `register_deployment` concurrents sur la même URL aboutissent tous deux.
+  refusée par l'API publique (`trigger_run_keyed`, réservée à la crate, `miryad-core/triggers#DEC-4`) ; deux `register_deployment` concurrents sur la même URL aboutissent tous deux.
 - **AC-5:** Une variable absente dans un template échoue le step sans retry, et le message d'erreur ne contient ni les
   `inputs` ni les `vars`.
 - **AC-6:** Un `subworkflow` de profondeur supérieure au maximum rend `MRD-WORKFLOW-008` sans retry ; un kind durable

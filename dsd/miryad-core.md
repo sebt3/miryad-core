@@ -102,6 +102,12 @@ contenus d'origine restent consultables par Git :
     - **Consequences:** aucune mention de GraphQL ou de Seaography ne subsiste hors historique.
     - **Source:** `arch@c62a184`, « Décisions retirées »
 
+- **DEC-2 - La 0.5.0 contient tout ce dont `vanyline` a besoin (2026-11-24)**
+    - **Context:** `vanyline`, seul hôte actuel, dépend à la fois des tableaux de bord, des flux, de la recherche sémantique, des événements, des déclencheurs et des notifications pour avancer. Une découpe 0.5.0 / 0.6.0 a été proposée et écartée par le développeur principal.
+    - **Decision:** la 0.5.0 réunit les cases déjà énumérées par `SpecDD /miryad-core.sdd` (tâche R) et les Solutions `dashboards`, `events`, `triggers`, `notifications`, `feeds` et `embedding`. La tâche R reste la dernière.
+    - **Consequences:** la 0.5.0 est une très grosse version ; ordre de dépendance : `events` → `triggers` → `feeds` → `embedding` (et `notifications` après `events`) ; `dashboards` est indépendant. Les modules amont `prometheus` et `loki` (tâche L1) ne sont pas un besoin de `vanyline` : leur maintien dans la 0.5.0 est à confirmer.
+    - **Source:** user instruction, 2026-11-24
+
 ## Solution Landscape
 
 - `miryad-core/resource-model` : le trait `MiryadResource`, les migrations internes et les hooks CRUD.
@@ -119,7 +125,13 @@ contenus d'origine restent consultables par Git :
   `miryad-core/workflow#OI-8` y est rattachée.
 - `miryad-core/hooks-async` : hooks de ressource asynchrones avec connexion (ouverte le 2026-11-03, réalisée le 2026-11-11).
 - `miryad-core/scripts-hote` : modules Rhai fournis par l'application hôte et exécution de script sans LLM (ouverte le 2026-11-03, réalisée le 2026-11-11).
-- `miryad-core/memoire-semantique` : recherche sémantique des `Memory` et des skills de `lymaille` (index, stockage des vecteurs, réindexation) — ouverte le 2026-11-23, **conception à faire**, rien de spécifié.
+- `miryad-core/embedding` : champ texte vectorisé d'une `MiryadResource` (colonne `pgvector`, réconciliation en tâche de fond, recherche k-NN sous la politique d'accès) — ouverte le 2026-11-24, décisions de stockage, déclaration, exécuteur et dégradation arbitrées, **rien de spécifié**.
+- `miryad-core/feeds` : abonnements, entrées et état par utilisateur de flux Atom/RSS, récupération sous garde réseau, interrogation par step de workflow — ouverte le 2026-11-24, **conception en cours**, rien de spécifié.
+- `miryad-core/dashboards` : backend générique de tableaux de bord déclaratifs (définition bornée, registre de types à schéma JSON, ressource par utilisateur, widget scripté et cache) — ouverte le 2026-11-24, **conception arbitrée, rien de spécifié** ; backend seul, aucun frontend.
+- `miryad-core/events` : journal d'événements unique (boîte d'envoi transactionnelle, dispatcher durable) — ouverte le 2026-11-24, **conception en cours**, rien de spécifié.
+- `miryad-core/triggers` : liaisons horaire ou événement vers un run de workflow, exactement un run par événement — ouverte le 2026-11-24, **conception en cours**.
+- `miryad-core/notifications` : liste de notifications par utilisateur, audience fixée par l'émetteur, coupure par l'utilisateur — ouverte le 2026-11-24, **conception en cours**.
+- `miryad-core/memoire-semantique` : consommateur `lymaille` du service d'embedding (`Memory`, skills) — ouverte le 2026-11-23, recadrée le 2026-11-24, **conception à faire**, rien de spécifié.
 
 Relations : `rest-api`, `mcp` et `frontend` consomment `resource-model` et `access-control` ; `auth` produit le principal
 que `rest-api` et `mcp` consomment ; `systemone` et `matrix` fournissent des kinds à `workflow` ; `lymaille` (cible)
