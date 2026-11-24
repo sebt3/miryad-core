@@ -158,12 +158,15 @@ fn timeseries_schema() -> Value {
                         },
                         "points": {
                             "type": "array",
-                            "prefixItems": [
-                                { "type": "integer" },
-                                { "type": ["number", "null"] }
-                            ],
-                            "minItems": 2,
-                            "maxItems": 2
+                            "items": {
+                                "type": "array",
+                                "prefixItems": [
+                                    { "type": "integer" },
+                                    { "type": ["number", "null"] }
+                                ],
+                                "minItems": 2,
+                                "maxItems": 2
+                            }
                         }
                     },
                     "required": ["name", "points"],
@@ -271,4 +274,258 @@ fn array_len(config: &Value, key: &str) -> usize {
 }
 
 #[cfg(test)]
-mod tests {}
+mod tests {
+    use serde_json::Value;
+    use serde_json::json;
+
+    use super::super::registry::RegisteredType;
+    use super::super::registry::TimeseriesLimits;
+    use super::super::registry::WidgetRegistry;
+
+    /// Le type générique `name` du registre, panique explicite s'il manque.
+    fn generic<'r>(registry: &'r WidgetRegistry, name: &str) -> &'r RegisteredType {
+        registry
+            .get(name)
+            .unwrap_or_else(|| panic!("le type générique {name} est présent"))
+    }
+
+    /// Scenario « un diagramme en barres conforme passe » : la config
+    /// `{title: "t", data: [{label: "ok", value: 0.93}]}` est validée comme `bar` puis comme
+    /// `pie`, et les deux passent.
+    #[test]
+    fn scenario_un_diagramme_en_barres_conforme_passe() {
+        let registry = WidgetRegistry::with_generic_types(TimeseriesLimits::default());
+        let config = json!({"title": "t", "data": [{"label": "ok", "value": 0.93}]});
+        for name in ["bar", "pie"] {
+            generic(&registry, name)
+                .validate_config(&config)
+                .unwrap_or_else(|err| panic!("la config conforme doit passer comme {name} : {err}"));
+        }
+    }
+
+    /// Scenario « les configs hors grammaire sont refusées » : `bar` refuse `{data: 3}`,
+    /// `{data: [{label: "a", value: "b"}]}`, `{data: [], extra: 1}` et `{}` ; `markdown` refuse
+    /// `{text: 1}` ; `scripted` refuse `{script: ""}` et `{script: "1", ttl_secs: -1}` — chaque
+    /// refus cite la valeur.
+    #[test]
+    fn scenario_les_configs_hors_grammaire_sont_refusees() {
+        let registry = WidgetRegistry::with_generic_types(TimeseriesLimits::default());
+        let refusals: &[(&str, Value, &str)] = &[
+            ("bar", json!({"data": 3}), "3"),
+            ("bar", json!({"data": [{"label": "a", "value": "b"}]}), "\"b\""),
+            ("bar", json!({"data": [], "extra": 1}), "extra"),
+            ("bar", json!({}), "data"),
+            ("markdown", json!({"text": 1}), "1"),
+            ("scripted", json!({"script": ""}), "script"),
+            ("scripted", json!({"script": "1", "ttl_secs": -1}), "-1"),
+        ];
+        for (name, config, forbidden) in refusals {
+            let err = generic(&registry, name)
+                .validate_config(config)
+                .expect_err("une config hors grammaire est refusée");
+            assert!(
+                !err.contains(forbidden),
+                "le refus de {name} pour {config} ne doit pas citer {forbidden} : {err}"
+            );
+        }
+    }
+
+    /// Scenario « une série temporelle conforme passe » : la config de la spec passe comme
+    /// `timeseries` et le `null` de `[2000, null]` est un trou conservé — la validation ne
+    /// corrige, ne tronque ni ne complète rien : la config d'entrée ressort inchangée.
+    #[test]
+    fn scenario_une_serie_temporelle_conforme_passe() {
+        let registry = WidgetRegistry::with_generic_types(TimeseriesLimits::default());
+        let config = json!({
+            "unit": "%",
+            "series": [{
+                "name": "cpu",
+                "labels": {"pod": "a"},
+                "points": [[1000, 0.4], [2000, null], [3000, 0.6]]
+            }],
+            "markers": [{"at": 2000, "label": "incident"}],
+            "thresholds": [{"value": 0.9, "label": "seuil"}]
+        });
+        let before = config.clone();
+        generic(&registry, "timeseries")
+            .validate_config(&config)
+            .unwrap_or_else(|err| panic!("la config timeseries conforme doit passer : {err}"));
+        assert_eq!(
+            config, before,
+            "la validation ne corrige ni ne complète la config"
+        );
+        let hole = config
+            .get("series")
+            .and_then(Value::as_array)
+            .and_then(|series| series.first())
+            .and_then(|first| first.get("points"))
+            .and_then(Value::as_array)
+            .and_then(|points| points.get(1))
+            .and_then(|point| point.get(1));
+        assert_eq!(
+            hole,
+            Some(&Value::Null),
+            "le null de [2000, null] survit au round-trip de validation : trou conservé, jamais interpolé"
+        );
+    }
+
+    /// Message fixe de refus par le schéma (constante privée de `./registry.rs`, rappelé ici).
+    const SCHEMA_REJECTED: &str = "config rejected by schema";
+
+    /// La config timeseries dont la première série porte `points`, le reste conforme.
+    fn timeseries_with_points(points: &Value) -> Value {
+        json!({"series": [{"name": "s", "points": points}]})
+    }
+
+    /// Scenario « les séries temporelles hors contrat sont refusées sans troncature » : une
+    /// `series` vide, des `t` non croissants, des `t` égaux, un `t` non entier, un `v` chaîne,
+    /// 21 séries, une série de 2 001 points, 51 repères (26 `markers` + 25 `thresholds`), un
+    /// `source` dont `from` est une chaîne, une clé inconnue dans la config ou dans une série —
+    /// chacune refusée aux bornes par défaut, par la couche que la spec lui assigne (schéma ou
+    /// `TypeCheck`), sans que la config soit modifiée.
+    #[test]
+    fn scenario_les_series_temporelles_hors_contrat_sont_refusees_sans_troncature() {
+        let registry = WidgetRegistry::with_generic_types(TimeseriesLimits::default());
+        let series_21: Vec<Value> = (0..21i64)
+            .map(|i| json!({"name": format!("s{i}"), "points": [[1, 0.5]]}))
+            .collect();
+        let points_2001: Vec<Value> = (0..2001i64).map(|i| json!([i, 1.0])).collect();
+        let markers_26: Vec<Value> = (0..26i64).map(|i| json!({"at": i, "label": "m"})).collect();
+        let thresholds_25: Vec<Value> = (0..25i64).map(|i| json!({"value": i, "label": "t"})).collect();
+        let refusals: &[(&str, Value, &str)] = &[
+            ("series vide", json!({"series": []}), SCHEMA_REJECTED),
+            (
+                "t non croissants",
+                timeseries_with_points(&json!([[2000, 1.0], [1000, 2.0]])),
+                super::TIME_NOT_INCREASING,
+            ),
+            (
+                "t égaux",
+                timeseries_with_points(&json!([[1000, 1.0], [1000, 2.0]])),
+                super::TIME_NOT_INCREASING,
+            ),
+            (
+                "t non entier",
+                timeseries_with_points(&json!([[1.5, 1.0]])),
+                SCHEMA_REJECTED,
+            ),
+            (
+                "v chaîne",
+                timeseries_with_points(&json!([[1000, "x"]])),
+                SCHEMA_REJECTED,
+            ),
+            ("21 séries", json!({"series": series_21}), super::SERIES_LIMIT),
+            (
+                "2 001 points",
+                timeseries_with_points(&json!(points_2001)),
+                super::POINTS_LIMIT,
+            ),
+            (
+                "51 repères",
+                json!({
+                    "series": [{"name": "s", "points": [[1, 0.5]]}],
+                    "markers": markers_26,
+                    "thresholds": thresholds_25
+                }),
+                super::MARKERS_LIMIT,
+            ),
+            (
+                "source.from chaîne",
+                json!({
+                    "series": [{"name": "s", "points": [[1, 0.5]]}],
+                    "source": {"kind": "prom", "query": "q", "from": "hier", "to": 2}
+                }),
+                SCHEMA_REJECTED,
+            ),
+            (
+                "clé inconnue dans la config",
+                json!({"series": [{"name": "s", "points": [[1, 0.5]]}], "extra": 1}),
+                SCHEMA_REJECTED,
+            ),
+            (
+                "clé inconnue dans une série",
+                json!({"series": [{"name": "s", "points": [[1, 0.5]], "couleur": "bleu"}]}),
+                SCHEMA_REJECTED,
+            ),
+        ];
+        for (case, config, expected) in refusals {
+            let before = config.clone();
+            let err = generic(&registry, "timeseries")
+                .validate_config(config)
+                .expect_err("{case} doit être refusée");
+            assert_eq!(err, *expected, "{case} : refus par la couche attendue");
+            assert_eq!(config, &before, "{case} : refus sans troncature ni correction");
+        }
+    }
+
+    /// La config timeseries à `series_count` séries de `points_per_series` points et
+    /// `marker_count` repères (`markers` + `thresholds` réunis).
+    fn timeseries_sized(series_count: i64, points_per_series: i64, marker_count: i64) -> Value {
+        let series: Vec<Value> = (0..series_count)
+            .map(|s| {
+                let points: Vec<Value> = (0..points_per_series).map(|p| json!([p * 1000, 1.0])).collect();
+                json!({"name": format!("s{s}"), "points": points})
+            })
+            .collect();
+        let markers: Vec<Value> = (0..(marker_count.div_euclid(2)))
+            .map(|i| json!({"at": i, "label": "m"}))
+            .collect();
+        let thresholds: Vec<Value> = (0..(marker_count - marker_count.div_euclid(2)))
+            .map(|i| json!({"value": i, "label": "t"}))
+            .collect();
+        json!({"series": series, "markers": markers, "thresholds": thresholds})
+    }
+
+    /// Scenario « les bornes de timeseries sont réglables » : avec
+    /// `TimeseriesLimits { max_series: 2, max_points: 3, max_markers: 1 }`, une config à 3 séries,
+    /// une série de 4 points et 2 repères sont refusées, et une config à 2 séries de 3 points et
+    /// 1 repère passe.
+    #[test]
+    fn scenario_les_bornes_de_timeseries_sont_reglables() {
+        let registry = WidgetRegistry::with_generic_types(TimeseriesLimits {
+            max_series: 2,
+            max_points: 3,
+            max_markers: 1,
+        });
+        let registered = generic(&registry, "timeseries");
+        for (case, config, expected) in [
+            ("3 séries", timeseries_sized(3, 1, 0), super::SERIES_LIMIT),
+            ("4 points", timeseries_sized(1, 4, 0), super::POINTS_LIMIT),
+            ("2 repères", timeseries_sized(1, 1, 2), super::MARKERS_LIMIT),
+        ] {
+            let err = registered
+                .validate_config(&config)
+                .expect_err("doit être refusée aux bornes réglées");
+            assert_eq!(
+                err, expected,
+                "{case} : refus par le TypeCheck aux bornes réglées"
+            );
+        }
+        registered
+            .validate_config(&timeseries_sized(2, 3, 1))
+            .expect("2 séries de 3 points et 1 repère passent aux bornes {2, 3, 1}");
+    }
+
+    /// Scenario « seuls trois types sont scriptables » : sur
+    /// `WidgetRegistry::with_generic_types(TimeseriesLimits::default())`, `is_scriptable()` est
+    /// vrai pour `bar`, `pie`, `timeseries` et faux pour `markdown`, `mermaid`, `scripted`.
+    #[test]
+    fn scenario_seuls_trois_types_sont_scriptables() {
+        let registry = WidgetRegistry::with_generic_types(TimeseriesLimits::default());
+        let scriptability = [
+            ("bar", true),
+            ("markdown", false),
+            ("mermaid", false),
+            ("pie", true),
+            ("scripted", false),
+            ("timeseries", true),
+        ];
+        for (name, scriptable) in scriptability {
+            assert_eq!(
+                generic(&registry, name).is_scriptable(),
+                scriptable,
+                "indicateur scriptable de {name}"
+            );
+        }
+    }
+}

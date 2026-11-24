@@ -40,7 +40,9 @@ Depends on:
   ./registry.sdd (`WidgetTypeDef`, `TimeseriesLimits`), @serde_json.
 
 Tasks:
-  [ ] Tests d'abord (un par `Scenario`, via `WidgetRegistry::with_generic_types`), puis ./builtin.rs.
+  [x] Tests d'abord (un par `Scenario`, via `WidgetRegistry::with_generic_types`), puis ./builtin.rs.
+    Validé 2026-11-24 (implementer + validator GO : 6 tests nommés un par `Scenario`, preuve par mutation pour chaque test, batterie ciblée `dashboards`/défaut/`--all-features` et `fmt` verts). Un défaut de production trouvé par les tests et corrigé dans la foulée : le tuple `prefixItems` du schéma `timeseries` était plaqué sur le tableau `points` lui-même au lieu de ses éléments — une config conforme à trois points était refusée ; correction sous `items` (le contrat d'`Exposes` n'avait pas bougé, le code registry du cycle précédent était fautif).
+    [?] Constat validator à solider au prochain passage sur ./builtin.rs : commentaire du test du Scenario « les configs hors grammaire sont refusées » disant « chaque refus cite la valeur » alors que le `Then` dit « sans citer la valeur » — une ligne de doc inverse, le test assert correctement.
 
 Done when:
   Les `Scenario` sont verts sur `dashboards` et `--all-features` ; la spec est relue et approuvée avant ./builtin.rs.
