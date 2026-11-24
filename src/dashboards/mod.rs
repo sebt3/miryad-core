@@ -6,6 +6,7 @@ pub(crate) mod builtin;
 pub mod config;
 pub mod entity;
 pub mod error;
+pub(crate) mod migration;
 pub mod model;
 pub mod output;
 pub mod registry;

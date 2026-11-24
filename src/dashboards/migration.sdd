@@ -42,6 +42,8 @@ Tasks:
   [ ] Tests d'abord (un par `Scenario`, sur PostgreSQL réel via `MIRYAD_TEST_PG_URL`, comme le store Matrix — SQLite n'est pas un hôte supporté, DSD `miryad-core/embedding#DEC-2` ; pas de PostgreSQL disponible :
     tests `#[ignore]` documentés, lancement explicite), puis ./migration.rs.
     Vérifier au source de `sea-query` 1.0.x si `Index::create().unique().and_where(…)` existe et consigner ici la méthode retenue.
+    Fait 2026-11-24 (implementer + validator GO sur tout ce qui est prouvable sans PG : contrat lu au source — une entrée @m20261124_000001_create_dashboards, huit colonnes dans l'ordre exact, @body en @json, aucun défaut serveur, @down sans @if_exists ; méthode d'index retenue : `Index::create().unique().and_where(Expr::col(Kind).eq("custom"))`, vérifié au source `sea-query` 1.0.2 — @ConditionalStatement sur @IndexCreateStatement (`src/index/create.rs:380`), @WHERE rendu par @prepare_filter du constructeur Postgres (`src/backend/postgres/index.rs:73`) — pas de repli @execute_unprepared ; test normal « @migrations rend une entrée » vert, les quatre autres compilent et sont `#[ignore]`).
+    [?] Non exécuté faute de PostgreSQL : `MIRYAD_TEST_PG_URL` absente dans l'environnement du lot — les quatre `Scenario` d'exécution réelle (`up` pose table/colonnes/index, unique partiel `custom`, `down` défait, `up` rejouable) restent à rejouer sur le banc : `MIRYAD_TEST_PG_URL=postgres://… cargo test --no-default-features --features dashboards -- dashboards::migration -- --ignored`. La case tient jusqu'à cette exécution (`Done when`).
 
 Done when:
   Les `Scenario` sont verts sur `dashboards` et `--all-features` (ceux qui exigent PostgreSQL passent sous `MIRYAD_TEST_PG_URL`) ; la spec est relue et approuvée avant ./migration.rs.
