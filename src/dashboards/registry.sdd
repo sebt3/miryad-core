@@ -46,7 +46,10 @@ Depends on:
   ./error.sdd, ./builtin.sdd (`with_generic_types`), @jsonschema, @serde_json.
 
 Tasks:
-  [ ] Tests d'abord (un par `Scenario`), puis ./registry.rs.
+  [x] Tests d'abord (un par `Scenario`), puis ./registry.rs.
+    Validé 2026-11-24 (implementer + validator GO : 6 tests nommés un par `Scenario`, batterie ciblée `dashboards`/défaut/`--all-features`, `fmt`, `cargo tree` jsonschema verts). ./builtin.rs est venu comme dépendance d'implémentation de @WidgetRegistry.with_generic_types (production seule, sans ses tests inline — case de ./builtin.sdd au cycle suivant, rouge par mutation si le code passe déjà).
+    [?] Résolution de `$ref` dans un schéma d'hôte : la spec ne tranche pas ; mesure validator — `jsonschema` sans `resolve-http`/`resolve-file` sous toutes les combinaisons actuelles, donc un `$ref` distant fait échouer @register sans appel réseau. Choix provisoire : aucun resolveur explicite, comportement laissé aux features résolues. Options : (a) assumer et consigner « pas de `$ref` distant » dans `Must`, (b) épingler un resolveur explicite vide pour rendre l'invariant indépendant des dépendances amont. Recommandation : (b), plus sûr contre une montée de `lymaille`/`vynil-core`.
+    [?] Le `Must` « nom de plus de 64 octets » n'est exercé par aucun `Scenario` ni test (le Scenario des refus ne couvre que déjà-pris/`"Kpi"`/vide/schéma invalide). Choix provisoire : code garde la règle sans test. Option : ajouter un cas `"a" × 65` au Scenario « les refus d'enregistrement laissent le registre intact ». Recommandation : ajouter le cas.
 
 Done when:
   Les `Scenario` sont verts sur `dashboards` et `--all-features` ; la spec est relue et approuvée avant ./registry.rs.

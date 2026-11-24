@@ -1,7 +1,8 @@
 //! Backend de tableaux de bord (feature `dashboards`) — agrégation en construction.
 //!
-//! Les déclarations de modules suivront les tâches de `./mod.sdd` ; seule l'erreur
-//! `MRD-DASHBOARDS-*` est déclarée à ce stade.
+//! Les déclarations de modules suivent les tâches de `./mod.sdd`, en ordre alphabétique.
 
+pub(crate) mod builtin;
 pub mod error;
 pub mod model;
+pub mod registry;
