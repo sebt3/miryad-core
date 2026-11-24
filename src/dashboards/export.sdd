@@ -1,0 +1,62 @@
+Spec: export — export TypeScript des types publiés
+
+Platform: Rust/miryad-core/lib — ts-rs ; feature `dashboards`
+
+Purpose:
+  La crate ne commite ni ne publie aucun fichier `.ts` : elle fournit l'**outillage** (DSD `miryad-core/dashboards`, `FR-10`, `AC-8` ; arbitrage du 2026-11-03 pour `lymaille`, `/src/lymaille/interactive/event.sdd`).
+    `export_typescript(dir)` écrit un fichier `.ts` par type publié ; l'hôte l'appelle depuis son `build.rs`, un test ou un binaire d'outillage, choisit où versionner le résultat et vérifie sa fraîcheur dans sa
+    propre CI. Suit le mécanisme et la gestion des imports de `lymaille::export_typescript`. Fichier neuf.
+
+Owns:
+  ./export.rs
+
+References:
+  /dsd/miryad-core/dashboards.md — `FR-10`, `AC-8`
+  /src/lymaille/interactive/event.sdd — `export_typescript`, fermeture des types importés, nom de fichier du type déclaré (#72, #93)
+  ./model.sdd — les types exportés ; ./scripted/service.sdd — `WidgetRun` (sous `lymaille`) ; ./error.sdd — `ExportFailed` (`026`)
+
+Exposes:
+  `export_typescript(dir: &Path) -> Result<Vec<PathBuf>, DashboardsError>` — écrit dans `dir` (créé au besoin) un fichier `.ts` par type exporté : `Layout`, `Widget`, `DashboardBody`, `DashboardDef`, `Kind`, `Origin`,
+    `DashboardView`, `Resolved`, `WidgetOutput` ; sous `#[cfg(feature = "lymaille")]`, aussi `WidgetRun`. Rend la liste des chemins écrits, qui inclut la fermeture complète des types importés par ces fichiers.
+
+Must:
+  Écrire la clé du type d'un widget `type` (jamais `widget_type`) et `config` en `unknown`. Rendre une liste sans doublon, stable d'un appel à l'autre.
+  Un échec d'entrée-sortie rend `ExportFailed` (`026`), message fixe sans chemin hors de `dir`.
+  Être idempotent : un second appel sur le même répertoire réécrit les mêmes octets.
+
+Must not:
+  Écrire hors de `dir`. Commiter ou publier un fichier. Dépendre de `lymaille` hors de l'item `WidgetRun` gated.
+
+Depends on:
+  ./model.sdd, ./error.sdd, @ts_rs, @std::fs ; ./scripted/service.sdd sous `lymaille`.
+
+Tasks:
+  [ ] Tests d'abord (un par `Scenario`, répertoire temporaire), puis ./export.rs.
+
+Done when:
+  Les `Scenario` sont verts sur `dashboards`, `dashboards,lymaille` et `--all-features` ; la spec est relue et approuvée avant ./export.rs.
+
+Scenario: un fichier par type publié
+  Given un répertoire temporaire
+  When `export_typescript` est appelée
+  Then les neuf fichiers `Layout.ts`, `Widget.ts`, `DashboardBody.ts`, `DashboardDef.ts`, `Kind.ts`, `Origin.ts`, `DashboardView.ts`, `Resolved.ts`, `WidgetOutput.ts` existent et la liste rendue les contient
+
+Scenario: la clé du type d'un widget est type
+  Given l'export du scénario précédent
+  When `Widget.ts` est lu
+  Then il déclare `type` et ne contient pas `widget_type` ; `config` est `unknown`
+
+Scenario: l'export est idempotent
+  Given deux appels successifs sur le même répertoire
+  When les contenus sont comparés
+  Then ils sont identiques octet pour octet et les deux listes sont égales
+
+Scenario: WidgetRun n'existe que sous lymaille
+  Given la combinaison `dashboards,lymaille`
+  When `export_typescript` est appelée
+  Then `WidgetRun.ts` est écrit ; sous `dashboards` seul, il n'existe pas
+
+Scenario: un répertoire impossible rend une erreur typée
+  Given un `dir` qui est un fichier ordinaire
+  When `export_typescript` est appelée
+  Then `ExportFailed` (`026`), sans chemin hors de `dir` dans le message

@@ -1,0 +1,98 @@
+Spec: cache — cache des résultats de widgets scriptés (trait et implémentation mémoire)
+
+Platform: Rust/miryad-core/lib — tokio, futures, vynil-core ; features `dashboards` et `lymaille`
+
+Purpose:
+  Le cache des résultats d'exécution (DSD `miryad-core/dashboards`, `FR-8`) : clé **(utilisateur, contexte, tableau, widget, empreinte du script)** — un résultat ne passe jamais d'un spectateur à un autre —, durée de
+    vie portée par la config du widget, **partage** d'une exécution déjà en cours, et annulation quand le dernier demandeur abandonne. La crate fournit le **mécanisme** : un trait `WidgetCache` (objet-sûr) et
+    `MemoryWidgetCache`, implémentation en mémoire du processus, **mono-réplique** (`app/sessions#DEC-1` de `vanyline`) ; la **politique** (valeur du défaut de durée de vie, plafonds) reste à l'hôte
+    (`miryad-core/scripts-hote#OI-4` amendé). Portage de `app/src/widgets/cache.rs` de `vanyline`, dont l'erreur générique `E` devient `DashboardsError` pour rendre le trait objet-sûr. Fichier neuf pour la crate.
+
+Owns:
+  ./cache.rs
+
+References:
+  /dsd/miryad-core/dashboards.md — `FR-8`, `OI-1`, `DEC-4`
+  /dsd/miryad-core/scripts-hote.md — `OI-4` (amendé le 2026-11-24)
+  ../error.sdd — `DashboardsError::Internal` (`024`), `Cancelled` (`023`) ; ./service.sdd — seul appelant
+  `vanyline` `app/src/widgets/cache.sdd` — spec portée (huit scénarios, horloge injectée, jeton annulé au dernier abandon)
+
+Exposes:
+  `Clock` — `pub type Clock = Arc<dyn Fn() -> chrono::DateTime<chrono::Utc> + Send + Sync>` : la seule source de `computed_at` et de l'âge d'une entrée (la production passe `Utc::now`, les tests une horloge réglable).
+  `CacheKey` — `pub struct { subject: String, context: String, dashboard: i32, widget: String, script_hash: u64 }` ; `Clone`, `Debug`, `PartialEq`, `Eq`, `Hash`. `script_hash` change dès que le script change : une entrée
+    ancienne n'est plus servie.
+  `Entry` — `pub struct { output: WidgetOutput, computed_at: DateTime<Utc>, duration_ms: u64 }` ; `Clone`, `Debug`.
+  `Fetched` — `pub struct { entry: Entry, cached: bool }` : `cached` n'est vrai que si l'entrée vient du cache ; une entrée calculée pour cet appel, ou partagée depuis une exécution déclenchée par un autre appel, vaut faux.
+  `ComputeFn` — `pub type ComputeFn = Box<dyn FnOnce(vynil_core::cancel::CancelToken) -> futures::future::BoxFuture<'static, Result<Entry, DashboardsError>> + Send>`.
+  `WidgetCache` — `pub trait` (`Send + Sync`), méthode asynchrone rendant un `BoxFuture` : `get_or_compute(&self, key: CacheKey, ttl_secs: u64, refresh: bool, compute: ComputeFn) -> BoxFuture<'_, Result<Fetched, DashboardsError>>`.
+  `MemoryWidgetCache` — `pub struct`, `Clone` (état partagé), `MemoryWidgetCache::new(clock: Clock) -> Self`, implémente `WidgetCache`.
+
+Must:
+  Servir l'entrée sans appeler `compute` quand elle existe, que son âge est **inférieur** à `ttl_secs` et que `refresh` est faux ; `ttl_secs == 0` désactive le cache (toujours recalculer).
+  Ne jamais partager une entrée entre sujets : `subject` est dans la clé. Invalider par la clé : un script modifié change `script_hash`.
+  Partager une exécution en cours pour la même clé : deux appels concurrents n'appellent `compute` qu'une fois et reçoivent le même résultat (y compris avec `refresh` vrai). `compute` s'exécute dans une tâche
+    `tokio::spawn` pour que l'abandon d'un demandeur n'interrompe pas l'exécution partagée.
+  Ne mettre en cache que les succès : un échec n'est jamais conservé, l'appel suivant relance.
+  Annuler le jeton de l'exécution quand **tous** les demandeurs ont abandonné, jamais avant ; l'exécution qui s'achève ensuite ne laisse aucune entrée (aucun résultat partiel, DSD `FR-7`).
+  Un `compute` qui panique rend `DashboardsError::Internal` (`024`) à tous les demandeurs, sans `resume_unwind`, sans entrée ; l'appel suivant recalcule.
+
+Must not:
+  Persister en base ou sur disque ; plafonner `ttl_secs` ou le nombre d'appels (le nombre d'entrées est borné par utilisateurs × widgets scriptés) ; lire l'horloge système autrement que par `Clock` ; imposer
+    une valeur de durée de vie par défaut (c'est la politique de l'hôte).
+
+Raises:
+  `DashboardsError::Internal` (`024`) : panique de `compute`. Les erreurs de `compute` sont rendues telles quelles.
+
+Depends on:
+  ../model.sdd (`WidgetOutput`), ../error.sdd, @tokio, @futures, @chrono, @vynil_core (`cancel::CancelToken`).
+
+Tasks:
+  [ ] Tests d'abord (un par `Scenario`, **horloge injectée**, sans attente réelle), puis ./cache.rs.
+
+Done when:
+  Les `Scenario` sont verts sur `dashboards,lymaille` et `--all-features`, sans attente réelle ; la spec est relue et approuvée avant ./cache.rs.
+
+Scenario: le second appel dans la durée de vie ne recalcule pas
+  Given une entrée calculée il y a 10 s avec `ttl_secs` 3600
+  When `get_or_compute` est appelé de nouveau avec la même clé
+  Then `compute` n'est pas appelé, l'entrée est rendue avec `cached` vrai
+
+Scenario: un autre utilisateur ne reçoit pas le résultat du premier
+  Given une entrée pour le sujet « ana »
+  When le sujet « ben » demande le même tableau et le même widget
+  Then `compute` est appelé pour « ben »
+
+Scenario: modifier le script ou actualiser relance
+  Given une entrée valide
+  When la clé change de `script_hash`, puis un appel arrive avec `refresh` vrai
+  Then `compute` est appelé dans les deux cas
+
+Scenario: ttl_secs 0 désactive le cache
+  Given une entrée calculée à l'instant
+  When `get_or_compute` est appelé avec `ttl_secs` 0
+  Then `compute` est appelé
+
+Scenario: des demandes concurrentes partagent une exécution
+  Given dix appels simultanés sur la même clé sans entrée
+  When ils attendent tous
+  Then `compute` est appelé une seule fois et les dix reçoivent le même résultat, `cached` faux
+
+Scenario: l'abandon de tous les demandeurs ne laisse pas d'entrée
+  Given une exécution lente et son unique demandeur qui abandonne son attente
+  When l'exécution s'achève avec succès
+  Then aucune entrée n'est conservée et l'appel suivant recalcule
+
+Scenario: le jeton n'est annulé que par le dernier abandon
+  Given une exécution lente observée par deux demandeurs
+  When le premier abandonne, puis le second
+  Then le jeton reste actif après le premier abandon et est annulé après le second
+
+Scenario: un calcul qui panique rend une erreur, sans entrée
+  Given un `compute` qui panique
+  When `get_or_compute` est appelé, puis de nouveau
+  Then les deux appels rendent `Internal` (`024`) et `compute` est appelé les deux fois
+
+Scenario: un échec n'est pas conservé
+  Given un `compute` qui échoue
+  When l'appel est répété
+  Then `compute` est appelé de nouveau

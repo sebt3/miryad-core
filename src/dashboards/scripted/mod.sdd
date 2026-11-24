@@ -1,0 +1,46 @@
+Spec: mod — agrégation du module `dashboards::scripted`
+
+Platform: Rust/miryad-core/lib — features `dashboards` et `lymaille`
+
+Purpose:
+  Contrat d'agrégation de `src/dashboards/scripted/` : le service de widget scripté (DSD `miryad-core/dashboards`, `FR-7`, `FR-8`). Le module n'existe que sous `lymaille` : il est déclaré par
+    `../mod.rs` sous `#[cfg(feature = "lymaille")]` (pas de sous-feature : `dashboards` seule compile sans lui, DSD `miryad-core/dashboards`, « Cible »). Contrat volontairement mince : tout le comportement est chez les
+    enfants (`./cache.sdd`, `./executor.sdd`, `./service.sdd`) ; ici vivent les déclarations et les ré-exports plats. Fichier neuf.
+
+Owns:
+  ./mod.rs
+
+References:
+  /dsd/miryad-core/dashboards.md — `FR-7`, `FR-8`
+  ../mod.sdd — déclare ce module sous `lymaille` ; ./cache.sdd, ./executor.sdd, ./service.sdd — enfants
+
+Exposes:
+  Déclarations `pub mod cache; pub mod executor; pub mod service;` (ordre alphabétique).
+  Ré-exports plats : `CacheKey`, `Clock`, `ComputeFn`, `Entry`, `Fetched`, `MemoryWidgetCache`, `WidgetCache` (de `cache`) ; `CrateExecutor`, `ScriptExecutor` (de `executor`) ; `ScreenContext`, `WidgetRun`, `WidgetService`,
+    `WidgetServiceOptions`, `WidgetViewer` (de `service`).
+
+Must:
+  Ne contenir aucune logique : déclarations et ré-exports seulement. Exposer exactement les noms listés (un nom de plus est un changement de contrat).
+
+Must not:
+  Se compiler sans la feature `lymaille` (le gating est posé par le parent). Déclarer un quatrième sous-module.
+
+Depends on:
+  ./cache.sdd, ./executor.sdd, ./service.sdd.
+
+Tasks:
+  [ ] Tests d'abord (un témoin de compilation qui nomme chaque ré-export en position de type ou de valeur, sous `cfg(all(feature = "dashboards", feature = "lymaille"))`, modèle de `witness_*` de `/src/workflow/mod.rs`),
+    puis ./mod.rs.
+
+Done when:
+  Le témoin compile sous `dashboards,lymaille` et `--all-features` ; sous `dashboards` seul, le chemin `dashboards::scripted` ne résout pas ; la spec est relue et approuvée avant ./mod.rs.
+
+Scenario: les ré-exports existent sous leur croisement
+  Given la combinaison `dashboards,lymaille`
+  When le témoin nomme les quatorze ré-exports
+  Then il compile
+
+Scenario: le module n'existe pas sans lymaille
+  Given la combinaison `dashboards` seule
+  When un chemin `dashboards::scripted::…` est écrit
+  Then il ne résout pas (erreur de compilation, vérifiée par le gating, non par un test d'exécution)

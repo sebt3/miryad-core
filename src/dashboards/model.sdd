@@ -1,0 +1,75 @@
+Spec: model — types d'une définition de tableau de bord
+
+Platform: Rust/miryad-core/lib — serde, serde_json, ts-rs ; feature `dashboards`
+
+Purpose:
+  Porte les types **purement datés** du backend de tableaux de bord (DSD `miryad-core/dashboards`, `FR-1`, `FR-4`, `FR-10`) : la définition (`DashboardDef`), le corps stocké (`DashboardBody`), le
+    widget, la grille, les genres et origines, la sortie d'un widget (`WidgetOutput`) et la forme de la résolution (`Resolved`). Aucune dépendance à `sea_orm`, `axum` ni à la base ;
+    aucune validation (`./validate.sdd`). Source unique de la forme TypeScript exportée par `./export.sdd`. Portage de `app/src/dashboards/model.rs` de `vanyline`, **sans** son `Scope`
+    typé domaine : le contexte d'écran est la chaîne opaque `screen` (DSD `DEC-1`). Fichier neuf pour la crate.
+
+Owns:
+  ./model.rs
+
+References:
+  /dsd/miryad-core/dashboards.md — `FR-1`, `FR-4`, `FR-10`, `DEC-1`
+  ./validate.sdd — valide ces types ; ./resolve.sdd — construit `Resolved` ; ./entity.sdd — stocke `DashboardBody` ; ./export.sdd — exporte
+  /src/lymaille/interactive/event.sdd — précédent d'export ts-rs (`payload` exporté `unknown`)
+  `vanyline` `app/src/dashboards/model.sdd` — spec portée (formes `Widget`, `Layout`, `Resolved`)
+
+Exposes:
+  `DASHBOARD_GRID_COLUMNS` — `pub const u16 = 12` : l'unique valeur légale de `Layout::columns`.
+  `Layout` — `pub struct { columns: u16 }`, `Default` = `{ columns: 12 }`. Derives `Clone`, `Debug`, `PartialEq`, `Eq`, `Serialize`, `Deserialize`, `ts_rs::TS`.
+  `Widget` — `pub struct { id: String, widget_type: String (clé JSON `type`), config: serde_json::Value (exporté `unknown`), x: u16, y: u16, w: u16, h: u16 }`. Mêmes derives, sauf `Eq`
+    (`Value` n'est pas `Eq`). `config` est un objet JSON dont la grammaire appartient au type déclaré (./registry.sdd).
+  `DashboardBody` — `pub struct { layout: Layout, widgets: Vec<Widget> }` : le contenu de la colonne JSON de `miryad_dashboards` ; dérive aussi `sea_orm::FromJsonQueryResult`.
+  `DashboardDef` — `pub struct { title: String, layout: Layout, widgets: Vec<Widget> }` : la forme que `validate_definition` contrôle et que `DashboardDefaults` fournit. Pas d'identifiant ni
+    d'écran (ce sont des colonnes de la ligne, ou le paramètre `screen`).
+  `Kind` — enum `pub`, `snake_case`, quatre variantes dans l'ordre : `Default`, `Custom`, `Complementary`, `Ephemeral` ; `as_str()` et `FromStr` totaux (la forme exacte, sensible à la casse, sinon `None`/erreur
+    sans message).
+  `Origin` — enum `pub`, `snake_case` : `Default`, `Custom`.
+  `DashboardView` — `pub struct { id: Option<i32>, screen: String, kind: Kind, title: String, layout: Layout, widgets: Vec<Widget> }` : le tableau effectif rendu par ./resolve.sdd ; `id` est celui de la
+    ligne pour `Custom`, `None` pour un défaut de l'hôte.
+  `Resolved` — `pub struct { origin: Origin, dashboard: DashboardView }`.
+  `WidgetOutput` — `pub struct { widget_type: String (clé JSON `type`), config: serde_json::Value }` : la déclaration d'un widget produite par un script, déjà validée par ./output.sdd.
+
+Must:
+  Sérialiser la clé du type d'un widget `type`, jamais `widget_type` (serde `rename` ; l'export TypeScript porte la même clé).
+  Dériver `Serialize` et `Deserialize` **sans validation** (pas de `try_from`) : toute règle est dans ./validate.sdd ; une désérialisation réussie ne préjuge pas de la légalité.
+  Exporter `config` en `unknown` (`#[ts(type = "unknown")]`) : sa forme dépend du type de widget enregistré par l'hôte.
+
+Must not:
+  Dépendre de `sea_orm` hors `FromJsonQueryResult` de `DashboardBody` (le seul dérive de base de ce fichier), ni d'`axum`. Contenir un type de widget de domaine, une notion de projet, de sandbox ou de `Scope`.
+  Porter le script d'un widget `scripted` : c'est un champ opaque de `Widget::config`.
+
+Returns:
+  Types seulement.
+
+Depends on:
+  @serde, @serde_json, @ts_rs, @sea_orm (`FromJsonQueryResult` seul).
+
+Tasks:
+  [ ] Tests d'abord (un par `Scenario`), puis ./model.rs.
+
+Done when:
+  Les `Scenario` sont verts sur `dashboards` et `--all-features` ; la spec est relue et approuvée avant ./model.rs.
+
+Scenario: aller-retour serde stable de la forme
+  Given une `DashboardDef` complète de deux widgets dont un `markdown`, grille 12
+  When elle est sérialisée puis désérialisée
+  Then la valeur est identique à l'original et le JSON porte les clés `title`, `layout.columns`, `widgets[].id|type|config|x|y|w|h`, jamais `widget_type`
+
+Scenario: kind et origin en snake_case verbatim
+  Given les quatre `Kind` et les deux `Origin`
+  When chacun est sérialisé
+  Then les chaînes sont `"default"`, `"custom"`, `"complementary"`, `"ephemeral"` et `"default"`, `"custom"` ; `Kind::from_str("Custom")` et `("global")` échouent
+
+Scenario: la résolution porte l'écran opaque
+  Given un `Resolved` d'origine `Custom` pour l'écran `"project/p1"`, `id` `Some(7)`
+  When il est sérialisé
+  Then le JSON porte `origin: "custom"`, `dashboard.screen: "project/p1"`, `dashboard.id: 7`
+
+Scenario: le corps stocké ne porte ni titre ni écran
+  Given un `DashboardBody`
+  When il est sérialisé
+  Then le JSON n'a que `layout` et `widgets`

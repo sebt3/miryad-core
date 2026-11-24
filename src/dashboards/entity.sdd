@@ -1,0 +1,91 @@
+Spec: entity — ressource `dashboards` (entité, hooks d'écriture)
+
+Platform: Rust/miryad-core/lib — SeaORM, hooks de `MiryadResource` ; feature `dashboards` (implique `db`)
+
+Purpose:
+  La ressource `dashboards` (DSD `miryad-core/dashboards`, `FR-1`, `FR-3`, `FR-5`, `DEC-2`, `DEC-5`) : une ligne = un tableau **porté par un utilisateur** — la personnalisation `custom` d'un écran, ou un tableau
+    `complementary`. Le CRUD est celui de la crate (REST, MCP, module `resources` de `lymaille`, parité `miryad-core#FR-1`) ; **la garde d'écriture est dans ses hooks** : toute définition invalide est refusée
+    (`./validate.sdd`), jamais corrigée. Aucune ligne `default` ni `ephemeral` n'est stockée. L'entité est celle de la crate : l'hôte ne peut pas fournir son propre `impl` (règle des orphelins), il configure
+    par ./config.sdd. Portage de `app/src/db/entities/dashboards.rs` de `vanyline`, `project_id`/`sandbox_id` remplacés par l'écran opaque. Fichier neuf pour la crate.
+
+Owns:
+  ./entity.rs
+
+References:
+  /dsd/miryad-core/dashboards.md — `FR-1`, `FR-3`, `FR-5`, `FR-6`, `DEC-2`, `DEC-5`, `AC-4`
+  /src/resource.sdd — `MiryadResource`, `AccessPolicy::OwnerOnly`, `HookError`, hooks `before_create` / `before_update` ; /src/rest/core.sdd — l'owner est injecté après les hooks
+  /src/workflow/definition.sdd — précédent d'entité de la crate (`FromJsonQueryResult`, colonne JSON)
+  ./validate.sdd, ./model.sdd, ./error.sdd — validation, `DashboardBody`, `to_hook_error` ; ./migration.sdd — le DDL mappé ici
+  `vanyline` `app/src/db/entities/dashboards.sdd` — spec portée (marqueurs, hooks, filtres)
+
+Exposes:
+  `Model` — `pub struct`, `DeriveEntityModel`, `#[sea_orm(table_name = "miryad_dashboards")]`, `Clone`, `Debug`, `PartialEq`, `Serialize`, `Deserialize`, `ToSchema` si la feature OpenAPI l'exige comme les autres
+    entités de la crate. Champs : `id: i32` (`primary_key`, `#[serde(default)]`) ; `owner_id: i32` (`#[serde(default)]`, écrasé par la crate : `owner_column`) ; `screen: String` ; `kind: String`
+    (`"custom"` ou `"complementary"` à l'écriture) ; `title: String` ; `body: DashboardBody` (colonne JSON, `./model.sdd`) ; `created_at` et `updated_at: DateTimeUtc` (`#[serde(default)]`, posés par les hooks).
+  `Entity`, `Column`, `PrimaryKey`, `Relation` (vide), `ActiveModel` : générés par SeaORM.
+  `impl MiryadResource for Entity` : `resource_name() = "dashboards"` ; `read_policy = write_policy = AccessPolicy::OwnerOnly` ; `owner_column() = Some(Column::OwnerId)` ; `label_column() = Some(Column::Title)` ;
+    `filterable_columns() = [Screen, Kind]` ; `sortable_columns() = [Id, Title, Screen, Kind, CreatedAt]`.
+
+Must:
+  `before_create` : (1) `kind` ∈ `custom`, `complementary`, sinon `InvalidKind` (`015`) ; (2) `title` non vide et de 200 octets au plus, sinon `InvalidTitle` (`028`) ; (3) `validate_definition(DashboardDef { title, body.layout, body.widgets }, &screen)` ; (4) pose `created_at` et `updated_at` à l'instant courant.
+    Le premier échec interrompt ; l'erreur est convertie par `to_hook_error`. Le hook ne pose jamais `owner_id` (l'injection de la crate le fait **après** les hooks).
+  `before_update(active, existing, principal)` : mêmes contrôles sur la valeur fusionnée ; `screen` et `kind` sont **immuables** après création (changer l'un rend `ImmutableField { field }`, `027`) ; `created_at` reste celui
+    de `existing` ; `updated_at` est l'instant courant. `before_delete` : défaut du trait.
+  Ne jamais stocker de ligne `default` ni `ephemeral` : `kind` hors `custom`/`complementary` est refusé.
+  Rendre `NotConfigured` (`012`, via `validate_definition`) tant que ./config.sdd n'est pas posée : une écriture avant configuration est refusée, jamais acceptée sans validation.
+
+Must not:
+  Contenir une seconde copie des règles de ./validate.sdd. Poser une clé étrangère ou lire une table d'application. Rendre une ligne d'un autre utilisateur (`OwnerOnly` est celui de la crate, non contournable). Fournir une route :
+    la résolution est une fonction de ./resolve.sdd, la route est à l'hôte.
+
+Raises:
+  `HookError` (code `"dashboard_invalid"`, message portant l'identifiant `MRD-DASHBOARDS-NNN`) : `001`..`009`, `012`, `014`, `015`, `027`, `028`.
+
+Depends on:
+  ./validate.sdd, ./model.sdd, ./error.sdd, ./migration.sdd (schéma), /src/resource.sdd (`MiryadResource`, `AccessPolicy`, `HookError`), @sea_orm, @chrono.
+
+Tasks:
+  [ ] Tests d'abord (un par `Scenario`, hooks appelés directement avec une connexion factice ; la configuration de ./config.sdd en processus dédié, `/tests/dashboards_config.rs` rattaché à ./config.sdd), puis ./entity.rs.
+
+Done when:
+  Les `Scenario` sont verts sur `dashboards` et `--all-features` ; la spec est relue et approuvée avant ./entity.rs.
+
+Scenario: une définition valide s'écrit
+  Given `kind = "custom"`, un écran, un titre et un corps valides, et une configuration posée
+  When `before_create` est appelé
+  Then `Ok`, `created_at` et `updated_at` sont posés et `owner_id` n'est pas touché
+
+Scenario: une définition invalide est refusée, jamais corrigée
+  Given un corps de 25 widgets, puis un widget de type inconnu, puis une config hors schéma
+  When `before_create` est appelé sur chacun
+  Then chacun rend un `HookError` de code `"dashboard_invalid"` dont le message commence par `MRD-DASHBOARDS-001`, `003`, `007` respectivement, et l'`ActiveModel` n'est pas modifié
+
+Scenario: seuls custom et complementary se stockent
+  Given `kind` valant `"default"`, `"ephemeral"`, `"Custom"` et `""`
+  When `before_create` est appelé sur chacun
+  Then chacun rend `InvalidKind` (`015`)
+
+Scenario: un titre vide ou trop long est refusé
+  Given un titre vide, puis un titre de 201 octets
+  When `before_create` est appelé sur chacun
+  Then les deux rendent `InvalidTitle` (`028`) ; un titre de 200 octets passe
+
+Scenario: l'écran et le genre sont immuables
+  Given une ligne existante `custom` sur l'écran `"home"`
+  When `before_update` reçoit `screen = "project/p"`, puis `kind = "complementary"`
+  Then les deux rendent `ImmutableField` (`027`) ; un titre modifié passe et `created_at` reste celui de la ligne existante
+
+Scenario: avant configuration l'écriture est refusée
+  Given un processus où ./config.sdd n'est pas posée
+  When `before_create` est appelé
+  Then `NotConfigured` (`012`), pas d'acceptation sans validation
+
+Scenario: la ressource est OwnerOnly et filtrable
+  Given `Entity`
+  When `read_policy`, `write_policy`, `owner_column` et `filterable_columns` sont lus
+  Then `OwnerOnly`, `OwnerOnly`, `OwnerId`, `[Screen, Kind]`
+
+Scenario: la clé de la ressource est dashboards
+  Given `Entity`
+  When `resource_name()` est lu
+  Then il vaut `"dashboards"`

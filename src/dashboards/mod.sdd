@@ -1,0 +1,58 @@
+Spec: mod — agrégation du module `dashboards`, gating, graphe Cargo
+
+Platform: Rust/miryad-core/lib — feature `dashboards` (implique `db`)
+
+Purpose:
+  Contrat d'agrégation de `src/dashboards/` : le backend générique de tableaux de bord déclaratifs d'une application hôte (DSD `miryad-core/dashboards`). Le module est **backend seul** — aucun rendu, aucun paquet
+    frontend (DSD `Scope and Non-goals`). Il est déclaré par `/src/lib.rs` sous `#[cfg(feature = "dashboards")]` ; la feature `dashboards = ["db", "dep:jsonschema", "dep:ts-rs"]` implique `db` et n'implique pas `lymaille` ;
+    le service de widget scripté (`./scripted/`) n'existe que sous `lymaille` (`#[cfg(feature = "lymaille")] pub mod scripted;`, pas de sous-feature). Contrat volontairement mince : tout le comportement est chez les enfants.
+    Fichier neuf.
+
+Owns:
+  ./mod.rs
+
+References:
+  /dsd/miryad-core/dashboards.md — l'ensemble ; `DEC-4` (frontière avec l'hôte), `DEC-5` (configuration par cellule)
+  /tooling.sdd — features et combinaisons (`dashboards`, `dashboards,lymaille`) ; /src/lib.sdd — gating du module racine ; /src/migration/mod.sdd — assemble `migrations()`
+  ./error.sdd ./model.sdd ./config.sdd ./registry.sdd ./builtin.sdd ./validate.sdd ./output.sdd ./entity.sdd ./migration.sdd ./resolve.sdd ./export.sdd ./scripted/mod.sdd — enfants
+
+Exposes:
+  Déclarations, ordre alphabétique : `pub mod builtin;` (`pub(crate)` : détail d'implémentation du registre, jamais public), `pub mod config; pub mod entity; pub mod error; pub mod export; pub mod model; pub mod output;
+    pub mod registry; pub mod resolve; pub mod validate;` et `pub(crate) mod migration;` ; sous `#[cfg(feature = "lymaille")]` : `pub mod scripted;`.
+  Ré-exports plats (les noms que l'hôte nomme) : `DashboardsError`, `DashboardsFailure` (de `error`) ; `Layout`, `Widget`, `DashboardBody`, `DashboardDef`, `Kind`, `Origin`, `DashboardView`, `Resolved`, `WidgetOutput`,
+    `DASHBOARD_GRID_COLUMNS` (de `model`) ; `DashboardBounds`, `DashboardDefaults`, `DashboardsConfig`, `configure` (de `config`) ; `WidgetRegistry`, `WidgetTypeDef`, `RegisteredType`, `TypeCheck`, `ContextCheck`,
+    `TimeseriesLimits`, `GENERIC_TYPES` (de `registry`) ; `validate_definition`, `validate_ephemeral`, `validate_screen` (de `validate`) ; `validate_output` (de `output`) ; `resolve`, `reset`, `delete_by_screen` (de `resolve`) ;
+    `export_typescript` (de `export`).
+  `pub(crate) fn migrations() -> Vec<Box<dyn MigrationTrait>>` ré-exporté de `migration` pour `/src/migration/mod.rs`.
+
+Must:
+  Ne contenir aucune logique : déclarations, gating et ré-exports. Ne jamais déclarer de module de rendu, de route ni de widget de domaine.
+  Ne rien exposer d'`axum` : la crate ne monte aucune route pour les tableaux de bord ; la route de résolution et celle d'exécution sont à l'hôte (DSD `DEC-4`).
+  Compiler sur les combinaisons `dashboards` et `dashboards,lymaille` de `/tooling.sdd` ; `cargo tree --no-default-features -e normal -i jsonschema` reste vide hors `mcp` et `dashboards`.
+
+Must not:
+  Se compiler sans la feature `dashboards` (le gating est posé par `/src/lib.rs`). Rendre `pub` le module `builtin` ou `migration`.
+
+Depends on:
+  les enfants listés en `References`.
+
+Tasks:
+  [ ] Tests d'abord (un témoin de compilation qui nomme chaque ré-export plat en position de type ou de valeur, sous `cfg(feature = "dashboards")`, modèle des `witness_*` de `/src/workflow/mod.rs`), puis ./mod.rs.
+
+Done when:
+  Le témoin compile sous `dashboards`, `dashboards,lymaille` et `--all-features` ; `cargo tree` de non-fuite vert ; la spec est relue et approuvée avant ./mod.rs.
+
+Scenario: la surface plate existe sous dashboards
+  Given la combinaison `dashboards`
+  When le témoin nomme chaque ré-export plat
+  Then il compile, et `dashboards::scripted` ne résout pas
+
+Scenario: le service scripté existe sous son croisement
+  Given la combinaison `dashboards,lymaille`
+  When le témoin nomme `dashboards::scripted::WidgetService`
+  Then il compile
+
+Scenario: rien n'entre dans le graphe sans la feature
+  Given `--no-default-features`
+  When `cargo tree -e normal -i jsonschema` est lancé
+  Then sa sortie standard est vide

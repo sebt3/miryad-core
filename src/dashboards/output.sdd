@@ -1,0 +1,62 @@
+Spec: output — validation de la sortie d'un script de widget
+
+Platform: Rust/miryad-core/lib — serde_json ; feature `dashboards`
+
+Purpose:
+  Contrôle ce que rend un script **avant** qu'il soit affiché ou mis en cache (DSD `miryad-core/dashboards`, `FR-7`, `FR-9`) : une map `{type, config}` dont le type est enregistré **et** `scriptable`, et dont la
+    `config` respecte le schéma (et le contrôle Rust) de ce type. Toute autre sortie est refusée, jamais corrigée. Générique : un type d'hôte déclaré `scriptable` est accepté sans modifier la crate (DSD `AC-2`).
+    Portage de `validate_output` de `app/src/widgets/output.rs` de `vanyline`, dont les grammaires par type vivent désormais dans ./builtin.sdd et le registre. Compilé sans `lymaille` : la validation ne dépend
+    pas du service d'exécution. Fichier neuf pour la crate.
+
+Owns:
+  ./output.rs
+
+References:
+  /dsd/miryad-core/dashboards.md — `FR-2`, `FR-7`, `FR-9`, `AC-2`, `AC-6`
+  ./config.sdd — `current()` ; ./registry.sdd — `get`, `is_scriptable`, `validate_config` ; ./model.sdd — `WidgetOutput` ; ./error.sdd — `OutputInvalid` (`021`), `NotConfigured` (`012`)
+  `vanyline` `app/src/widgets/output.sdd` — spec portée (scénarios `bar`, `pie`, `timeseries`)
+
+Exposes:
+  `validate_output(value: serde_json::Value) -> Result<WidgetOutput, DashboardsError>` — rend la sortie **inchangée** (aucune normalisation) quand elle est conforme.
+
+Must:
+  Refuser avec `DashboardsError::OutputInvalid` (`021`, message fixe, jamais la valeur) : toute valeur qui n'est pas un objet à **exactement** les clés `type` et `config` (une clé de plus est refusée, pas ignorée) ;
+    un `type` qui n'est pas une chaîne ; un `type` inconnu du registre ; un type connu mais non `scriptable` (`markdown`, `mermaid`, `scripted` et tout type d'hôte qui ne le déclare pas) ; une `config` refusée par
+    `validate_config` du type.
+  Rendre `NotConfigured` (`012`) avant la configuration de ./config.sdd, jamais `OutputInvalid`.
+  Lire le caractère `scriptable` dans le registre : ajouter un type scriptable est un enregistrement, jamais un changement de ce fichier.
+
+Must not:
+  Corriger, tronquer ou compléter une sortie ; interpréter du HTML, du markdown ou du code ; citer la valeur ou un chemin d'erreur de schéma dans un message.
+
+Raises:
+  `DashboardsError` : `021`, `012`.
+
+Depends on:
+  ./config.sdd, ./registry.sdd, ./model.sdd, ./error.sdd, @serde_json.
+
+Tasks:
+  [ ] Tests d'abord (un par `Scenario`, dans un processus dédié pour la configuration, `/tests/dashboards_config.rs` rattaché à ./config.sdd), puis ./output.rs.
+
+Done when:
+  Les `Scenario` sont verts sur `dashboards` et `--all-features` ; la spec est relue et approuvée avant ./output.rs.
+
+Scenario: un diagramme en barres conforme passe inchangé
+  Given `{type: "bar", config: {title: "t", data: [{label: "ok", value: 0.93}]}}`
+  When `validate_output` est appelée
+  Then `Ok`, la sortie est identique à l'entrée
+
+Scenario: les sorties hors contrat sont refusées sans fuite
+  Given une chaîne, `{type: "markdown", config: {text: "x"}}`, `{type: "bar", config: {data: 3}}`, `{type: "pie", config: {data: [{label: "a", value: "b"}]}}`, `{type: "inconnu", config: {}}`, `{type: "bar", config: {data: []}, extra: 1}`, `{type: 5, config: {}}`
+  When `validate_output` est appelée sur chacune
+  Then chacune rend `OutputInvalid` au message fixe, sans la valeur
+
+Scenario: une série temporelle conforme passe, une non conforme est refusée
+  Given la série conforme du scénario de ./builtin.sdd puis la même avec 21 séries
+  When `validate_output` est appelée sur chacune
+  Then la première passe inchangée (le `null` est un trou), la seconde est refusée, sans troncature
+
+Scenario: un type d'hôte scriptable est accepté sans modifier la crate
+  Given un type d'hôte `kpi` déclaré `scriptable` de schéma `{value: number}` et un autre `gauge` non scriptable
+  When `validate_output` est appelée sur `{type: "kpi", config: {value: 3}}` puis sur `{type: "gauge", config: {}}`
+  Then la première passe, la seconde est refusée

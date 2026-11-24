@@ -1,0 +1,68 @@
+Spec: config — configuration du backend de tableaux de bord par cellule de processus
+
+Platform: Rust/miryad-core/lib — `std::sync::OnceLock` ; feature `dashboards`
+
+Purpose:
+  L'hôte configure le backend **une fois** au démarrage (DSD `miryad-core/dashboards`, `DEC-5`) : registre des types de widget, source des tableaux par défaut, bornes d'une définition. Les hooks de
+    `MiryadResource` sont des fonctions associées sans état et la règle des orphelins interdit à l'hôte de fournir son propre `impl` pour l'entité de la crate : la configuration passe donc par une cellule
+    `OnceLock` de processus, comme `workflow::configure_policy` (`/src/workflow/definition.sdd`). Les fonctions de ./validate.sdd, ./output.sdd et ./resolve.sdd lisent cette cellule. Fichier neuf.
+
+Owns:
+  ./config.rs
+
+References:
+  /dsd/miryad-core/dashboards.md — `FR-1`, `FR-3`, `DEC-1`, `DEC-5`
+  /src/workflow/definition.sdd — précédent (`WorkflowPolicy`, `configure_policy`, cellule `OnceLock`, tests en processus dédié)
+  ./registry.sdd — `WidgetRegistry` ; ./model.sdd — `DashboardDef` ; ./error.sdd — `NotConfigured` (`012`), `AlreadyConfigured` (`013`)
+
+Exposes:
+  `DashboardBounds` — `pub struct { max_widgets: usize, max_bytes: usize }`, `Default` = `24` et `65_536` (DSD `FR-1`) ; `Clone`, `Copy`, `Debug`, `PartialEq`, `Eq`.
+  `DashboardDefaults` — `pub trait` (`Send + Sync + 'static`) : `fn default_for(&self, screen: &str) -> Option<DashboardDef>` — les tableaux par défaut **versionnés dans le code de l'hôte** (DSD `FR-3`) ;
+    `None` pour un écran sans défaut.
+  `DashboardsConfig` — `pub struct` à champs privés, construite par `DashboardsConfig::new(registry: WidgetRegistry, defaults: Arc<dyn DashboardDefaults>) -> Self` puis `with_bounds(self, DashboardBounds) -> Self`
+    (`#[must_use]`). `Clone`, `Debug` manuel (noms de types et bornes seulement). Accesseurs `pub(crate)` : `registry()`, `defaults()`, `bounds()`.
+  `configure(config: DashboardsConfig) -> Result<(), DashboardsError>` — pose la cellule ; un **second appel** rend `AlreadyConfigured` (`013`) et ne change rien.
+  `pub(crate) fn current() -> Result<&'static DashboardsConfig, DashboardsError>` — `NotConfigured` (`012`) avant `configure`, jamais un défaut implicite.
+
+Must:
+  Ne rien valider à la construction : le registre est déjà validé par `register`, les bornes sont des entiers de l'hôte (une borne à `0` est légale et refuse toute définition non vide).
+  Rendre `current()` sans allocation ni verrou autre que celui de `OnceLock`.
+
+Must not:
+  Poser un défaut implicite (registre vide, bornes par défaut) quand `configure` n'a pas été appelée : une validation avant configuration est une erreur typée. Lire l'environnement du processus.
+
+Raises:
+  `DashboardsError::AlreadyConfigured` (`013`), `NotConfigured` (`012`).
+
+Depends on:
+  ./registry.sdd, ./model.sdd, ./error.sdd, @std::sync::OnceLock.
+
+Tasks:
+  [ ] Tests d'abord, **dans un processus de test dédié** (la cellule n'est posable qu'une fois par processus ; mécanisme de `tests/workflow_policy.rs`, `./../workflow/definition.sdd`), puis ./config.rs. Un fichier
+    d'intégration `tests/dashboards_config.rs` (un seul propriétaire : cette spec, `Can modify`) porte les scénarios qui posent la cellule ; ceux qui ne la posent pas restent des tests unitaires.
+
+Can modify:
+  /tests/dashboards_config.rs
+
+Done when:
+  Les `Scenario` sont verts sur `dashboards` et `--all-features` ; la spec est relue et approuvée avant ./config.rs.
+
+Scenario: avant configuration, current est une erreur typée
+  Given un processus où `configure` n'a pas été appelée
+  When `current()` est appelée
+  Then elle rend `NotConfigured`
+
+Scenario: une configuration se pose une fois
+  Given un processus dédié
+  When `configure` est appelée avec une config valide, puis `current()`, puis `configure` de nouveau avec une autre config
+  Then le premier appel rend `Ok`, `current()` rend la config posée, le second appel rend `AlreadyConfigured` et la config n'a pas changé
+
+Scenario: les bornes par défaut sont celles du DSD
+  Given `DashboardBounds::default()`
+  When ses champs sont lus
+  Then `max_widgets` vaut 24 et `max_bytes` vaut 65 536
+
+Scenario: with_bounds remplace les bornes
+  Given une config construite puis `with_bounds(DashboardBounds { max_widgets: 3, max_bytes: 1024 })`
+  When `bounds()` est lue
+  Then elle vaut `3` et `1024`

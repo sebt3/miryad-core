@@ -1,0 +1,88 @@
+Spec: validate — garde-fou d'écriture d'une définition de tableau de bord
+
+Platform: Rust/miryad-core/lib — serde_json ; feature `dashboards`
+
+Purpose:
+  La fonction **unique** qui borne et valide une définition (DSD `miryad-core/dashboards`, `FR-1`, `FR-2`, `FR-3`) : partagée par le hook d'écriture de ./entity.sdd, par la lecture défensive de ./resolve.sdd
+    et par l'hôte qui reçoit un tableau éphémère. Elle lit la cellule de ./config.sdd (registre, bornes) : elle n'est pas pure. Portage de `validate_definition` et `validate_ephemeral` de
+    `app/src/dashboards/mod.rs` de `vanyline`, ses marqueurs `VNL-APP-DSH-*` devenant `MRD-DASHBOARDS-*`. Fichier neuf pour la crate.
+
+Owns:
+  ./validate.rs
+
+References:
+  /dsd/miryad-core/dashboards.md — `FR-1`, `FR-2`, `FR-3`, `DEC-1`, `DEC-5`, `AC-1`, `AC-2`
+  ./config.sdd — `current()` ; ./registry.sdd — `get`, `validate_config`, `validate_in_context` ; ./model.sdd — types ; ./error.sdd — codes
+  `vanyline` `app/src/dashboards/mod.sdd` — spec portée (ordre des règles, scénarios)
+
+Exposes:
+  `validate_screen(screen: &str) -> Result<(), DashboardsError>` — `InvalidScreen` (`014`) si `screen` est vide, dépasse 255 octets ou contient un caractère de contrôle.
+  `validate_definition(def: &DashboardDef, screen: &str) -> Result<(), DashboardsError>` — ordre **fixe** ; la première règle manquée est la seule rendue :
+    0. `NotConfigured` (`012`) si ./config.sdd n'est pas posée · 1. `validate_screen` · 2. taille sérialisée `{layout, widgets}` ≤ `max_bytes` → `DefinitionTooLarge` (`002`) · 3. nombre de widgets ≤ `max_widgets` →
+    `TooManyWidgets` (`001`) · 4. identifiants de widget non vides et uniques → `DuplicateWidgetId` (`005`) · 5. chaque `widget_type` est au registre → `UnknownWidgetType` (`003`) · 6. chaque `config` est un objet →
+    `ConfigNotObject` (`006`) · 7. grille et coordonnées → `InvalidGrid` (`004`) : `layout.columns` vaut 12 ; chaque widget a `w ≥ 1`, `x + w ≤ 12`, `h ∈ [1, 64]`, `y < 4096` · 8. `validate_config` du type →
+    `ConfigInvalid` (`007`) · 9. `validate_in_context(screen, config)` → `ContextRejected` (`008`).
+  `validate_ephemeral(def: &DashboardDef, screen: &str) -> Result<(), DashboardsError>` — `validate_definition`, puis refus de tout widget de type `scripted` → `EphemeralScripted` (`009`) : un script agit sous tous
+    les droits de son spectateur et ne peut pas venir d'un contenu produit par un LLM sans une définition écrite par l'utilisateur (DSD `FR-3`).
+
+Must:
+  Évaluer les règles dans l'ordre : la granularité des codes sert au diagnostic, l'ordre sert au test (un seul code par définition fautive).
+  Ne jamais paniquer et ne pas utiliser d'arithmétique non gardée (`arithmetic_side_effects` est `deny`) : `x + w` se calcule en `checked_add` (un dépassement est `InvalidGrid`). Les bornes `h ≤ 64` et `y < 4096` sont des
+    garde-fous de rendu, pas des règles du DSD : ils ne se relâchent qu'avec une décision du DSD.
+  Ne lire ni la base ni l'environnement ; ne rien muter ; ne jamais corriger une définition en silence.
+
+Must not:
+  Nommer un type de widget de domaine ou une notion de projet : seul le registre de ./config.sdd connaît les types. Contenir une seconde copie de ces règles ailleurs dans la crate (./entity.sdd et ./resolve.sdd appellent
+    cette fonction).
+
+Raises:
+  `DashboardsError` : `001`..`009`, `012`, `014`.
+
+Depends on:
+  ./config.sdd, ./registry.sdd, ./model.sdd, ./error.sdd, @serde_json (mesure de taille).
+
+Tasks:
+  [ ] Tests d'abord (un par `Scenario` ; les scénarios qui posent la cellule de ./config.sdd s'exécutent dans un processus dédié, `/tests/dashboards_config.rs`, rattaché à ./config.sdd), puis ./validate.rs.
+
+Done when:
+  Les `Scenario` sont verts sur `dashboards` et `--all-features` ; la spec est relue et approuvée avant ./validate.rs.
+
+Scenario: la première règle manquée est celle rendue
+  Given quatre définitions fautives : 25 widgets de type connu ; 25 widgets dont un de type inconnu ; un widget `x=11 w=4` ; un widget à config scalaire `3`
+  When `validate_definition` est appelée sur chacune
+  Then les codes sont `001`, `001` (la borne de nombre prime sur le type inconnu), `004`, `006` — jamais deux codes pour une définition
+
+Scenario: la config est contrôlée par le type d'hôte
+  Given un type d'hôte `kpi` de schéma `{value: number}` fermé et un widget `{value: "x"}`, un autre `{value: 3}`
+  When `validate_definition` est appelée
+  Then la première rend `ConfigInvalid` (`007`) pour le widget, la seconde `Ok`
+
+Scenario: le validateur de contexte de l'hôte refuse
+  Given un type dont le contrôle de contexte refuse l'écran `"home"` et un widget de ce type
+  When `validate_definition` est appelée avec `"home"` puis avec `"project/p"`
+  Then la première rend `ContextRejected` (`008`), la seconde `Ok`
+
+Scenario: un écran invalide est refusé avant le reste
+  Given un `screen` vide, un de 256 octets, un contenant un saut de ligne
+  When `validate_definition` est appelée sur une définition valide
+  Then les trois rendent `InvalidScreen` (`014`)
+
+Scenario: une définition standard passe, bornes réglées par l'hôte
+  Given une définition de 3 widgets valides et des bornes `max_widgets = 3` puis `max_widgets = 2`
+  When `validate_definition` est appelée avec chacune
+  Then la première rend `Ok`, la seconde `TooManyWidgets`
+
+Scenario: la taille sérialisée est bornée
+  Given une définition dont `{layout, widgets}` sérialisé dépasse `max_bytes`
+  When `validate_definition` est appelée
+  Then elle rend `DefinitionTooLarge` (`002`) avant toute autre règle de contenu
+
+Scenario: un tableau éphémère refuse un widget scripté
+  Given une définition valide portant un widget `scripted` de config valide
+  When `validate_ephemeral` puis `validate_definition` sont appelées
+  Then la première rend `EphemeralScripted` (`009`), la seconde `Ok`
+
+Scenario: avant configuration l'erreur est typée
+  Given un processus où ./config.sdd n'est pas posée
+  When `validate_definition` est appelée
+  Then elle rend `NotConfigured` (`012`), sans défaut implicite

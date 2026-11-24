@@ -1,0 +1,82 @@
+Spec: registry — registre des types de widget enregistrés par l'hôte
+
+Platform: Rust/miryad-core/lib — jsonschema ; feature `dashboards`
+
+Purpose:
+  Le registre des types de widget (DSD `miryad-core/dashboards`, `FR-2`, `DEC-3`) : **l'hôte définit ses propres types** — nom, schéma JSON de la `config`, indicateur `scriptable`, contrôle Rust optionnel,
+    validateur de contexte optionnel — sans modifier la crate. Les six types génériques (`bar`, `pie`, `timeseries`, `markdown`, `mermaid`, `scripted`) sont livrés par ./builtin.sdd et leurs noms sont
+    **réservés**. Le registre compile chaque schéma à l'enregistrement et valide une `config` contre lui ; il ne rend rien (le rendu est hors crate). Portage et généralisation de
+    `app/src/dashboards/registry.rs` de `vanyline` : `Needs` et `DataSource` n'en font pas partie (restent à l'hôte, DSD `OI-7`). Un schéma unique et **fermé** par type sert l'écriture d'une définition
+    et la sortie d'un script (choix retenu : pas de tolérance aux clés inconnues, contrairement au registre de `vanyline`). Fichier neuf.
+
+Owns:
+  ./registry.rs
+
+References:
+  /dsd/miryad-core/dashboards.md — `FR-2`, `DEC-1`, `DEC-3`, `DEC-4`
+  ./builtin.sdd — les six types livrés ; ./validate.sdd, ./output.sdd — consommateurs ; ./config.sdd — porte le registre
+  ./error.sdd — `DashboardsError::InvalidRegistration` (`011`)
+  /src/lymaille/host_module.sdd — précédent d'un registre d'hôte à noms réservés et refus au démarrage
+
+Exposes:
+  `GENERIC_TYPES` — `pub const [&str; 6]` : `["bar", "markdown", "mermaid", "pie", "scripted", "timeseries"]`, les noms réservés.
+  `TypeCheck` — `pub type TypeCheck = Arc<dyn Fn(&serde_json::Value) -> Result<(), &'static str> + Send + Sync>` : règles qu'un schéma n'exprime pas ; le texte rendu est fixe.
+  `ContextCheck` — `pub type ContextCheck = Arc<dyn Fn(&str, &serde_json::Value) -> Result<(), &'static str> + Send + Sync>` : le « besoin » du type vérifié pour un `screen` donné (DSD `DEC-1`).
+  `WidgetTypeDef` — `pub struct` à champs privés, construit par `WidgetTypeDef::new(name: impl Into<String>, config_schema: serde_json::Value) -> Self` puis `scriptable(self, bool) -> Self`,
+    `with_check(self, TypeCheck) -> Self`, `with_context_check(self, ContextCheck) -> Self` (tous `#[must_use]`) ; `Clone`, `Debug` manuel (nom et indicateur seulement).
+  `WidgetRegistry` — `pub struct`, `Default` = vide, `Clone`. `WidgetRegistry::with_generic_types(limits: TimeseriesLimits) -> Self` (les six types de ./builtin.sdd, bornes de `timeseries` données) ;
+    `register(&mut self, def: WidgetTypeDef) -> Result<(), DashboardsError>` ; `get(&self, name: &str) -> Option<&RegisteredType>` (nom exact, sensible à la casse) ; `names(&self) -> Vec<&str>` (ordre alphabétique).
+  `RegisteredType` — `pub struct` : `name() -> &str`, `is_scriptable() -> bool`, `validate_config(&self, config: &Value) -> Result<(), &'static str>` (schéma puis `TypeCheck` éventuel ; texte fixe, jamais la valeur),
+    `validate_in_context(&self, screen: &str, config: &Value) -> Result<(), &'static str>` (`Ok` sans `ContextCheck`).
+  `TimeseriesLimits` — `pub struct { max_series: usize, max_points: usize, max_markers: usize }`, `Default` = `20`, `2000`, `50` (DSD `FR-9`) ; `Clone`, `Copy`, `Debug`, `PartialEq`, `Eq`.
+
+Must:
+  `register` refuse avec `DashboardsError::InvalidRegistration` : un nom vide ou de plus de 64 octets, un nom hors `[a-z0-9_-]`, un nom **réservé** (les six de `GENERIC_TYPES`, même avant que
+    `with_generic_types` ait été appelée), un nom déjà pris, un schéma que `jsonschema` ne sait pas compiler. Un refus ne modifie pas le registre.
+  Compiler le schéma **une fois**, à l'enregistrement ; `validate_config` ne recompile rien.
+  `validate_config` ne rend que des messages fixes : jamais la valeur, jamais le chemin d'erreur de `jsonschema` (il peut citer la valeur).
+
+Must not:
+  Contenir de rendu, de chargement de données, ni connaître un type d'hôte. Dépendre de `axum`. Appeler `register` implicitement : l'hôte construit son registre et le donne à ./config.sdd.
+
+Raises:
+  `DashboardsError::InvalidRegistration` (`011`) par `register` seulement.
+
+Depends on:
+  ./error.sdd, ./builtin.sdd (`with_generic_types`), @jsonschema, @serde_json.
+
+Tasks:
+  [ ] Tests d'abord (un par `Scenario`), puis ./registry.rs.
+
+Done when:
+  Les `Scenario` sont verts sur `dashboards` et `--all-features` ; la spec est relue et approuvée avant ./registry.rs.
+
+Scenario: un type d'hôte s'enregistre et se valide
+  Given un registre vide et `WidgetTypeDef::new("kpi", {"type":"object","properties":{"value":{"type":"number"}},"required":["value"],"additionalProperties":false})`
+  When `register` puis `get("kpi")` puis `validate_config({"value":3})` et `validate_config({"value":"x"})`
+  Then l'enregistrement réussit, `get` rend `Some`, la première config passe et la seconde échoue sans citer `"x"`
+
+Scenario: les noms génériques sont réservés
+  Given un registre vide
+  When `register` est appelé pour chacun des six noms de `GENERIC_TYPES`
+  Then chacun rend `InvalidRegistration`, même sans `with_generic_types`
+
+Scenario: les refus d'enregistrement laissent le registre intact
+  Given un registre portant `kpi`
+  When `register` reçoit `kpi` de nouveau, un nom `"Kpi"`, un nom vide, et un schéma invalide (`{"type": 5}`)
+  Then les quatre rendent `InvalidRegistration` et `names()` vaut toujours `["kpi"]`
+
+Scenario: le contrôle Rust s'ajoute au schéma
+  Given un type dont le schéma accepte `{"n": integer}` et dont `TypeCheck` refuse `n < 0`
+  When `validate_config({"n": -1})` est appelée
+  Then elle échoue avec le texte fixe du `TypeCheck`
+
+Scenario: le validateur de contexte est donné par l'hôte
+  Given un type dont `ContextCheck` refuse tout `screen` qui ne commence pas par `"project/"`
+  When `validate_in_context("home", {})` puis `validate_in_context("project/p", {})`
+  Then la première échoue et la seconde passe
+
+Scenario: les six types génériques sont présents et scriptables pour trois d'entre eux
+  Given `WidgetRegistry::with_generic_types(TimeseriesLimits::default())`
+  When `names()` et `is_scriptable()` de chacun sont lus
+  Then `names()` vaut les six noms dans l'ordre alphabétique et seuls `bar`, `pie`, `timeseries` sont scriptables
