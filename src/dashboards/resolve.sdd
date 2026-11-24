@@ -41,8 +41,10 @@ Depends on:
   ./config.sdd, ./entity.sdd, ./validate.sdd, ./model.sdd, ./error.sdd, @sea_orm, @tracing.
 
 Tasks:
-  [ ] Tests d'abord (un par `Scenario`, connexion `MockDatabase` de SeaORM ou PostgreSQL réel via `MIRYAD_TEST_PG_URL` pour ceux qui exigent l'index ; configuration en processus dédié, `/tests/dashboards_config.rs`
+  [x] Tests d'abord (un par `Scenario`, connexion `MockDatabase` de SeaORM ou PostgreSQL réel via `MIRYAD_TEST_PG_URL` pour ceux qui exigent l'index ; configuration en processus dédié, `/tests/dashboards_config.rs`
     rattaché à ./config.sdd), puis ./resolve.rs.
+    Validé 2026-11-25 (implementer + validator GO : contrat lu au source — @validate_screen premier dans les trois fonctions, SELECT borné @custom, défense en profondeur sur la ligne et sur le défaut, @NoDefault et corruption journalisées en @tracing::error!, lecture seule prouvée par le journal d'énoncés @MockDatabase, @DbErr nu ; 8 scénarios exercés au binaire + verrou d'ordre inline ; batterie ciblée `dashboards`/défaut/`--all-features` et `fmt` verts).
+    [?] Renforcement PostgreSQL des scénarios @reset et @delete_by_screen non exécuté : @MIRYAD_TEST_PG_URL absente ; les deux #[ignore] de ./resolve.rs sont à rejouer sur le banc (`MIRYAD_TEST_PG_URL=postgres://… cargo test --no-default-features --features dashboards -- dashboards::resolve -- --ignored`). La voie exécutée (journaux d'énoncés + compteurs) couvre les 8 `Scenario` ; qualifié par le validator : le comportement de la crate (le SQL émis) est prouvé, l'évaluation du @WHERE par le serveur est de la sémantique PostgreSQL.
 
 Done when:
   Les `Scenario` sont verts sur `dashboards` et `--all-features` ; la spec est relue et approuvée avant ./resolve.rs.

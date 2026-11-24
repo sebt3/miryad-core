@@ -10,4 +10,5 @@ pub(crate) mod migration;
 pub mod model;
 pub mod output;
 pub mod registry;
+pub mod resolve;
 pub mod validate;

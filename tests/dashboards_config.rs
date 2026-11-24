@@ -8,7 +8,7 @@
 //! est hors de portée de la surface publique d'une crate d'intégration.
 //!
 //! Protocole des scénarios à pose de cellule (consigné) : les `Scenario` de `./validate.sdd`, de
-//! `./output.sdd` et de `./entity.sdd` qui
+//! `./output.sdd`, de `./entity.sdd` et de `./resolve.sdd` qui
 //! exigent la cellule posée s'ajoutent ici en **fonctions nommées d'après leur Scenario**,
 //! appelées en séquence depuis l'unique `#[test]`, après la pose et le contrôle
 //! `AlreadyConfigured` existants — pas de second `#[test]`, pas de `#[serial]`. La config posée
@@ -16,6 +16,18 @@
 //! génériques (dont `scripted`) plus les types d'hôte `kpi` (déclaré `scriptable` pour les
 //! scénarios de `./output.sdd`, aucun scénario de `./validate.sdd` ne lisant l'indicateur),
 //! `ctx` et `gauge` (non scriptable).
+//!
+//! La source de défauts posée est `HomeDefaults` (un tableau à 3 widgets pour `"home"`, aucun
+//! défaut ailleurs) : les scénarios de `./resolve.sdd` — résolution, `NoDefault`, corruption —
+//! exigent un défaut pour `"home"` et son absence pour `"inconnu"` ; les scénarios de
+//! `./validate.sdd`, `./output.sdd` et `./entity.sdd` ne lisent jamais `default_for` et ne sont
+//! pas affectés. Les scénarios 6 (« `reset` rend les défauts ») et 7 (« `delete_by_screen` … »)
+//! ont une **voie double** : ici, `MockDatabase` avec `exec` consigné prouve le filtre de chaque
+//! `DELETE` (borné propriétaire+écran+`custom` pour `reset`, jamais borné pour
+//! `delete_by_screen`) ; l'intégrité des lignes des autres (le données de « la ligne du
+//! propriétaire 2 est intacte », « celle de `project/q` reste ») est de la sémantique SQL réelle,
+//! prouvée par les tests `#[ignore]` contre PostgreSQL (`MIRYAD_TEST_PG_URL`) de
+//! `src/dashboards/resolve.rs`, modèle de `src/dashboards/migration.rs`.
 
 // Famille panic/unwrap/indexation tolérée dans cette crate de test : en-tête d'exemption
 // équivalent à celui de `src/lib.rs`, posé d'après le `Must` de `tooling.sdd` — une crate
@@ -55,22 +67,30 @@ use miryad_core::dashboards::entity::ActiveModel;
 use miryad_core::dashboards::entity::Entity;
 use miryad_core::dashboards::entity::Model;
 use miryad_core::dashboards::error::DashboardsError;
+use miryad_core::dashboards::error::DashboardsFailure;
 use miryad_core::dashboards::model::DashboardBody;
 use miryad_core::dashboards::model::DashboardDef;
+use miryad_core::dashboards::model::Kind;
 use miryad_core::dashboards::model::Layout;
+use miryad_core::dashboards::model::Origin;
 use miryad_core::dashboards::model::Widget;
 use miryad_core::dashboards::output::validate_output;
 use miryad_core::dashboards::registry::ContextCheck;
 use miryad_core::dashboards::registry::TimeseriesLimits;
 use miryad_core::dashboards::registry::WidgetRegistry;
 use miryad_core::dashboards::registry::WidgetTypeDef;
+use miryad_core::dashboards::resolve::delete_by_screen;
+use miryad_core::dashboards::resolve::reset;
+use miryad_core::dashboards::resolve::resolve;
 use miryad_core::dashboards::validate::validate_definition;
 use miryad_core::dashboards::validate::validate_ephemeral;
 use miryad_core::resource::MiryadResource;
 use sea_orm::ActiveValue;
 use sea_orm::IntoActiveModel;
+use sea_orm::MockExecResult;
 use serde_json::Value;
 use serde_json::json;
+use std::sync::Mutex;
 
 /// Source de défauts nulle : aucun écran n'a de tableau par défaut.
 struct NoDefaults;
@@ -78,6 +98,25 @@ struct NoDefaults;
 impl DashboardDefaults for NoDefaults {
     fn default_for(&self, _screen: &str) -> Option<DashboardDef> {
         None
+    }
+}
+
+/// Source de défauts posée pour les scénarios de `./resolve.sdd` : un tableau à 3 widgets
+/// `kpi` conformes pour l'écran `"home"`, aucun défaut pour tout autre écran (`"inconnu"`
+/// compris, `Scenario` « un écran sans défaut est une erreur du serveur »).
+struct HomeDefaults;
+
+impl DashboardDefaults for HomeDefaults {
+    fn default_for(&self, screen: &str) -> Option<DashboardDef> {
+        if screen == "home" {
+            Some(def_with(
+                (1..=3)
+                    .map(|index| kpi_widget(&format!("d{index}"), json!({"value": 1})))
+                    .collect(),
+            ))
+        } else {
+            None
+        }
     }
 }
 
@@ -677,10 +716,11 @@ fn lecran_et_le_genre_sont_immuables() {
 /// (`current()`, `pub(crate)`, n'est pas nommable depuis cette crate : voir l'en-tête).
 ///
 /// Les fonctions des scénarios à pose de cellule de `./validate.sdd`, puis de `./output.sdd`,
-/// s'exécutent ensuite, en séquence, dans ce même processus (protocole consigné dans l'en-tête).
+/// puis de `./entity.sdd`, puis de `./resolve.sdd`, s'exécutent ensuite, en séquence, dans ce
+/// même processus (protocole consigné dans l'en-tête).
 #[test]
 fn une_configuration_se_pose_une_fois() {
-    let first = DashboardsConfig::new(host_registry(), Arc::new(NoDefaults));
+    let first = DashboardsConfig::new(host_registry(), Arc::new(HomeDefaults));
     configure(first).expect("première pose du processus : ne peut pas échouer");
     let err =
         configure(other_config()).expect_err("une seconde pose dans le même processus doit être refusée");
@@ -703,4 +743,370 @@ fn une_configuration_se_pose_une_fois() {
     une_definition_valide_secrit();
     une_definition_invalide_est_refusee_jamais_corrigee();
     lecran_et_le_genre_sont_immuables();
+    sans_personnalisation_le_defaut_est_rendu();
+    une_personnalisation_prime_tout_ou_rien();
+    la_ligne_d_un_autre_proprietaire_n_est_jamais_rendue();
+    un_ecran_sans_defaut_est_une_erreur_du_serveur();
+    une_ligne_corrompue_se_voit();
+    reset_rend_les_defauts();
+    delete_by_screen_retire_tous_les_proprietaires_et_tous_les_genres_et_eux_seuls();
+    un_ecran_invalide_est_refuse_par_resolve_reset_et_delete_by_screen();
+}
+
+// ——— Scénarios `./resolve.sdd` : `MockDatabase` + cellule posée (voie binaire) ———
+
+/// Ligne `custom` factice de la résolution : la forme que la `SELECT` de `resolve` doit rendre,
+/// aux horodatages figés.
+fn ligne_custom(id: i32, owner_id: i32, screen: &str, body: DashboardBody) -> Model {
+    let fige = Utc
+        .timestamp_opt(1_700_000_000, 0)
+        .single()
+        .expect("horodatage figé de test");
+    Model {
+        id,
+        owner_id,
+        screen: screen.to_string(),
+        kind: "custom".to_string(),
+        title: "tableau".to_string(),
+        body,
+        created_at: fige,
+        updated_at: fige,
+    }
+}
+
+/// Les énoncés effectivement émis par une connexion `MockDatabase`, rendus par `Display`
+/// (valeurs injectées dans le SQL) — la preuve du filtre de chaque requête, la file ne
+/// sélectionnant rien elle-même.
+fn statements_du_log(db: sea_orm::DatabaseConnection) -> Vec<String> {
+    db.into_transaction_log()
+        .iter()
+        .flat_map(sea_orm::Transaction::statements)
+        .map(ToString::to_string)
+        .collect()
+}
+
+/// Asserte qu'un échec est `Invalid` au code `MRD-DASHBOARDS-NNN` attendu.
+fn assert_echec_invalid(echec: DashboardsFailure, mrd: &str, contexte: &str) {
+    match echec {
+        DashboardsFailure::Invalid(err) => assert_eq!(err.code(), mrd, "{contexte} : {err}"),
+        DashboardsFailure::Db(err) => panic!("une écriture en base est surprenante : {contexte} : {err}"),
+        _ => panic!("variante inattendue pour {contexte} : {echec}"),
+    }
+}
+
+/// La ligne d'un `SELECT` unique et lecture seule dans un journal d'énoncés.
+fn assert_une_seule_lecture(statements: &[String], contexte: &str) {
+    assert_eq!(
+        statements.len(),
+        1,
+        "{contexte} : un seul énoncé attendu : {statements:?}"
+    );
+    assert!(
+        statements[0].starts_with("SELECT"),
+        "{contexte} : la résolution est en lecture seule : {}",
+        statements[0]
+    );
+}
+
+// ——— Capture des traces (patron des tests de `src/auth/mod.rs`) ———
+
+#[derive(Clone, Default)]
+struct CapturedTraces(Arc<Mutex<Vec<String>>>);
+
+impl CapturedTraces {
+    fn lines(&self) -> Vec<String> {
+        self.0.lock().expect("test mutex is not poisoned").clone()
+    }
+}
+
+struct CaptureLayer(Arc<Mutex<Vec<String>>>);
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for CaptureLayer {
+    fn on_event(&self, event: &tracing::Event<'_>, _ctx: tracing_subscriber::layer::Context<'_, S>) {
+        if !event.metadata().target().starts_with("miryad_core") {
+            return;
+        }
+        let mut visitor = MessageVisitor::default();
+        event.record(&mut visitor);
+        self.0
+            .lock()
+            .expect("test mutex is not poisoned")
+            .push(visitor.finish());
+    }
+}
+
+#[derive(Default)]
+struct MessageVisitor {
+    rendered: String,
+}
+
+impl MessageVisitor {
+    fn finish(&self) -> String {
+        self.rendered.clone()
+    }
+}
+
+impl tracing::field::Visit for MessageVisitor {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        use std::fmt::Write as _;
+
+        if !self.rendered.is_empty() {
+            self.rendered.push(' ');
+        }
+        let _ = write!(&mut self.rendered, "{}={value:?}", field.name());
+    }
+}
+
+fn capture_traces() -> (tracing::subscriber::DefaultGuard, CapturedTraces) {
+    use tracing_subscriber::layer::SubscriberExt as _;
+
+    let captured = CapturedTraces::default();
+    let subscriber =
+        tracing_subscriber::registry::Registry::default().with(CaptureLayer(Arc::clone(&captured.0)));
+    let guard = tracing::subscriber::set_default(subscriber);
+    (guard, captured)
+}
+
+/// Scenario « sans personnalisation le défaut est rendu » (`./resolve.sdd`) : `SELECT` sans
+/// ligne, défaut posé pour `"home"` par `HomeDefaults` — `resolve` rend `origin` `Default`,
+/// `id` `None`, `kind` `Default`, et **rien n'a été écrit** : le seul énoncé consigné par la
+/// file est le `SELECT` (toute écriture eût été consignée là aussi — `MockDatabase` 2.0.4 ne
+/// panique pas sur une requête non attendue, c'est le journal qui prouve).
+fn sans_personnalisation_le_defaut_est_rendu() {
+    let db = sea_orm::MockDatabase::new(sea_orm::DbBackend::Sqlite)
+        .append_query_results::<Model, _, _>([[]])
+        .into_connection();
+    let rendu = block(resolve(&db, 1, "home")).expect("le défaut de l'hôte est rendu, pas une erreur");
+    assert_eq!(rendu.origin, Origin::Default, "origine du chemin normal");
+    assert_eq!(
+        rendu.dashboard.id, None,
+        "le défaut n'a pas d'identifiant de ligne"
+    );
+    assert_eq!(rendu.dashboard.kind, Kind::Default);
+    assert_eq!(rendu.dashboard.screen, "home");
+    assert_eq!(rendu.dashboard.widgets.len(), 3, "les 3 widgets du défaut posé");
+    assert_une_seule_lecture(&statements_du_log(db), "aucune écriture au premier passage");
+}
+
+/// Scenario « une personnalisation prime, tout ou rien » (`./resolve.sdd`) : une ligne `custom`
+/// du propriétaire 1 à 1 widget dans la file, le défaut posé en a 3 — `resolve` rend `Custom`,
+/// l'`id` de la ligne, et les widgets de la ligne **seule** : rien du défaut n'est fusionné.
+fn une_personnalisation_prime_tout_ou_rien() {
+    let corps_ligne = body_avec(vec![kpi_widget("w1", json!({"value": 1}))]);
+    let db = sea_orm::MockDatabase::new(sea_orm::DbBackend::Sqlite)
+        .append_query_results([[ligne_custom(11, 1, "home", corps_ligne.clone())]])
+        .into_connection();
+    let rendu = block(resolve(&db, 1, "home")).expect("la personnalisation du propriétaire est rendue");
+    assert_eq!(rendu.origin, Origin::Custom);
+    assert_eq!(rendu.dashboard.id, Some(11), "`id` est celui de la ligne");
+    assert_eq!(rendu.dashboard.kind, Kind::Custom);
+    assert_eq!(
+        rendu.dashboard.widgets, corps_ligne.widgets,
+        "les widgets de la ligne seule"
+    );
+    assert_eq!(
+        rendu.dashboard.widgets.len(),
+        1,
+        "aucun des 3 widgets du défaut n'est fusionné"
+    );
+    assert_une_seule_lecture(
+        &statements_du_log(db),
+        "la personnalisation se lit, ne s'écrit pas",
+    );
+}
+
+/// Scenario « la ligne d'un autre propriétaire n'est jamais rendue » (`./resolve.sdd`) :
+/// `MockDatabase` n'évalue pas les `WHERE` — la file rend la ligne absente, exactement ce que la
+/// base rendrait pour le propriétaire 1 face à une ligne du propriétaire 2 ; la preuve du
+/// cloisonnement est l'énoncé émis : le `SELECT` filtre bien `owner_id = 1 AND screen = 'home'
+/// AND kind = 'custom'`. Le résultat rendu est alors le défaut.
+fn la_ligne_d_un_autre_proprietaire_n_est_jamais_rendue() {
+    let db = sea_orm::MockDatabase::new(sea_orm::DbBackend::Sqlite)
+        .append_query_results::<Model, _, _>([[]])
+        .into_connection();
+    let rendu = block(resolve(&db, 1, "home")).expect("à défaut de ligne du propriétaire, le défaut");
+    assert_eq!(
+        rendu.origin,
+        Origin::Default,
+        "une ligne d'un autre propriétaire n'est pas la sienne"
+    );
+    let statements = statements_du_log(db);
+    assert_une_seule_lecture(&statements, "résolution cloisonnée par propriétaire");
+    assert!(
+        statements[0].contains("\"owner_id\" = 1")
+            && statements[0].contains("\"screen\" = 'home'")
+            && statements[0].contains("\"kind\" = 'custom'"),
+        "le SELECT filtre owner_id + screen + kind = 'custom' : {}",
+        statements[0]
+    );
+}
+
+/// Scenario « un écran sans défaut est une erreur du serveur » (`./resolve.sdd`) : `SELECT`
+/// sans ligne et `HomeDefaults` muet sur `"inconnu"` — `NoDefault` (`MRD-DASHBOARDS-010`) est
+/// rendu et journalisé en `tracing::error!` (capture de la trace, patron `src/auth/mod.rs`).
+fn un_ecran_sans_defaut_est_une_erreur_du_serveur() {
+    let (_garde, captured) = capture_traces();
+    let db = sea_orm::MockDatabase::new(sea_orm::DbBackend::Sqlite)
+        .append_query_results::<Model, _, _>([[]])
+        .into_connection();
+    let echec = block(resolve(&db, 1, "inconnu")).expect_err("`inconnu` n'a aucun défaut posé");
+    match echec {
+        DashboardsFailure::Invalid(err @ DashboardsError::NoDefault) => {
+            assert_eq!(err.code(), "MRD-DASHBOARDS-010", "{err}");
+        }
+        other => panic!("attendu `NoDefault`, rendu : {other}"),
+    }
+    assert!(
+        captured
+            .lines()
+            .iter()
+            .any(|line| line.contains("MRD-DASHBOARDS-010")),
+        "l'absence de défaut est journalisée en erreur : {:?}",
+        captured.lines()
+    );
+}
+
+/// Scenario « une ligne corrompue se voit » (`./resolve.sdd`) : la ligne `custom` rendue par la
+/// file porte un widget d'un type absent du registre posé — `Invalid(UnknownWidgetType)`
+/// (`MRD-DASHBOARDS-003`) est rendu et journalisé en `tracing::error!`, et **jamais le défaut** :
+/// aucun repli silencieux n'est possible, le résultat est un `Err`.
+fn une_ligne_corrompue_se_voit() {
+    let (_garde, captured) = capture_traces();
+    let corrompu = body_avec(vec![Widget {
+        id: "w1".to_string(),
+        widget_type: "inconnu".to_string(),
+        config: json!({"value": 1}),
+        x: 0,
+        y: 0,
+        w: 4,
+        h: 4,
+    }]);
+    let db = sea_orm::MockDatabase::new(sea_orm::DbBackend::Sqlite)
+        .append_query_results([[ligne_custom(12, 1, "home", corrompu)]])
+        .into_connection();
+    let echec =
+        block(resolve(&db, 1, "home")).expect_err("une ligne corrompue est une erreur, jamais un défaut");
+    match echec {
+        DashboardsFailure::Invalid(err @ DashboardsError::UnknownWidgetType { .. }) => {
+            assert_eq!(err.code(), "MRD-DASHBOARDS-003", "{err}");
+        }
+        other => panic!("attendu `Invalid(UnknownWidgetType)`, rendu : {other}"),
+    }
+    assert!(
+        captured
+            .lines()
+            .iter()
+            .any(|line| line.contains("MRD-DASHBOARDS-003")),
+        "la corruption est journalisée en erreur, elle se voit : {:?}",
+        captured.lines()
+    );
+    assert_une_seule_lecture(
+        &statements_du_log(db),
+        "ni repli ni correction : seule la lecture a eu lieu",
+    );
+}
+
+/// Scenario « `reset` rend les défauts » (`./resolve.sdd`) — voie `MockDatabase` : l'`exec` du
+/// `DELETE` rendu à 1 ligne affectée, et l'énoncé consigné prouve le filtre **borné**
+/// `owner_id = 1 AND screen = 'home' AND kind = 'custom'` — le seul filtre qui laisse intacte la
+/// ligne du propriétaire 2 (l'intégrité elle-même, en données, est prouvée par le test
+/// `#[ignore]` PostgreSQL de `src/dashboards/resolve.rs`) ; le `resolve` qui suit, sur une file
+/// sans ligne (la sienne est supprimée), rend `Default`.
+fn reset_rend_les_defauts() {
+    let db = sea_orm::MockDatabase::new(sea_orm::DbBackend::Sqlite)
+        .append_exec_results([MockExecResult {
+            last_insert_id: 0,
+            rows_affected: 1,
+        }])
+        .into_connection();
+    let supprimees = block(reset(&db, 1, "home")).expect("`reset` rend le nombre de lignes supprimées");
+    assert_eq!(supprimees, 1, "`reset` rend `1`");
+    let statements = statements_du_log(db);
+    assert_eq!(statements.len(), 1, "un seul `DELETE` : {statements:?}");
+    assert!(
+        statements[0].starts_with("DELETE"),
+        "`reset` supprime : {}",
+        statements[0]
+    );
+    assert!(
+        statements[0].contains("\"owner_id\" = 1")
+            && statements[0].contains("\"screen\" = 'home'")
+            && statements[0].contains("\"kind\" = 'custom'"),
+        "le DELETE est borné propriétaire + écran + custom : {}",
+        statements[0]
+    );
+    let apres = sea_orm::MockDatabase::new(sea_orm::DbBackend::Sqlite)
+        .append_query_results::<Model, _, _>([[]])
+        .into_connection();
+    let rendu = block(resolve(&apres, 1, "home")).expect("après reset, plus de ligne : le défaut");
+    assert_eq!(rendu.origin, Origin::Default, "reset rend les défauts");
+}
+
+/// Scenario « `delete_by_screen` retire tous les propriétaires et tous les genres, et eux
+/// seuls » (`./resolve.sdd`) — voie `MockDatabase` : l'`exec` rendu à 2 lignes affectées, et
+/// l'énoncé consigné prouve le filtre **jamais borné** : `screen` seul, sans `owner_id` ni
+/// `kind` — c'est ce qui retire le `custom` du 1 et le `complementary` du 2 de `"project/p"`,
+/// et rien d'autre ; la conservation de la ligne de `"project/q"`, en données, est prouvée par
+/// le test `#[ignore]` PostgreSQL de `src/dashboards/resolve.rs`.
+fn delete_by_screen_retire_tous_les_proprietaires_et_tous_les_genres_et_eux_seuls() {
+    let db = sea_orm::MockDatabase::new(sea_orm::DbBackend::Sqlite)
+        .append_exec_results([MockExecResult {
+            last_insert_id: 0,
+            rows_affected: 2,
+        }])
+        .into_connection();
+    let supprimees = block(delete_by_screen(&db, "project/p"))
+        .expect("`delete_by_screen` rend le nombre de lignes supprimées");
+    assert_eq!(
+        supprimees, 2,
+        "le custom du 1 et le complementary du 2 de project/p"
+    );
+    let statements = statements_du_log(db);
+    assert_eq!(statements.len(), 1, "un seul `DELETE` : {statements:?}");
+    assert!(
+        statements[0].starts_with("DELETE FROM \"miryad_dashboards\""),
+        "le DELETE porte sur la table des tableaux : {}",
+        statements[0]
+    );
+    assert!(
+        statements[0].contains("\"screen\" = 'project/p'"),
+        "le filtre est l'écran : {}",
+        statements[0]
+    );
+    assert!(
+        !statements[0].contains("owner_id") && !statements[0].contains("\"kind\""),
+        "jamais restreinte à un propriétaire ni à un genre : {}",
+        statements[0]
+    );
+}
+
+/// Scenario « un écran invalide est refusé » (`./resolve.sdd`) : l'écran vide est refusé
+/// `InvalidScreen` (`MRD-DASHBOARDS-014`) par `resolve`, `reset` et `delete_by_screen` — et
+/// **avant la base** : la file est vide et le journal des énoncés reste vide (dans ce processus
+/// la cellule est posée, l'ordre 014-avant-cellule est verrouillé par le test inline de
+/// `src/dashboards/resolve.rs` qui tourne sans configuration).
+fn un_ecran_invalide_est_refuse_par_resolve_reset_et_delete_by_screen() {
+    let db = sea_orm::MockDatabase::new(sea_orm::DbBackend::Sqlite).into_connection();
+    let echec = block(resolve(&db, 1, "")).expect_err("un écran vide n'est pas un écran");
+    assert_echec_invalid(echec, "MRD-DASHBOARDS-014", "resolve avec écran vide");
+    assert!(
+        statements_du_log(db).is_empty(),
+        "aucune requête avant la validation de l'écran"
+    );
+
+    let db = sea_orm::MockDatabase::new(sea_orm::DbBackend::Sqlite).into_connection();
+    let echec = block(reset(&db, 1, "")).expect_err("un écran vide n'est pas un écran");
+    assert_echec_invalid(echec, "MRD-DASHBOARDS-014", "reset avec écran vide");
+    assert!(
+        statements_du_log(db).is_empty(),
+        "aucun DELETE avant la validation de l'écran"
+    );
+
+    let db = sea_orm::MockDatabase::new(sea_orm::DbBackend::Sqlite).into_connection();
+    let echec = block(delete_by_screen(&db, "")).expect_err("un écran vide n'est pas un écran");
+    assert_echec_invalid(echec, "MRD-DASHBOARDS-014", "delete_by_screen avec écran vide");
+    assert!(
+        statements_du_log(db).is_empty(),
+        "aucun DELETE avant la validation de l'écran"
+    );
 }
