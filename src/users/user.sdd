@@ -119,6 +119,7 @@ Exposes:
   @users::user::resolve_user — pub async fn @resolve_user<@C: @ConnectionTrait>(@db: &@C,
     @subject: &@str, @email: @Option<&@str>) -> @Result<@users::user::Model, @sea_orm::DbErr>.
     Aucun #[cfg(feature = ...)] ne le gate.
+  **Amendement 2026-11-24 (DSD `miryad-core/triggers#DEC-3`)** : `pub const SYSTEM_SUBJECT: &str = "miryad:system"` — le `subject` **réservé** des runs de liaisons internes. Il ne désigne aucun utilisateur : aucune ligne de `miryad_users` ne peut le porter.
 
 Accepts:
   db — n'importe quelle @sea_orm::ConnectionTrait : connexion ou transaction ; le générique
@@ -201,6 +202,8 @@ Tasks:
   [x] Amendement 2026-10-19 (suppression de GraphQL) : dans `./user.rs`, retirer la mention de `GraphQL` de l'en-tête `//!` (ligne ~3 : les surfaces
     `REST` et `MCP` seulement) et celle de `Seaography` de la doc de `Relation` (ligne ~36 : « le graphe d'entités `SeaORM` n'en
     voit aucune »). Aucun changement de comportement.
+
+  [ ] Amendement 2026-11-24 (`SYSTEM_SUBJECT`) : tests d'abord (la constante vaut `"miryad:system"` ; `resolve_user` (get-or-create) refuse un `subject` égal à `SYSTEM_SUBJECT` par `DbErr::Custom` sans créer de ligne : un `DbErr` traverse nu, `/.specdd/bootstrap.project.md`), puis ./user.rs.
 
 Done when:
   Chacun des 8 `Scenario` dispose d'au moins un test distinct nommé exerçant son `Then`, le nombre

@@ -1,0 +1,58 @@
+Spec: migration — tables `miryad_events` et `miryad_event_deliveries` (`m20261124_000002_create_events`)
+
+Platform: Rust/miryad-core/lib — sea-orm-migration ; feature `events`
+
+Purpose:
+  Pose les deux tables du journal d'événements (DSD `miryad-core/events`, `FR-2`, `FR-3`, préfixe `miryad_` de `miryad-core#CON-6`) par **une** migration que le module garde hors de `src/migration/` (même forme que
+    `../dashboards/migration.sdd`) : `pub(crate) fn migrations() -> Vec<Box<dyn MigrationTrait>>`, assemblée par `/src/migration/mod.sdd` sous `#[cfg(feature = "events")]` en fin de liste, **après** les entrées `dashboards`. Contrat de
+    schéma committé et immuable ; aucune exception de modification en place. Fichier neuf.
+
+Owns:
+  ./migration.rs
+
+References:
+  /dsd/miryad-core/events.md — `FR-2`, `FR-3`, `FR-5` ; ../dashboards/migration.sdd — précédent de forme, mêmes règles ; /src/migration/mod.sdd — assemblage
+  ./entity.sdd, ./delivery.sdd — les entités qui mappent ces colonnes
+
+Must:
+  `migrations()` rend exactement une entrée, `m20261124_000002_create_events`.
+  `up` pose, `if_not_exists`, `miryad_events` : `id` `big_integer`, `not_null`, `auto_increment`, clé primaire ; `kind` chaîne de 128 `not_null` ; `scope` chaîne de 255 `not_null` ; `payload` `json` (`ColumnDef::json()`, jamais `json_binary`)
+    `not_null` ; `created_at` `timestamp_with_time_zone` `not_null` ; puis l'index `ix_miryad_events_created_at` sur (`created_at`).
+  `up` pose ensuite `miryad_event_deliveries` : `event_id` `big_integer` `not_null`, `consumer` chaîne de 64 `not_null`, `delivered_at` `timestamp_with_time_zone` `not_null`, **clé primaire composite** (`event_id`, `consumer`).
+  Aucun défaut côté serveur : le peuplement de `created_at` et `delivered_at` incombe à ./emit.sdd et ./dispatch.sdd.
+  `down` supprime `miryad_event_deliveries` puis `miryad_events` (`DROP TABLE` sans `IF EXISTS`).
+
+Must not:
+  Poser une clé étrangère (la purge supprime les deux tables explicitement et dans l'ordre). Utiliser `jsonb`. Modifier une autre table.
+
+Returns:
+  `migrations()` : un `Vec` d'une entrée.
+
+Depends on:
+  @sea_orm_migration, ./entity.sdd, ./delivery.sdd (relues seulement).
+
+Tasks:
+  [ ] Tests d'abord (un par `Scenario`, sur PostgreSQL réel via `MIRYAD_TEST_PG_URL` ; sans PostgreSQL, tests `#[ignore]` documentés — voir la question de portée des tests SQLite de `../dashboards/migration.sdd`), puis ./migration.rs.
+
+Done when:
+  Les `Scenario` sont verts sur `events` et `--all-features` (ceux qui exigent PostgreSQL passent sous `MIRYAD_TEST_PG_URL`) ; la spec est relue et approuvée avant ./migration.rs.
+
+Scenario: up pose les deux tables et l'index
+  Given une base PostgreSQL vide
+  When `up` est exécutée
+  Then `miryad_events` et `miryad_event_deliveries` existent, avec leurs colonnes, et `ix_miryad_events_created_at` existe
+
+Scenario: la clé de remise est composite
+  Given les tables posées
+  When deux lignes de remise de même (`event_id`, `consumer`) sont insérées
+  Then la seconde échoue sur la clé primaire ; deux consommateurs différents pour un même événement sont acceptés
+
+Scenario: down défait dans l'ordre
+  Given les tables posées
+  When `down` est exécutée
+  Then les deux tables n'existent plus
+
+Scenario: up est rejouable
+  Given les tables posées
+  When `up` est exécutée de nouveau
+  Then elle réussit sans modification

@@ -1,0 +1,77 @@
+Spec: entity — ressource `workflow_triggers` (liaisons de données)
+
+Platform: Rust/miryad-core/lib — SeaORM, hooks de `MiryadResource` ; feature `triggers`
+
+Purpose:
+  La ressource des **liaisons de données** (DSD `miryad-core/triggers`, `FR-1`, `FR-2`, `FR-4`) : une ligne lie une source (`schedule` ou `event`) à une définition de workflow **du même propriétaire**, sous le `subject` de ce propriétaire. CRUD par la crate
+    (REST, MCP, module `resources`, parité `miryad-core#FR-1`), `OwnerOnly`. Les liaisons **internes** (réconciliation d'embedding, interrogation des flux) ne sont pas des lignes : elles sont déclarées au montage (./config.sdd) et ne se suppriment pas par
+    l'API. Les hooks valident la forme (./model.sdd) et que le propriétaire possède la définition visée. Fichier neuf.
+
+Owns:
+  ./entity.rs
+
+References:
+  /dsd/miryad-core/triggers.md — `FR-1`, `FR-2`, `FR-4`, `DEC-3` ; /src/resource.sdd — `MiryadResource`, hooks, `HookError` ; /src/rest/core.sdd — l'owner est injecté après les hooks
+  ./model.sdd — validations ; ./error.sdd — `to_hook_error` ; ./migration.sdd — le DDL mappé ; /src/workflow/definition.sdd — `Entity` des définitions (`name`, `owner_id`) ; /src/users/user.sdd — `miryad_users.subject` → `id`
+  ../dashboards/entity.sdd — précédent de forme (hooks, champs immuables)
+
+Exposes:
+  `Model` — `pub struct`, `DeriveEntityModel`, `#[sea_orm(table_name = "miryad_workflow_triggers")]`, `Clone`, `Debug`, `PartialEq`, `Serialize`, `Deserialize` : `id: i32` (`primary_key`, `#[serde(default)]`) ; `owner_id: i32` (`#[serde(default)]`, écrasé par la crate) ;
+    `name: String` ; `enabled: bool` ; `source_kind: String` ; `interval_secs: Option<i64>` ; `event_kind: Option<String>` ; `scope_prefix: Option<String>` ; `workflow_name: String` ; `vars: serde_json::Value` (colonne JSON, objet) ; `created_at` et `updated_at: DateTimeUtc`
+    (`#[serde(default)]`, posés par les hooks).
+  `Entity`, `Column`, `PrimaryKey`, `Relation` (vide), `ActiveModel`.
+  `impl MiryadResource for Entity` : `resource_name() = "workflow_triggers"` ; `read_policy = write_policy = AccessPolicy::OwnerOnly` ; `owner_column() = Some(Column::OwnerId)` ; `label_column() = Some(Column::Name)` ; `filterable_columns() = [SourceKind, Enabled,
+    EventKind]` ; `sortable_columns() = [Id, Name, CreatedAt]`.
+
+Must:
+  `before_create` : (1) `validate_name` (`008`) ; (2) `validate_source` (`001`/`002`) ; (3) `vars` est un objet JSON de 16 Kio sérialisé au plus, sinon `InvalidSource` (`001`) ; (4) le propriétaire possède une définition de workflow nommée `workflow_name` : résoudre l'identifiant
+    de l'utilisateur du principal par `miryad_users.subject = principal.subject`, puis chercher `owner_id = <id>` et `name = workflow_name` dans la table des définitions — absente : `UnknownWorkflow` (`003`) ; (5) poser `created_at` et `updated_at`. Premier échec
+    interrompu ; erreur convertie par `to_hook_error`. Le hook ne pose jamais `owner_id` (injecté **après** les hooks).
+  `before_update` : mêmes contrôles sur la valeur fusionnée ; `source_kind` est **immuable** (`ImmutableField` `007`) ; `created_at` reste celui de la ligne existante ; `updated_at` = maintenant. `before_delete` : défaut.
+  Ne jamais stocker de liaison interne (elles n'ont pas de ligne).
+  Valider sans la configuration de ./config.sdd : une liaison de données s'écrit même avant `configure` ; seul son **tir** (./consumer.sdd, ./schedule.sdd) en dépend.
+
+Must not:
+  Contenir une seconde copie des règles de ./model.sdd. Lancer un workflow depuis un hook. Poser une clé étrangère. Rendre la ligne d'un autre utilisateur (`OwnerOnly` non contournable).
+
+Raises:
+  `HookError` (code `"trigger_invalid"`, message portant `MRD-TRIGGERS-NNN`) : `001`, `002`, `003`, `007`, `008`.
+
+Depends on:
+  ./model.sdd, ./error.sdd, ./migration.sdd, /src/resource.sdd, /src/workflow/definition.sdd, /src/users/user.sdd, @sea_orm, @chrono.
+
+Tasks:
+  [ ] Tests d'abord (un par `Scenario`, hooks appelés directement avec `MockDatabase`), puis ./entity.rs.
+
+Done when:
+  Les `Scenario` sont verts sur `triggers` et `--all-features` ; la spec est relue et approuvée avant ./entity.rs.
+
+Scenario: une liaison horaire valide s'écrit
+  Given `source_kind = "schedule"`, `interval_secs = 60`, une définition `rapport` possédée par l'utilisateur du principal
+  When `before_create` est appelé
+  Then `Ok`, `created_at` et `updated_at` sont posés et `owner_id` n'est pas touché
+
+Scenario: une liaison d'événement valide s'écrit
+  Given `source_kind = "event"`, `event_kind = "feeds.entry.created"`, `scope_prefix = "feed/"` et la définition possédée
+  When `before_create` est appelé
+  Then `Ok`
+
+Scenario: une définition d'un autre propriétaire est refusée
+  Given une définition `rapport` possédée par un autre utilisateur seulement
+  When `before_create` est appelé avec `workflow_name = "rapport"`
+  Then `UnknownWorkflow` (`003`)
+
+Scenario: les formes invalides sont refusées dans l'ordre
+  Given un nom vide, puis `("schedule", interval 5)`, puis `vars = [1]`
+  When `before_create` est appelé sur chacun
+  Then les codes sont `008`, `002`, `001`
+
+Scenario: la source est immuable
+  Given une ligne existante `schedule`
+  When `before_update` reçoit `source_kind = "event"`
+  Then `ImmutableField` (`007`) ; un `interval_secs` modifié passe
+
+Scenario: la ressource est OwnerOnly
+  Given `Entity`
+  When `resource_name`, `read_policy`, `write_policy`, `owner_column` sont lus
+  Then `"workflow_triggers"`, `OwnerOnly`, `OwnerOnly`, `OwnerId`

@@ -1,0 +1,66 @@
+Spec: config — configuration du journal d'événements par cellule de processus
+
+Platform: Rust/miryad-core/lib — `std::sync::OnceLock` ; feature `events`
+
+Purpose:
+  L'hôte configure le journal **une fois** au démarrage (DSD `miryad-core/events`, `FR-1`, `FR-3`, `FR-4`, `FR-5`) : les types d'événement que les émetteurs déclarent, les consommateurs à qui le dispatcher remet, les bornes. Même mécanisme que
+    `../dashboards/config.sdd` (cellule `OnceLock`, `configure_policy` de `workflow` en précédent) : l'émission est une fonction de bibliothèque sans état. Fichier neuf.
+
+Owns:
+  ./config.rs
+
+Can modify:
+  /tests/events_config.rs
+
+References:
+  /dsd/miryad-core/events.md — `FR-1`, `FR-3`, `FR-4`, `FR-5`, `DEC-2`, `OI-2`
+  ../dashboards/config.sdd — précédent exact ; ./model.sdd — `validate_kind_name` ; ./dispatch.sdd — `EventConsumer` ; ./error.sdd — `NotConfigured` (`005`), `AlreadyConfigured` (`006`), `InvalidRegistration` (`007`)
+
+Exposes:
+  `EventLimits` — `pub struct { max_payload_bytes: usize, batch_size: i64, retention_secs: i64, tick_secs: u64 }`, `Default` = `16_384`, `50`, `604_800` (7 jours, **ASSUMPTION** : DSD `OI-2` à confirmer), `5` ; `Clone`, `Copy`, `Debug`, `PartialEq`, `Eq`.
+  `EventKinds` — `pub struct`, `Clone`, `Default` vide : `register(&mut self, name: &str, description: &str) -> Result<(), EventsError>` (`InvalidRegistration` `007` si le nom viole `validate_kind_name` ou est déjà pris ; la description fait
+    200 octets au plus) ; `contains(&self, name: &str) -> bool` ; `names(&self) -> Vec<&str>` (alphabétique).
+  `EventsConfig` — `pub struct`, champs privés, `EventsConfig::new(kinds: EventKinds) -> Self` puis `with_consumer(self, consumer: Arc<dyn EventConsumer>) -> Result<Self, EventsError>` (`007` si le nom du consommateur est mal formé — `[a-z0-9-]`, 1 à 64 octets — ou déjà
+    pris) et `with_limits(self, EventLimits) -> Self` (`#[must_use]`). `Clone`, `Debug` manuel. Accesseurs `pub(crate)` : `kinds()`, `consumers()`, `limits()`.
+  `configure(config: EventsConfig) -> Result<(), EventsError>` — pose la cellule ; un second appel rend `AlreadyConfigured` (`006`) et ne change rien. `pub(crate) fn current() -> Result<&'static EventsConfig, EventsError>` — `NotConfigured` (`005`) avant.
+
+Must:
+  Ne poser aucun défaut implicite avant `configure` : une émission ou un dispatch avant configuration est une erreur typée. Un registre de types vide est légal (aucune émission ne passera).
+  Rendre `names()` triés et sans doublon. `with_limits` ne valide rien ; `configure` rend `InvalidRegistration` si `batch_size <= 0`, `retention_secs <= 0`, `tick_secs == 0` ou `max_payload_bytes == 0`.
+
+Must not:
+  Lire l'environnement du processus. Construire un consommateur : l'hôte les fournit.
+
+Depends on:
+  ./model.sdd, ./dispatch.sdd (`EventConsumer`), ./error.sdd, @std::sync::OnceLock.
+
+Tasks:
+  [ ] Tests d'abord, **dans un processus de test dédié** pour la cellule (`/tests/events_config.rs`, mécanisme de `/tests/workflow_policy.rs`), puis ./config.rs. Les scénarios qui ne posent pas la cellule restent des tests unitaires.
+
+Done when:
+  Les `Scenario` sont verts sur `events` et `--all-features` ; la spec est relue et approuvée avant ./config.rs.
+
+Scenario: un type s'enregistre une fois et se valide
+  Given un `EventKinds` vide
+  When `register("feeds.entry.created", "…")` est appelé deux fois, puis `register("Feeds", "")`
+  Then le premier réussit, les deux autres rendent `InvalidRegistration`, et `contains("feeds.entry.created")` est vrai
+
+Scenario: un consommateur mal nommé ou dupliqué est refusé
+  Given deux consommateurs nommés `triggers`, un nommé `Bad Name`
+  When `with_consumer` est appelé pour chacun
+  Then le premier réussit, les deux autres rendent `InvalidRegistration`
+
+Scenario: les bornes par défaut sont celles du DSD
+  Given `EventLimits::default()`
+  When ses champs sont lus
+  Then `max_payload_bytes` vaut 16 384, `batch_size` 50, `retention_secs` 604 800, `tick_secs` 5
+
+Scenario: une borne invalide fait échouer configure
+  Given une configuration dont `batch_size` vaut 0, puis une dont `tick_secs` vaut 0
+  When `configure` est appelée sur chacune
+  Then les deux rendent `InvalidRegistration` et la cellule reste vide
+
+Scenario: une configuration se pose une fois (processus dédié)
+  Given un processus dédié
+  When `configure` est appelée, puis `current()`, puis `configure` de nouveau
+  Then `Ok`, la config posée, `AlreadyConfigured` ; avant tout appel, `current()` rendait `NotConfigured`

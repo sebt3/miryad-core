@@ -1,0 +1,66 @@
+Spec: config — configuration des déclencheurs par cellule de processus
+
+Platform: Rust/miryad-core/lib — `std::sync::OnceLock`, reqwest ; feature `triggers`
+
+Purpose:
+  L'hôte configure les déclencheurs **une fois** au démarrage (DSD `miryad-core/triggers`, `FR-2`, `DEC-1`, `DEC-3`) : l'accès à Restate (`WorkflowConfig`, client HTTP) pour lancer des runs, et les **liaisons internes** que la crate (ou l'hôte) déclare sans ligne en base —
+    interrogation des flux, réconciliation d'embedding. Une liaison interne est un horaire fixe qui lance un DAG fourni, sous le `subject` réservé `users::user::SYSTEM_SUBJECT`. Même mécanisme que `../events/config.sdd` et `../dashboards/config.sdd`. Fichier neuf.
+
+Owns:
+  ./config.rs
+
+Can modify:
+  /tests/triggers_config.rs
+
+References:
+  /dsd/miryad-core/triggers.md — `FR-2`, `DEC-1`, `DEC-3`, `AC-2`
+  ../events/config.sdd, ../dashboards/config.sdd — précédents exacts ; /src/workflow/client.sdd — `WorkflowConfig` ; /src/workflow/definition.sdd — `DagSteps` ; /src/users/user.sdd — `SYSTEM_SUBJECT`
+  ./model.sdd — `MIN_INTERVAL_SECS`, `MAX_INTERVAL_SECS` ; ./error.sdd — `NotConfigured` (`004`), `AlreadyConfigured` (`005`), `InvalidRegistration` (`006`)
+
+Exposes:
+  `InternalBinding` — `pub struct`, champs privés, `InternalBinding::new(name: &str, interval_secs: i64, dag: DagSteps) -> Result<Self, TriggersError>` puis `with_vars(self, vars: serde_json::Map<String, serde_json::Value>) -> Self` (`#[must_use]`) :
+    `InvalidRegistration` (`006`) si `name` n'est pas `[a-z0-9-]`, 1 à 48 octets, ou si `interval_secs` est hors `[MIN_INTERVAL_SECS, MAX_INTERVAL_SECS]`. `Clone`, `Debug` manuel (nom et intervalle seulement : jamais le DAG ni les variables).
+  `TriggersConfig` — `pub struct`, champs privés, `TriggersConfig::new(workflow: WorkflowConfig, http: reqwest::Client) -> Self` puis `with_internal(self, binding: InternalBinding) -> Result<Self, TriggersError>` (`006` si le nom est déjà pris) et
+    `with_sync_interval_secs(self, secs: u64) -> Self` (`#[must_use]`, défaut `30`). `Clone`, `Debug` manuel. Accesseurs `pub(crate)` : `workflow()`, `http()`, `internal()`, `internal_named(&str)`, `sync_interval_secs()`.
+  `configure(config: TriggersConfig) -> Result<(), TriggersError>` — pose la cellule ; second appel : `AlreadyConfigured` (`005`), sans changement ; `sync_interval_secs == 0` : `InvalidRegistration`. `pub(crate) fn current() -> Result<&'static TriggersConfig, TriggersError>` — `NotConfigured` (`004`) avant.
+
+Must:
+  Ne poser aucun défaut implicite avant `configure`. Ne jamais afficher un DAG, des variables ni une URL d'ingress dans un `Debug`, un message ou un journal.
+  Valider chaque liaison interne à sa construction : un nom mal formé échoue au démarrage, pas au premier tir.
+
+Must not:
+  Lire l'environnement du processus. Lancer un run : la configuration ne fait rien d'autre que porter des données.
+
+Depends on:
+  /src/workflow/client.sdd, /src/workflow/definition.sdd, ./model.sdd, ./error.sdd, @reqwest, @std::sync::OnceLock.
+
+Tasks:
+  [ ] Tests d'abord, **processus de test dédié** pour la cellule (`/tests/triggers_config.rs`), puis ./config.rs. Les scénarios qui ne posent pas la cellule restent des tests unitaires.
+
+Done when:
+  Les `Scenario` sont verts sur `triggers` et `--all-features` ; la spec est relue et approuvée avant ./config.rs.
+
+Scenario: une liaison interne se construit et se valide
+  Given un nom `feeds-poll`, un intervalle 300 s et un DAG d'un step
+  When `InternalBinding::new` est appelée, puis avec `"Feeds Poll"`, un intervalle de 5 s et un nom de 49 octets
+  Then la première réussit, les trois autres rendent `InvalidRegistration`
+
+Scenario: un nom de liaison interne dupliqué est refusé
+  Given une config portant `feeds-poll`
+  When `with_internal` reçoit de nouveau `feeds-poll`
+  Then `InvalidRegistration` (`006`)
+
+Scenario: le Debug ne montre ni DAG ni variables
+  Given une liaison interne portant des variables `{"k": "secret"}`
+  When elle est formatée par `Debug`
+  Then la sortie contient le nom et l'intervalle, jamais `secret` ni le DAG
+
+Scenario: une configuration se pose une fois (processus dédié)
+  Given un processus dédié
+  When `configure` est appelée, puis `current()`, puis `configure` de nouveau
+  Then `Ok`, la config posée, `AlreadyConfigured` ; avant tout appel `current()` rendait `NotConfigured`
+
+Scenario: une période de synchronisation nulle est refusée
+  Given `with_sync_interval_secs(0)`
+  When `configure` est appelée
+  Then `InvalidRegistration` et la cellule reste vide

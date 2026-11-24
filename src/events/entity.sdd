@@ -1,0 +1,51 @@
+Spec: entity — entité SeaORM `miryad_events`
+
+Platform: Rust/miryad-core/lib — SeaORM ; feature `events`
+
+Purpose:
+  L'entité de la boîte d'envoi (DSD `miryad-core/events`, `FR-1`, `FR-2`) : un événement est une ligne **append-only** écrite dans la transaction de l'émetteur (./emit.sdd) et lue par le dispatcher (./dispatch.sdd). Ce n'est **pas** une
+    `MiryadResource` : aucune route REST ni outil MCP en v1 (le journal n'est pas une surface applicative ; l'accès d'un utilisateur à ses notifications est la Solution `notifications`). Son `Model` est l'événement public, ré-exporté
+    sous le nom `Event`. Fichier neuf.
+
+Owns:
+  ./entity.rs
+
+References:
+  /dsd/miryad-core/events.md — `FR-1`, `FR-2`, `FR-4` ; ./migration.sdd — le DDL mappé ici un-à-un ; ./delivery.sdd — l'état de remise, entité sœur
+  /src/workflow/definition.sdd — précédent d'entité interne de la crate
+
+Exposes:
+  `Model` — `pub struct`, `DeriveEntityModel`, `#[sea_orm(table_name = "miryad_events")]`, `Clone`, `Debug`, `PartialEq`, `Serialize`, `Deserialize` : `id: i64` (`primary_key`, auto-incrément) ; `kind: String` ; `scope: String` ;
+    `payload: serde_json::Value` (colonne JSON) ; `created_at: DateTimeUtc`.
+  `Entity`, `Column`, `PrimaryKey`, `Relation` (vide), `ActiveModel` : générés par SeaORM.
+
+Must:
+  Ne porter aucune colonne de remise : l'état de remise vit dans `miryad_event_deliveries` (./delivery.sdd), un événement ne change jamais après son écriture.
+  Ne déclarer aucun `impl MiryadResource`.
+
+Must not:
+  Contenir de logique, de hook ni de relation. Exposer l'entité à REST ou à MCP.
+
+Depends on:
+  ./migration.sdd (schéma), @sea_orm, @serde, @serde_json.
+
+Tasks:
+  [ ] Tests d'abord (un par `Scenario`, `MockDatabase`), puis ./entity.rs.
+
+Done when:
+  Les `Scenario` sont verts sur `events` et `--all-features` ; la spec est relue et approuvée avant ./entity.rs.
+
+Scenario: le modèle mappe les cinq colonnes
+  Given `Entity`
+  When ses colonnes sont listées
+  Then elles sont exactement `id`, `kind`, `scope`, `payload`, `created_at`, et la table est `miryad_events`
+
+Scenario: aller-retour d'un événement
+  Given un `Model` complet
+  When il est sérialisé puis désérialisé
+  Then la valeur est identique
+
+Scenario: l'entité n'est pas une ressource applicative
+  Given le graphe de la crate
+  When on cherche un `impl MiryadResource` pour `Entity`
+  Then il n'y en a pas (vérifié par l'absence de montage REST/MCP, Scenario de ./mod.sdd)

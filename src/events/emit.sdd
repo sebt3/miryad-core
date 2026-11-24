@@ -1,0 +1,69 @@
+Spec: emit — émission transactionnelle d'un événement
+
+Platform: Rust/miryad-core/lib — SeaORM ; feature `events`
+
+Purpose:
+  L'API d'émission (DSD `miryad-core/events`, `FR-1`, `FR-2`, `FR-4`) : `emit` écrit l'événement **dans la connexion de l'émetteur**, qui est sa transaction. L'événement existe si et seulement si la donnée qui l'a produit existe
+    (boîte d'envoi). Générique sur `ConnectionTrait` (`miryad-core#CON-7`) : l'émetteur passe sa `DatabaseTransaction`. Fichier neuf.
+
+Owns:
+  ./emit.rs
+
+References:
+  /dsd/miryad-core/events.md — `FR-1`, `FR-2`, `FR-4`, `AC-1`, `AC-2`, `AC-4`
+  ./config.sdd — `current()` (types déclarés, bornes) ; ./model.sdd — `NewEvent`, validations ; ./entity.sdd — la table ; ./error.sdd — `EventsFailure`
+
+Exposes:
+  `emit<C: ConnectionTrait>(db: &C, event: NewEvent) -> Result<i64, EventsFailure>` — rend l'identifiant de l'événement inséré.
+
+Must:
+  Valider dans l'ordre, un seul code rendu : (1) configuration posée (`NotConfigured` `005`) ; (2) `kind` déclaré dans `EventKinds` (`UnknownKind` `001`) ; (3) `validate_scope` (`004`) ; (4) `validate_payload(payload, max_payload_bytes)` (`003`) ;
+    puis insérer la ligne avec `created_at` à l'instant courant. Rien n'est écrit si une validation échoue.
+  Ne jamais ouvrir ni valider une transaction : la connexion reçue porte la durée de vie de l'événement ; une transaction annulée par l'émetteur n'en laisse aucun.
+  Ne jamais appeler un consommateur : la remise est le travail du dispatcher (./dispatch.sdd).
+  Ne jamais journaliser la charge utile (`tracing` : type et portée seulement, au niveau `debug`).
+
+Must not:
+  Écrire hors de `miryad_events`. Accepter un type non déclaré « par tolérance ». Recoder un `DbErr` : il traverse par `EventsFailure::Db`.
+
+Raises:
+  `EventsFailure::Invalid` : `001`, `003`, `004`, `005` ; `EventsFailure::Db` : tout `DbErr`.
+
+Depends on:
+  ./config.sdd, ./model.sdd, ./entity.sdd, ./error.sdd, @sea_orm, @chrono.
+
+Tasks:
+  [ ] Tests d'abord (un par `Scenario`, `MockDatabase` ou PostgreSQL réel pour le scénario transactionnel, `MIRYAD_TEST_PG_URL` ; la cellule de ./config.sdd en processus dédié, `/tests/events_config.rs`), puis ./emit.rs.
+
+Done when:
+  Les `Scenario` sont verts sur `events` et `--all-features` ; la spec est relue et approuvée avant ./emit.rs.
+
+Scenario: un événement déclaré s'écrit
+  Given le type `feeds.entry.created` déclaré, une portée `feed/42` et une charge utile `{"entry": 7}`
+  When `emit` est appelée
+  Then l'identifiant de la ligne est rendu et la ligne porte les trois valeurs et un `created_at`
+
+Scenario: un type non déclaré est refusé avant toute écriture
+  Given un type absent de `EventKinds`
+  When `emit` est appelée
+  Then `UnknownKind` (`001`) et aucune ligne n'est écrite
+
+Scenario: les validations rendent un seul code dans l'ordre
+  Given un type inconnu avec une portée vide, puis un type connu avec une portée vide et une charge utile non objet
+  When `emit` est appelée sur chacun
+  Then les codes sont `001` puis `004`
+
+Scenario: une charge utile trop grosse ou non objet est refusée
+  Given une charge utile `[1]`, puis un objet de plus de `max_payload_bytes`
+  When `emit` est appelée
+  Then les deux rendent `PayloadInvalid` (`003`)
+
+Scenario: une transaction annulée ne laisse aucun événement (PostgreSQL)
+  Given une transaction dans laquelle `emit` réussit puis qui est annulée
+  When la table est lue
+  Then elle ne contient aucune ligne
+
+Scenario: avant configuration l'erreur est typée
+  Given un processus où ./config.sdd n'est pas posée
+  When `emit` est appelée
+  Then `NotConfigured` (`005`)

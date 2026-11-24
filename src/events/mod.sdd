@@ -1,0 +1,46 @@
+Spec: mod — agrégation du module `events`, gating
+
+Platform: Rust/miryad-core/lib — feature `events` (implique `workflow`, donc `db`)
+
+Purpose:
+  Contrat d'agrégation de `src/events/` : le journal d'événements unique de la crate (DSD `miryad-core/events`). Déclaré par `/src/lib.rs` sous `#[cfg(feature = "events")]` ; la feature `events = ["workflow"]` (`/tooling.sdd`, amendement du
+    2026-11-24). Contrat volontairement mince : tout le comportement est chez les enfants ; ici vivent les déclarations, le gating et les ré-exports plats. Fichier neuf.
+
+Owns:
+  ./mod.rs
+
+References:
+  /dsd/miryad-core/events.md — l'ensemble ; /tooling.sdd — feature et combinaison `events` ; /src/lib.sdd — gating racine ; /src/migration/mod.sdd — assemble `migrations()`
+  ./error.sdd ./model.sdd ./entity.sdd ./delivery.sdd ./migration.sdd ./config.sdd ./emit.sdd ./dispatch.sdd — enfants
+
+Exposes:
+  Déclarations, ordre alphabétique : `pub mod config; pub mod delivery; pub mod dispatch; pub mod emit; pub mod entity; pub mod error; pub mod model;` et `pub(crate) mod migration;`.
+  Ré-exports plats : `EventsError`, `EventsFailure` (de `error`) ; `NewEvent`, `validate_kind_name`, `validate_scope`, `validate_payload` (de `model`) ; `Model as Event` (de `entity`) ; `EventKinds`, `EventLimits`, `EventsConfig`, `configure` (de `config`) ;
+    `emit` (de `emit`) ; `EventConsumer`, `DispatchReport`, `dispatch_once`, `EventsDispatcher`, `start_dispatcher` (de `dispatch`).
+  `pub(crate) fn migrations() -> Vec<Box<dyn MigrationTrait>>` ré-exporté de `migration` pour `/src/migration/mod.rs`.
+
+Must:
+  Ne contenir aucune logique : déclarations, gating et ré-exports. Ne monter aucune route REST ni aucun outil MCP (le journal n'est pas une surface applicative, ./entity.sdd).
+  Exposer exactement les noms listés ; ne jamais rendre `pub` le module `migration`.
+
+Must not:
+  Se compiler sans la feature `events`. Déclarer un module de plus sans amender cette spec.
+
+Depends on:
+  les enfants listés en `References`.
+
+Tasks:
+  [ ] Tests d'abord (un témoin de compilation qui nomme chaque ré-export plat en position de type ou de valeur, sous `cfg(feature = "events")`), puis ./mod.rs.
+
+Done when:
+  Le témoin compile sous `events` et `--all-features` ; la spec est relue et approuvée avant ./mod.rs.
+
+Scenario: la surface plate existe sous events
+  Given la combinaison `events`
+  When le témoin nomme chaque ré-export plat
+  Then il compile
+
+Scenario: aucune surface applicative
+  Given le graphe d'une application qui active `events`
+  When les routes REST et les outils MCP de la crate sont énumérés
+  Then aucun ne concerne `miryad_events`

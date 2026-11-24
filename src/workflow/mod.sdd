@@ -138,6 +138,7 @@ Depends on:
 Exposes:
   Voir `Must` — vingt-quatre chemins plats sous `miryad_core::workflow::` (4 `client`, 8 `definition`,
     2 `dispatcher`, 2 `durable`, 1 `error`, 1 `interpreter`, 1 `rhai_step`, 1 `subworkflow`, 4 `step`)
+  **Amendement 2026-11-24 (`periodic`, DSD `triggers#DEC-1`)** : `pub mod periodic;` et le ré-export plat `periodic::{Periodic, PeriodicJob, PeriodicJobs, start_periodic}` (./periodic.sdd) ; la spec de ./periodic.sdd porte le détail.
 
 Accepts:
   Rien — fichier de déclaration et de ré-export pur, aucune fonction, aucun état
@@ -235,6 +236,8 @@ Tasks:
     Validé 2026-11-18 (implementer Qwen `qwen3.8-flash-next`, validator Sonnet GO, batterie 17+17, fmt, `cargo tree`, `specdd lint` verts ; ni PostgreSQL ni serveur Restate réels).
 
   [ ] Politique d'échec `on_failure` (issue #26, arbitré le 2026-11-23, DSD `workflow` `FR-22`, `DEC-16`) : ./mod.rs ré-exporte à plat `definition::OnFailure` (avec `StepDefinition`, dont il figure dans la signature publique) ; le test de chemins plats (`../../tests/workflow_flat_paths.rs` et le `mod tests` de ./mod.rs) l'ajoute à la liste, rouge d'abord ; mise à jour du `Must` (liste plate) en même temps. Après ./definition.sdd, même branche `feat/on-failure` ; `StepDefinition` y figure déjà, donc seul le chemin plat de `OnFailure` est neuf. Fichiers : ./mod.rs, ../../tests/workflow_flat_paths.rs.
+  [ ] Amendement 2026-11-24 (`periodic`) : ./mod.rs déclare `pub mod periodic;` et ré-exporte à plat `periodic::{Periodic, PeriodicJob, PeriodicJobs, start_periodic}` ; le test de chemins plats nomme les quatre. Tests d'abord, puis ./mod.rs. Dépend de ./periodic.sdd.
+
 Done when:
   Les neuf specs enfants (`error`, `client`, `step`, `dispatcher`, `definition`, `interpreter`,
     `rhai_step`, `durable`, `subworkflow`) sont approuvées.

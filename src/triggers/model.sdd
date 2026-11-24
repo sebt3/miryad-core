@@ -1,0 +1,71 @@
+Spec: model — grammaires d'une liaison, clés de run déterministes, variables transmises
+
+Platform: Rust/miryad-core/lib — serde_json ; feature `triggers`
+
+Purpose:
+  Les **fonctions pures** d'une liaison de déclencheur (DSD `miryad-core/triggers`, `FR-1`, `FR-3`, `DEC-4`) : valider une source, calculer les clés de run **déterministes** qui portent la garantie « exactement un run par (liaison, événement) » (Restate n'exécute `run`
+    qu'une fois par clé, mesuré le 2026-11-24), et construire les variables de run. Aucun accès à la base, à Restate ni à la configuration. Fichier neuf.
+
+Owns:
+  ./model.rs
+
+References:
+  /dsd/miryad-core/triggers.md — `FR-1`, `FR-3`, `DEC-2`, `DEC-4`, `OI-3`
+  ../events/entity.sdd — `Event` (en paramètre) ; /src/workflow/client.sdd — `trigger_run_keyed` (grammaire d'une clé : `[A-Za-z0-9_-]`, 1 à 128 octets) ; ./error.sdd — `InvalidSource` (`001`), `InvalidInterval` (`002`), `InvalidName` (`008`)
+
+Exposes:
+  `MIN_INTERVAL_SECS` — `pub const i64 = 10` ; `MAX_INTERVAL_SECS` — `pub const i64 = 2_592_000` (30 jours) : bornes d'une liaison horaire (**ASSUMPTION** : à ajuster à l'usage).
+  `validate_name(name: &str) -> Result<(), TriggersError>` — `InvalidName` (`008`) si le nom est vide, dépasse 128 octets ou contient un caractère de contrôle.
+  `validate_source(source_kind: &str, interval_secs: Option<i64>, event_kind: Option<&str>, scope_prefix: Option<&str>) -> Result<(), TriggersError>` — `source_kind` vaut `"schedule"` ou `"event"` (sinon `InvalidSource` `001`) ; `schedule` exige `interval_secs`
+    dans `[MIN, MAX]` (`InvalidInterval` `002` hors bornes ou absent) et **aucun** champ d'événement ; `event` exige `event_kind` (un nom de type valide au sens de `../events/model.sdd` `validate_kind_name`), `scope_prefix` optionnel (255 octets au plus, sans caractère de
+    contrôle), et **aucun** `interval_secs` ; tout champ de l'autre source présent est `InvalidSource`.
+  `slot_of(now_ms: i64, interval_secs: i64) -> i64` — `now_ms / (interval_secs × 1000)` en arithmétique gardée (`checked_*`, jamais de panique ; une entrée invalide rend `0`).
+  `schedule_run_key(binding_id: i32, slot: i64) -> String` — `"trg-s{binding_id}-{slot}"` ; `event_run_key(binding_id: i32, event_id: i64) -> String` — `"trg-e{binding_id}-{event_id}"` ; `internal_run_key(name: &str, slot: i64) -> String` — `"trg-i-{name}-{slot}"`.
+    Toutes respectent la grammaire d'une clé de run ; un slot ou un identifiant négatif est rendu avec un `n` à la place du `-` (jamais de `--`).
+  `event_vars(static_vars: &serde_json::Value, event: &Event) -> serde_json::Map<String, serde_json::Value>` — les variables statiques de la liaison (si c'est un objet, sinon vide) puis la clé `event` : `{ "id": event.id, "kind": event.kind, "scope": event.scope,
+    "payload": event.payload }` ; la clé `event` écrase une clé homonyme statique.
+  `schedule_vars(static_vars: &serde_json::Value, binding_id: i32, slot: i64) -> serde_json::Map<String, serde_json::Value>` — les variables statiques puis `schedule` : `{ "binding": binding_id, "slot": slot }`.
+
+Must:
+  Rendre des clés **déterministes** : mêmes entrées, même clé, d'un processus à l'autre. Ne jamais lire l'horloge (le paramètre `now_ms` est donné).
+  Ne jamais paniquer ; ne jamais utiliser d'arithmétique non gardée (`arithmetic_side_effects` est `deny`).
+  Ne pas interpréter la charge utile d'un événement : elle est copiée telle quelle sous `event.payload`.
+
+Must not:
+  Dépendre de `sea_orm`, de Restate ou de `reqwest`. Contenir de logique de tir ou de routage.
+
+Tasks:
+  [ ] Tests d'abord (un par `Scenario`), puis ./model.rs.
+
+Done when:
+  Les `Scenario` sont verts sur `triggers` et `--all-features` ; la spec est relue et approuvée avant ./model.rs.
+
+Scenario: une source valide et les sources invalides
+  Given `("schedule", Some(60), None, None)`, `("event", None, Some("feeds.entry.created"), Some("feed/"))` d'une part ; `("cron", …)`, `("schedule", Some(5), …)`, `("schedule", Some(60), Some("a.b"), None)`, `("event", Some(60), Some("a.b"), None)`, `("event", None, None, None)`, `("event", None, Some("Bad"), None)` d'autre part
+  When `validate_source` est appelée sur chacune
+  Then les deux premières passent ; la source inconnue rend `001`, l'intervalle hors bornes `002`, les mélanges de champs `001`, le type d'événement invalide `001`
+
+Scenario: les clés de run sont déterministes et valides
+  Given `schedule_run_key(7, 12345)`, `event_run_key(7, 42)`, `internal_run_key("feeds-poll", 9)`, deux fois chacune, et un slot négatif
+  When les clés sont comparées et validées
+  Then les deux appels rendent la même chaîne, toutes respectent `[A-Za-z0-9_-]` et 128 octets au plus, et le slot négatif ne produit pas de `--`
+
+Scenario: slot_of tombe sur le même créneau dans l'intervalle
+  Given un intervalle de 60 s et des instants `60_000`, `119_999`, `120_000`
+  When `slot_of` est appelée sur chacun
+  Then les deux premiers donnent le même slot, le troisième le suivant
+
+Scenario: les variables d'événement portent l'événement sous la clé event
+  Given des variables statiques `{"x": 1, "event": "perdu"}` et un événement d'`id` 3
+  When `event_vars` est appelée
+  Then le résultat porte `x = 1` et `event` = l'objet `{id, kind, scope, payload}` (la valeur statique `event` est écrasée)
+
+Scenario: les variables horaires portent le créneau
+  Given des variables statiques `{"x": 1}`, `binding_id = 7`, `slot = 12`
+  When `schedule_vars` est appelée
+  Then le résultat porte `x = 1` et `schedule = {"binding": 7, "slot": 12}`
+
+Scenario: des variables statiques qui ne sont pas un objet sont ignorées
+  Given des variables statiques `[1, 2]`
+  When `event_vars` est appelée
+  Then seul `event` est présent

@@ -1,0 +1,100 @@
+Spec: periodic — objet Restate périodique (horloge des tâches récurrentes de la crate)
+
+Platform: Rust/miryad-core/lib — restate-sdk 0.12 (`#[object]`), reqwest ; feature `workflow`
+
+Purpose:
+  Le composant **unique** qui tient l'horloge des tâches récurrentes de la crate (DSD `miryad-core/triggers#DEC-1`, mesuré le 2026-11-24 sur Restate 1.8.1) : un objet virtuel Restate `Periodic`, clé = identifiant de tâche,
+    dont `start` est idempotent et dont `run` **se replanifie d'abord** (`send_after`), puis exécute le travail. Patron de l'exemple `cron.rs` de `restate-sdk` 0.12.1. Les tâches sont des `PeriodicJob` enregistrées par préfixe de
+    clé ; `events` (dispatcher), `triggers` (liaisons horaires, synchronisation) et plus tard `feeds` et `embedding` en sont les clients. L'hôte lie l'objet à son endpoint Restate comme `DagInterpreter` et `StepDispatcher`.
+    Fichier neuf.
+  Faits mesurés qui fondent ce contrat : `start` appelé deux fois ne crée qu'une chaîne ; la mort du service en plein cycle suspend la chaîne, qui reprend à la relance **sans** rafale de rattrapage ; un tick qui échoue
+    de façon terminale **rompt** la chaîne s'il se replanifie après son travail ; la politique de reprise par défaut d'un service (70 tentatives puis `Pause`) laisse une chaîne arrêtée sans erreur (`triggers#OI-1`).
+
+Owns:
+  ./periodic.rs
+
+Can modify:
+  /tests/workflow_periodic.rs
+
+References:
+  /dsd/miryad-core/triggers.md — `DEC-1`, `DEC-2`, `OI-1`, `OI-4` ; /dsd/miryad-core/events.md — `DEC-2`
+  ./client.sdd — `WorkflowConfig` (`ingress_url`), erreurs `WorkflowError` ; ./dispatcher.sdd — précédent d'un service Restate servi par l'hôte
+  `restate-sdk` 0.12.1, `examples/cron.rs` (lu le 2026-11-24)
+
+Exposes:
+  `PeriodicJob` — `pub trait` (`Send + Sync + 'static`, `#[async_trait]`) :
+    `fn prefix(&self) -> &'static str` (le préfixe de clé, sans `:`, `[a-z0-9-]` ; `"events"`, `"triggers"`, …) ;
+    `async fn interval(&self, key: &str) -> Option<Duration>` — le délai avant le prochain tick de cette clé, **`None` pour arrêter la chaîne** (liaison supprimée ou désactivée) ;
+    `async fn tick(&self, key: &str)` — le travail ; il ne rend aucune erreur : une erreur est journalisée par le job lui-même.
+  `PeriodicJobs` — `pub struct`, `Clone`, `Default` vide ; `register(&mut self, job: Arc<dyn PeriodicJob>) -> Result<(), WorkflowError>` : `InvalidConfig` (`MRD-WORKFLOW-007`) si le préfixe est vide, mal formé ou déjà pris.
+  `Periodic` — `pub struct`, `Periodic::new(jobs: PeriodicJobs) -> Self`, implémente l'objet virtuel Restate de nom **`Periodic`** (`#[restate_sdk::object]`), deux handlers : `start` (sans entrée) et `run` (sans entrée), liable à l'endpoint de
+    l'hôte.
+  `start_periodic(config: &WorkflowConfig, http: &reqwest::Client, key: &str) -> Result<(), WorkflowError>` — `POST {ingress_url}/Periodic/{key}/start`, corps vide ; idempotent ; `key` validée (`[A-Za-z0-9:_-]`, 1 à 128 octets,
+    contient un `:`) avant toute requête ; `RestateUnreachable` (`001`) si l'ingress est injoignable, `RestateRejected` (`002`) hors `2xx` — corps verbatim, comme `trigger_run`.
+
+Must:
+  Les deux handlers lisent l'heure **dans un `ctx.run`** (journalisée : le rejeu est déterministe). L'état de l'objet est la clé `next_due_ms` (entier : instant du prochain tick, en millisecondes UTC).
+  `start` : si `next_due_ms` existe et que `maintenant < next_due_ms + 60 000` (marge d'une minute), la chaîne est vivante → rien ; sinon (absente, ou **échéance dépassée de plus d'une minute** : chaîne suspendue, DSD `triggers#OI-1`) → armer : demander
+    `interval(key)` à la tâche ; `None` → ne rien armer et effacer l'état ; `Some(d)` → poser `next_due_ms = maintenant + d` puis `send_after(d)` vers `run` du même objet.
+  `run` : demander `interval(key)` ; `None` → effacer l'état et rendre `Ok` (la chaîne s'arrête) ; `Some(d)` → **replanifier d'abord** (poser `next_due_ms`, `send_after(d)`), **puis** appeler `tick(key)`. Un `tick` qui panique est rattrapé
+    et journalisé en `tracing::error!` (clé seulement) ; `run` rend toujours `Ok` : un échec du travail ne rompt jamais la chaîne.
+  Une clé dont le préfixe n'a pas de `PeriodicJob` enregistré arrête la chaîne (état effacé) et journalise un avertissement : jamais de boucle sur une clé orpheline.
+  Router par le préfixe, avant le premier `:` de la clé ; passer la clé **entière** à la tâche.
+
+Must not:
+  Replanifier après le travail. Rendre une erreur terminale depuis `run` pour un échec du travail. Appeler `std::time::SystemTime::now` hors d'un `ctx.run`. Contenir une logique métier : tout est dans les `PeriodicJob` des clients.
+    Importer `restate-sdk` dans le client HTTP de ./client.sdd (la frontière est stricte : `start_periodic` vit ici, avec le service).
+
+Raises:
+  `WorkflowError` : `001`, `002`, `007`.
+
+Depends on:
+  ./client.sdd (`WorkflowConfig`), ./error.sdd (`WorkflowError`), @restate_sdk, @reqwest, @async_trait, @tracing.
+
+Tasks:
+  [ ] Tests d'abord (un par `Scenario` : tests unitaires avec des tâches factices pour le routage, la validation de clé et `register` ; les scénarios qui exigent un vrai Restate sont dans /tests/workflow_periodic.rs, `#[ignore]`,
+    banc podman comme `/tests/workflow_restate.rs`), puis ./periodic.rs.
+    Les scénarios Restate restent `[ ]` jusqu'à une exécution réelle sur le banc (comme AC-16 de ./interpreter.sdd).
+
+Done when:
+  Les `Scenario` unitaires sont verts sur `workflow` et `--all-features` ; les scénarios Restate ont été exécutés sur le banc ; la spec est relue et approuvée avant ./periodic.rs.
+
+Scenario: un préfixe se route vers sa tâche
+  Given deux tâches factices de préfixes `"events"` et `"triggers"`
+  When le routage est interrogé pour les clés `"events:dispatch"` et `"triggers:7"`
+  Then chacune atteint sa tâche avec la clé entière
+
+Scenario: register refuse un préfixe mauvais ou pris
+  Given un `PeriodicJobs` portant `"events"`
+  When `register` reçoit un second `"events"`, un préfixe vide et un préfixe `"Ev:ents"`
+  Then les trois rendent `InvalidConfig` (`MRD-WORKFLOW-007`) et le registre est inchangé
+
+Scenario: une clé mal formée est refusée avant toute requête
+  Given des clés `""`, `"sans-deux-points"`, `"a/b:c"`, une clé de 129 octets
+  When `start_periodic` est appelée
+  Then chacune rend `InvalidConfig` sans contacter l'ingress
+
+Scenario: start est idempotent (banc Restate)
+  Given un Restate réel et une tâche d'intervalle 3 s
+  When `start_periodic` est appelée deux fois pour la même clé, puis pour une seconde clé
+  Then la première clé ne produit qu'une chaîne de ticks (un tick par intervalle) et la seconde une chaîne indépendante
+
+Scenario: une chaîne survit à l'échec de son travail (banc Restate)
+  Given une tâche dont `tick` panique au deuxième appel
+  When la chaîne tourne 4 intervalles
+  Then les ticks suivants ont lieu : la panique est journalisée, la chaîne n'est pas rompue
+
+Scenario: interval None arrête la chaîne (banc Restate)
+  Given une tâche qui rend `None` après deux ticks
+  When la chaîne tourne
+  Then aucun tick après le deuxième et un `start` ultérieur réarme (état effacé)
+
+Scenario: une chaîne suspendue est réarmée par start (banc Restate)
+  Given une chaîne dont le service est resté arrêté plus d'une minute au-delà de son échéance
+  When le service est relancé et `start_periodic` appelée
+  Then la chaîne reprend sans doublon
+
+Scenario: la mort du service en plein cycle ne produit pas de rafale (banc Restate)
+  Given une chaîne d'intervalle 3 s et un service arrêté 15 s puis relancé
+  When les ticks suivants sont observés
+  Then ils reprennent à l'intervalle normal, sans tick de rattrapage multiple

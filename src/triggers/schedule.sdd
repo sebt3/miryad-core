@@ -1,0 +1,81 @@
+Spec: schedule — tâche périodique des liaisons horaires, internes et de données
+
+Platform: Rust/miryad-core/lib — SeaORM, restate-sdk (via `workflow::periodic`) ; feature `triggers`
+
+Purpose:
+  La tâche `PeriodicJob` des déclencheurs (DSD `miryad-core/triggers`, `FR-1`, `FR-2`, `FR-3`, `DEC-1`, `DEC-3`, `OI-1`) : à chaque tick d'une chaîne de `/src/workflow/periodic.sdd`, elle lance le workflow de la liaison horaire concernée, avec un `run_key` dérivé du
+    **créneau** (un seul run par créneau). Trois sortes de clés (préfixe `triggers`) : `triggers:internal-{nom}` (liaison interne, `./config.sdd`), `triggers:{id}` (liaison de données `schedule`) et `triggers:sync` — la tâche de **synchronisation** qui démarre, de façon idempotente,
+    la chaîne de chaque liaison horaire existante : elle couvre un démarrage de réplique, une liaison créée après le démarrage et une chaîne suspendue par Restate (`triggers#OI-1` : `start` réarme une échéance dépassée). Fichier neuf.
+
+Owns:
+  ./schedule.rs
+
+References:
+  /dsd/miryad-core/triggers.md — `FR-1`, `FR-2`, `FR-3`, `DEC-1`, `DEC-3`, `OI-1`, `OI-4`
+  /src/workflow/periodic.sdd — `PeriodicJob`, `start_periodic` ; ./config.sdd — liaisons internes, `sync_interval_secs` ; ./model.sdd — `slot_of`, `schedule_run_key`, `internal_run_key`, `schedule_vars` ; ./entity.sdd — les liaisons ; ./error.sdd
+  /src/workflow/client.sdd — `trigger_run_keyed` ; /src/users/user.sdd — `SYSTEM_SUBJECT`, `subject` des utilisateurs
+
+Exposes:
+  `TriggersJob` — `pub struct`, `TriggersJob::new(db: DatabaseConnection) -> Self`, implémente `workflow::periodic::PeriodicJob` : préfixe `"triggers"` ;
+    `interval(key)` : `"triggers:sync"` → `Some(sync_interval_secs)` ; `"triggers:internal-{nom}"` → `Some(intervalle)` si la liaison interne existe, sinon `None` ; `"triggers:{id}"` → `Some(interval_secs)` si la ligne existe, est `enabled` et de source `schedule`, sinon `None`
+    (liaison supprimée ou désactivée : la chaîne s'arrête) ; toute autre forme → `None`.
+    `tick(key)` : `sync` → `sync_chains` ; `internal-{nom}` → lancer le DAG de la liaison interne avec `internal_run_key(nom, slot)`, `trigger` = `SYSTEM_SUBJECT`, variables de la liaison ; `{id}` → relire la ligne (une liaison désactivée entre-temps ne tire pas), résoudre le
+    `subject` du propriétaire, lire la définition `(owner_id, workflow_name)`, lancer avec `schedule_run_key(id, slot)` et `schedule_vars`. Le créneau est `slot_of(maintenant, intervalle)`.
+  `sync_chains(db: &DatabaseConnection) -> Result<u32, TriggersFailure>` — `start_periodic` pour chaque liaison interne et chaque liaison de données `schedule` `enabled` ; rend le nombre de chaînes démarrées (ou confirmées). Un échec de démarrage d'une chaîne est journalisé et **n'interrompt pas** les autres.
+  `start_triggers(config: &WorkflowConfig, http: &reqwest::Client) -> Result<(), WorkflowError>` — `start_periodic(config, http, "triggers:sync")`, idempotent, à appeler au démarrage de chaque réplique ; la synchronisation démarre le reste.
+
+Must:
+  Un tick qui échoue (`RunRejected` `009`, `DefinitionUnavailable` `010`, `UnknownOwner` `011`, `DbErr`) est journalisé (`tracing::error!`, clé et code seulement) et **ne rompt pas** la chaîne : le tick ne rend rien (`PeriodicJob::tick`), la replanification est déjà faite par `periodic`.
+  Ne lancer qu'**un** run par créneau et par liaison : la clé est déterministe, deux ticks du même créneau (réplique, rejeu) donnent `PreviouslyAccepted`, jamais un second run ; aucune rafale de rattrapage après un arrêt (`OI-4` : intervalle, non créneaux cron).
+  Une liaison **interne** lance toujours sous `SYSTEM_SUBJECT` ; une liaison de **données** sous le `subject` de son propriétaire, jamais `SYSTEM_SUBJECT`.
+  Ne jamais journaliser de variable, de DAG, d'URL ni de corps de réponse Restate.
+
+Must not:
+  Replanifier elle-même (c'est `periodic`). Écrire dans les tables. Attendre la complétion d'un run. Démarrer une chaîne pour une liaison `event` (aucune horloge n'est nécessaire).
+
+Raises:
+  `TriggersFailure` par `sync_chains` : `Db` ; les autres échecs sont journalisés.
+
+Depends on:
+  /src/workflow/periodic.sdd, /src/workflow/client.sdd, ./config.sdd, ./model.sdd, ./entity.sdd, ./error.sdd, /src/users/user.sdd, @sea_orm, @async_trait, @tracing.
+
+Tasks:
+  [ ] Tests d'abord (un par `Scenario` ; `MockDatabase` et ingress Restate factice ; les scénarios de chaîne réelle sont dans `/tests/workflow_periodic.rs`, rattaché à `/src/workflow/periodic.sdd`), puis ./schedule.rs.
+
+Done when:
+  Les `Scenario` sont verts sur `triggers` et `--all-features` ; la spec est relue et approuvée avant ./schedule.rs.
+
+Scenario: les intervalles suivent le type de clé
+  Given une liaison interne `feeds-poll` (300 s), une liaison de données `7` activée (60 s), une désactivée `8`, et `sync_interval_secs = 30`
+  When `interval` est appelée pour `triggers:sync`, `triggers:internal-feeds-poll`, `triggers:7`, `triggers:8`, `triggers:9`, `triggers:autre`
+  Then `Some(30 s)`, `Some(300 s)`, `Some(60 s)`, `None`, `None`, `None`
+
+Scenario: une liaison interne tire sous le subject système, une clé par créneau
+  Given une liaison interne `feeds-poll` et deux ticks du même créneau
+  When `tick("triggers:internal-feeds-poll")` est appelé deux fois
+  Then deux requêtes partent avec la même clé `trg-i-feeds-poll-{slot}` et le `trigger` `miryad:system`
+
+Scenario: une liaison de données tire sous le subject du propriétaire
+  Given la liaison `7` du propriétaire `ana` (subject `s-ana`) sur la définition `rapport`
+  When `tick("triggers:7")` est appelé
+  Then une requête part avec `trg-s7-{slot}`, le `trigger` `s-ana` et des `vars` portant `schedule.binding = 7`
+
+Scenario: une liaison désactivée ou supprimée entre-temps ne tire pas
+  Given la ligne `7` désactivée avant le tick
+  When `tick("triggers:7")` est appelé
+  Then aucune requête ne part
+
+Scenario: un échec ne rompt pas la chaîne
+  Given un ingress injoignable
+  When `tick` est appelé
+  Then il rend sans panique, l'échec est journalisé sans corps Restate
+
+Scenario: la synchronisation démarre chaque chaîne, un échec n'arrête pas les autres
+  Given deux liaisons de données activées, une liaison interne, et un ingress qui refuse le démarrage de la première
+  When `sync_chains` est appelée
+  Then les trois démarrages sont tentés, le compte rendu est de deux, l'échec est journalisé
+
+Scenario: une liaison d'événement n'a pas de chaîne
+  Given une liaison de source `event`
+  When `sync_chains` est appelée
+  Then aucun démarrage n'est fait pour elle

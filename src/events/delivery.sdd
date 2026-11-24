@@ -1,0 +1,42 @@
+Spec: delivery — entité SeaORM `miryad_event_deliveries`
+
+Platform: Rust/miryad-core/lib — SeaORM ; feature `events`
+
+Purpose:
+  L'état de remise par consommateur (DSD `miryad-core/events`, `FR-3`) : une ligne `(event_id, consumer)` existe **si et seulement si** le consommateur a traité l'événement avec succès. Le dispatcher (./dispatch.sdd) sélectionne les
+    événements sans ligne pour un consommateur donné ; la purge (`FR-5`) exige une ligne pour **chacun** des consommateurs enregistrés. Pas de `MiryadResource`. Fichier neuf.
+
+Owns:
+  ./delivery.rs
+
+References:
+  /dsd/miryad-core/events.md — `FR-3`, `FR-5` ; ./entity.sdd — l'événement ; ./migration.sdd — le DDL ; ./dispatch.sdd — seul lecteur et écrivain
+
+Exposes:
+  `Model` — `pub struct`, `DeriveEntityModel`, `#[sea_orm(table_name = "miryad_event_deliveries")]`, `Clone`, `Debug`, `PartialEq` : `event_id: i64` et `consumer: String`, **clé primaire composite** ; `delivered_at: DateTimeUtc`.
+  `Entity`, `Column`, `PrimaryKey` (deux colonnes), `Relation` (vide), `ActiveModel`.
+
+Must:
+  Ne contenir aucune ligne pour un événement en échec : une remise échouée n'écrit rien (le prochain tick la retente).
+
+Must not:
+  Poser une relation ou une clé étrangère vers `miryad_events`. Contenir de logique.
+
+Depends on:
+  ./migration.sdd, @sea_orm.
+
+Tasks:
+  [ ] Tests d'abord (un par `Scenario`, `MockDatabase`), puis ./delivery.rs.
+
+Done when:
+  Les `Scenario` sont verts sur `events` et `--all-features` ; la spec est relue et approuvée avant ./delivery.rs.
+
+Scenario: la clé primaire est composite
+  Given `PrimaryKey`
+  When ses colonnes sont listées
+  Then elles sont `event_id` puis `consumer`
+
+Scenario: le modèle mappe les trois colonnes
+  Given `Entity`
+  When ses colonnes sont listées
+  Then `event_id`, `consumer`, `delivered_at`, table `miryad_event_deliveries`
