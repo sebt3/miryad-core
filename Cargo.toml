@@ -147,6 +147,24 @@ lymaille = ["db", "dep:lymaille", "dep:rustls", "dep:zeroize", "dep:tokio", "dep
 # Portes PostgreSQL du module `lymaille` (src/lymaille/mod.sdd, amendement #81 du 2026-11-14) :
 # seule combinaison qui met `sqlx-postgres` dans le graphe de compilation ; hors `default`.
 lymaille-pg = ["lymaille", "sea-orm/sqlx-postgres"]
+# Six features neuves de l'amendement 2026-11-24 de tooling.sdd (DSD `miryad-core` `DEC-2`), toutes
+# hors `default`, chaîne d'implications arbitrée. Vide de code pour l'instant : les modules viennent
+# par leurs propres tâches ; ces combinaisons compilent comme avant l'amendement.
+# Journal d'événements (Solution `events`) : implique le moteur de workflow qui le nourrit.
+events = ["workflow"]
+# Déclencheurs (Solution `triggers`) : consomment le journal d'événements.
+triggers = ["events"]
+# Notifications (Solution `notifications`) : canaux branchés sur le journal d'événements.
+notifications = ["events"]
+# Flux (Solution `feeds`) : lisent les déclencheurs.
+feeds = ["triggers"]
+# Plongaisons (Solution `embedding`) : déclencheurs + `sqlx-postgres` (seule feature, hors
+# `lymaille-pg`, qui met `sqlx-postgres` dans le graphe — contrôle de graphe de tooling.sdd).
+embedding = ["triggers", "sea-orm/sqlx-postgres"]
+# Tableaux de bord (Solution `dashboards`) : registre à schéma JSON (`jsonschema`, déjà tirée par
+# `mcp`) et export des définitions (`ts-rs`, déjà tirée par `lymaille`) — aucune dépendance nouvelle.
+# Le widget `scripted` n'existe que sous `cfg(feature = "lymaille")`, sans sous-feature.
+dashboards = ["db", "dep:jsonschema", "dep:ts-rs"]
 
 [dev-dependencies]
 sea-orm = { version = "2", features = ["sqlx-sqlite", "sqlx-postgres", "runtime-tokio-rustls", "macros", "mock"] }

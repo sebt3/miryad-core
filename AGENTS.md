@@ -70,8 +70,16 @@ tâche**. La purge se fait module par module, avec Sébastien.
 
 ## Commandes
 
-Avant toute tâche `[x]`, la batterie complète (définie par `tooling.sdd`, reprise par
-`validator`) :
+La batterie (définie par `tooling.sdd`, reprise par `validator`) compte **vingt-quatre**
+combinaisons de tests et vingt-quatre de clippy (amendement 2026-11-24 de `tooling.sdd`, six
+features neuves). **Politique de batterie par lot (arbitrée le 2026-11-24)** : à la clôture d'une
+case, `cargo fmt --check` et les combinaisons de tests et de clippy que les fichiers touchés font
+compiler, plus le défaut et `--all-features` ; la batterie **complète** (vingt-quatre
+combinaisons, les contrôles de graphe, `specdd lint`) est exigée à la clôture d'un lot par
+`validator` et avant la tâche R de `miryad-core.sdd`. La CI n'est pas concernée : elle exécute
+toujours la batterie complète.
+
+La batterie complète :
 
 ```bash
 cargo test
@@ -90,6 +98,13 @@ cargo test --no-default-features --features lymaille
 cargo test --no-default-features --features workflow,lymaille
 cargo test --no-default-features --features lymaille,matrix
 cargo test --no-default-features --features lymaille-pg
+cargo test --no-default-features --features events
+cargo test --no-default-features --features triggers
+cargo test --no-default-features --features notifications
+cargo test --no-default-features --features feeds
+cargo test --no-default-features --features embedding
+cargo test --no-default-features --features dashboards
+cargo test --no-default-features --features dashboards,lymaille
 cargo test --all-features
 cargo clippy --all-targets -- -D warnings
 cargo clippy --no-default-features --all-targets -- -D warnings
@@ -107,6 +122,13 @@ cargo clippy --no-default-features --features lymaille --all-targets -- -D warni
 cargo clippy --no-default-features --features workflow,lymaille --all-targets -- -D warnings
 cargo clippy --no-default-features --features lymaille,matrix --all-targets -- -D warnings
 cargo clippy --no-default-features --features lymaille-pg --all-targets -- -D warnings
+cargo clippy --no-default-features --features events --all-targets -- -D warnings
+cargo clippy --no-default-features --features triggers --all-targets -- -D warnings
+cargo clippy --no-default-features --features notifications --all-targets -- -D warnings
+cargo clippy --no-default-features --features feeds --all-targets -- -D warnings
+cargo clippy --no-default-features --features embedding --all-targets -- -D warnings
+cargo clippy --no-default-features --features dashboards --all-targets -- -D warnings
+cargo clippy --no-default-features --features dashboards,lymaille --all-targets -- -D warnings
 cargo clippy --all-features --all-targets -- -D warnings
 cargo fmt --check
 cargo tree --no-default-features -e normal -i sea-orm
@@ -119,16 +141,23 @@ cargo tree --no-default-features --features lymaille -e normal -i sqlx-postgres
 cargo tree --no-default-features --features lymaille-pg -e normal -i sqlx-postgres
 cargo tree --no-default-features -e normal -i jsonschema
 cargo tree --no-default-features --features mcp -e normal -i jsonschema
+cargo tree --no-default-features --features events -e normal -i sqlx-postgres
+cargo tree --no-default-features --features embedding -e normal -i sqlx-postgres
+cargo tree --no-default-features --features dashboards -e normal -i ts-rs
 ```
 
-Les dix-sept combinaisons de tests et de clippy sont celles de `tooling.sdd` (amendements 2026-10-19,
-feature `db` ; 2026-11-02, feature `lymaille` ; 2026-11-06, croisement `lymaille,matrix`). Les trois `cargo tree … -e normal -i sea-orm` prouvent que `sea-orm` n'est plus dans
+Les vingt-quatre combinaisons de tests et de clippy sont celles de `tooling.sdd` (amendements 2026-10-19,
+feature `db` ; 2026-11-02, feature `lymaille` ; 2026-11-06, croisement `lymaille,matrix` ; 2026-11-24, six
+features `events`, `triggers`, `notifications`, `feeds`, `embedding`, `dashboards` et le croisement
+`dashboards,lymaille`). Les trois `cargo tree … -e normal -i sea-orm` prouvent que `sea-orm` n'est plus dans
 le graphe sans `db` : sans `db` leur sortie standard doit être vide (cargo imprime « nothing to
-print » et rend 0) ; une ligne `sea-orm v…` en sortie fait échouer la vérification. Deux contrôles de plus pour `lymaille` : `cargo tree --no-default-features -e normal -i lymaille` doit rendre une **sortie stdout vide** — selon la version de cargo, soit « nothing to print » (rc 0), soit une erreur « did not match any packages » (rc≠0) puisque le paquet est alors absent du graphe : le test est la stdout vide, pas le code de sortie (mesuré cargo 1.99, 2026-11-04) — et `cargo tree --no-default-features --features lymaille -e normal -i sea-orm` doit imprimer une ligne (la feature implique `db`). Même convention pour `ts-rs` (amendement DEC-27/DEC-30 du 2026-11-04) : `cargo tree --no-default-features -e normal -i ts-rs` doit rendre une **sortie stdout vide** — selon la version de cargo, soit « nothing to print » (rc 0), soit une erreur « did not match any packages » (rc≠0) puisque le paquet est alors absent du graphe : le test est la stdout vide, pas le code de sortie — la dépendance n'existe que sous `lymaille`.
+print » et rend 0) ; une ligne `sea-orm v…` en sortie fait échouer la vérification. Deux contrôles de plus pour `lymaille` : `cargo tree --no-default-features -e normal -i lymaille` doit rendre une **sortie stdout vide** — selon la version de cargo, soit « nothing to print » (rc 0), soit une erreur « did not match any packages » (rc≠0) puisque le paquet est alors absent du graphe : le test est la stdout vide, pas le code de sortie (mesuré cargo 1.99, 2026-11-04) — et `cargo tree --no-default-features --features lymaille -e normal -i sea-orm` doit imprimer une ligne (la feature implique `db`). Même convention pour `ts-rs` (amendement DEC-27/DEC-30 du 2026-11-04) : `cargo tree --no-default-features -e normal -i ts-rs` doit rendre une **sortie stdout vide** — selon la version de cargo, soit « nothing to print » (rc 0), soit une erreur « did not match any packages » (rc≠0) puisque le paquet est alors absent du graphe : le test est la stdout vide, pas le code de sortie — la dépendance n'existe que sous `lymaille` ou `dashboards` (amendement 2026-11-24 : `dashboards = ["db", "dep:jsonschema", "dep:ts-rs"]` ; `mcp` ne l'active pas).
 
 Même convention pour `sqlx-postgres` (amendement du 2026-11-14, feature `lymaille-pg`) : `cargo tree --no-default-features --features lymaille -e normal -i sqlx-postgres` doit rendre une **sortie stdout vide** (le test est la stdout vide, pas le code de sortie) ; `cargo tree --no-default-features --features lymaille-pg -e normal -i sqlx-postgres` doit imprimer une ligne.
 
-Même convention pour `jsonschema` (amendement du 2026-11-16, feature `mcp`, issue #86, DSD `mcp#DEC-3`) : `cargo tree --no-default-features -e normal -i jsonschema` doit rendre une **sortie stdout vide** (le test est la stdout vide, pas le code de sortie) ; `cargo tree --no-default-features --features mcp -e normal -i jsonschema` doit imprimer une ligne. Sous `lymaille` la crate est présente par le graphe de `lymaille`, sans rapport avec ce contrôle.
+Même convention pour `jsonschema` (amendement du 2026-11-16, feature `mcp`, issue #86, DSD `mcp#DEC-3`) : `cargo tree --no-default-features -e normal -i jsonschema` doit rendre une **sortie stdout vide** (le test est la stdout vide, pas le code de sortie) ; `cargo tree --no-default-features --features mcp -e normal -i jsonschema` doit imprimer une ligne. Sous `lymaille` la crate est présente par le graphe de `lymaille`, sans rapport avec ce contrôle. Le contrôle sans feature reste vide sous l'amendement 2026-11-24 : parmi les six features neuves, seule `dashboards` ajoute `jsonschema` au graphe (`dep:jsonschema`), jamais en l'absence de toute feature.
+
+Même convention encore pour les non-fuites des six features neuves (amendement 2026-11-24, DSD `miryad-core` `DEC-2`) : `cargo tree --no-default-features --features events -e normal -i sqlx-postgres` doit rendre une **sortie stdout vide** (`sqlx-postgres` n'entre dans le graphe que par `embedding`, jamais par la chaîne `events`/`triggers`/`notifications`/`feeds`) ; `cargo tree --no-default-features --features embedding -e normal -i sqlx-postgres` doit imprimer une ligne (`embedding` porte `sea-orm/sqlx-postgres`) ; `cargo tree --no-default-features --features dashboards -e normal -i ts-rs` doit imprimer une ligne (`dashboards` porte `dep:ts-rs`).
 
 Le harnais doit tourner sur **toutes** ces combinaisons : des lints `pedantic`
 (`must_use_candidate`, `missing_errors_doc`) dépendent du graphe de features et peuvent ne se

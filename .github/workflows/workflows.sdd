@@ -97,6 +97,20 @@ Must:
     (critère : la stdout vide, pas le code de sortie), et `cargo tree --no-default-features --features mcp -e normal -i jsonschema` qui doit imprimer une
     ligne. `./ci.yml` est aligné.
 
+  **Amendement 2026-11-24 (six features neuves, DSD `miryad-core` `DEC-2`, `../../tooling.sdd` amendement 2026-11-24)** — complète les précédents sans les
+    réécrire ; en cas de contradiction de comptage, cet amendement prévaut : les matrices de test et de clippy de `./ci.yml` portent les **vingt-quatre**
+    combinaisons de `../../tooling.sdd` — les dix-sept précédentes plus chacune des six features seule (`--no-default-features --features events`,
+    `triggers`, `notifications`, `feeds`, `embedding`, `dashboards`) et le croisement `dashboards-lymaille`
+    (`--no-default-features --features dashboards,lymaille`, où existe le widget scripté), toutes bloquantes ; pas de produit croisé des six. La CI
+    n'est pas concernée par la politique de batterie par lot de `../../tooling.sdd` : elle exécute **toujours** la batterie complète. Le job de preuve de
+    graphe gagne trois contrôles de non-fuite (convention stdout vide) : `cargo tree --no-default-features --features events -e normal -i sqlx-postgres`
+    dont la sortie standard doit être **vide** (la dépendance n'entre que par `embedding`), et deux contrôles à ligne :
+    `cargo tree --no-default-features --features embedding -e normal -i sqlx-postgres` et
+    `cargo tree --no-default-features --features dashboards -e normal -i ts-rs`, qui doivent chacun imprimer une ligne. Les contrôles existants
+    `cargo tree --no-default-features -e normal -i jsonschema` et `cargo tree --no-default-features -e normal -i ts-rs` restent exigés vides et sont
+    traversés sans changement par l'amendement. `../../AGENTS.md`, `./.github/workflows/workflows.sdd` (le présent fichier) et l'agent `validator`
+    amendés le même jour avec l'accord explicite du développeur principal.
+
 Must not:
   Publier alors que les tests ou le harnais ont échoué.
   Dockeriser, déployer, appliquer un chart ou brancher un secret PostgreSQL dans cette CI :
