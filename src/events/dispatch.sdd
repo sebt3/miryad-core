@@ -79,6 +79,16 @@ Tasks:
       (`MIRYAD_TEST_PG_URL=… cargo test --no-default-features --features events -- --ignored` et
       sans `--ignored`) avant de passer la case `[x]`. Options : (a) banc au cycle de clôture
       (retenu) ; (b) valoir la voie `MockDatabase` seule (laisse `SKIP LOCKED` sans preuve).
+      `[?]` **Deux preuves bon marché absentes du journal `MockDatabase`** (constat `validator` du
+      2026-11-25) : `FOR UPDATE SKIP LOCKED` est dans le code mais jamais asserté au journal (les 5
+      occurrences des tests sont des commentaires), et le `SELECT` de purge est asserté par
+      `contains("EXISTS")` sans compter les deux sous-requêtes — un `EXISTS` unique passerait. Une
+      ligne chacun, au prochain touché de /tests/events_dispatch.rs, ou l'on attend le banc PG ?
+      Choix provisoire : les ajouter au prochain touché.
+      `[?]` **Flottant `--all-features` relevé par le `validator`** : premier run du cycle → un échec
+      lib non nominé (1816 passés, 1 échoué), puis onze runs sans échec (dont quatre complets). Rien
+      dans ce commit n'est un candidat évident ; antériorité à établir avant la clôture du lot
+      (rejeu en boucle avec capture, ou `--test-threads=1`). À ne pas enterrer.
       `[?]` **Permetteurs de ./config.rs devenus utilisés** : `consumers()` est désormais consommé
       par ./dispatch.rs (le `limits()` et le `current()` par ./emit.rs) ; les `#[allow(dead_code)]`
       « appelants à venir » que ./emit.sdd recommandait de retirer « à la validation du cycle de
