@@ -40,6 +40,33 @@ Depends on:
 
 Tasks:
   [ ] Tests d'abord (un par `Scenario` ; `MockDatabase`, et un serveur HTTP factice pour l'ingress Restate qui rend `Accepted` ou `PreviouslyAccepted`), puis ./consumer.rs.
+      État 2026-11-25 (implementer) : les sept `Scenario` sont verts inline (huit tests), sur
+      `triggers` et `--all-features` (tests, clippy, fmt ; défaut vert). Branches PG : aucune
+      n'est contractée ici — la lecture des liaisons est prouvée sur `MockDatabase` + journal
+      d'énoncés (le `WHERE` et l'`ORDER BY id` sont vérifiés dans le journal). Validator à
+      confirmer avant `[x]`.
+        [?] couture interne `pub(crate) lancer_pour_evenement(db, config, event)` : `handle` est
+            la lecture de `current()` suivie de cet appel ; les scénarios à configuration posée
+            s'exercent sur la couture (la cellule `OnceLock` du processus de test ne peut être
+            posée qu'une fois et figerait une seule `ingress_url` — protocole consigné dans
+            `/tests/triggers_config.rs`), le cas « configuration absente » étant prouvé sur
+            `handle` dans la cellule vierge. Patron des coutures `tick_a_l_abri`
+            (`/src/workflow/periodic.rs`) et `run_invocation` (`/src/workflow/dispatcher.rs`).
+            Recommandation : ratifier la couture, ou l'ajouter à l'`Exposes` au clos.
+        [?] re-filtre défensif en Rust (`source_kind`, `enabled`, `event_kind`, préfixe de
+            portée) identique au `WHERE` émis : la sélection SQL est contractuelle, le re-filtre
+            est ce qui rend les scénarios de filtrage prouvables sur `MockDatabase` (qui
+            n'applique pas les filtres) ; comportement inchangé sur base réelle. Recommandation :
+            conserver les deux.
+        [?] un `WorkflowError` qui n'est pas une réponse Restate (`InvalidConfig` — clé ou URL
+            invalides, inatteignable par construction des clés de ./model.sdd) est traité comme
+            retentable et journalisé sous `009` ; la spec ne tranche pas. Option : le traiter en
+            permanent (classe `012`). Recommandation : garder retentable, plus conservateur.
+        [?] wording des deux messages fixes rendus par `handle` : `"triggers not configured"`
+            (citation exacte de la spec) et `"trigger run dispatch failed"` (choix provisoire,
+            la spec dit seulement « message fixe »).
+        [?] `#[derive(Default)]` sur `TriggersConsumer` pour satisfaire le lint de harnais
+            `new_without_default` (`pedantic`) ; sans effet observable hors `new()`.
 
 Done when:
   Les `Scenario` sont verts sur `triggers` et `--all-features` ; la spec est relue et approuvée avant ./consumer.rs.
