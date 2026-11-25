@@ -8,7 +8,8 @@
 //! est hors de portée de la surface publique d'une crate d'intégration.
 //!
 //! Protocole des scénarios à pose de cellule (consigné) : les `Scenario` de `./validate.sdd`, de
-//! `./output.sdd`, de `./entity.sdd` et de `./resolve.sdd` qui
+//! `./output.sdd`, de `./entity.sdd`, de `./resolve.sdd` et de `./src/dashboards/scripted/service.sdd`
+//! (ceux-ci sous la feature `lymaille` seule) qui
 //! exigent la cellule posée s'ajoutent ici en **fonctions nommées d'après leur Scenario**,
 //! appelées en séquence depuis l'unique `#[test]`, après la pose et le contrôle
 //! `AlreadyConfigured` existants — pas de second `#[test]`, pas de `#[serial]`. La config posée
@@ -751,6 +752,12 @@ fn une_configuration_se_pose_une_fois() {
     reset_rend_les_defauts();
     delete_by_screen_retire_tous_les_proprietaires_et_tous_les_genres_et_eux_seuls();
     un_ecran_invalide_est_refuse_par_resolve_reset_et_delete_by_screen();
+    #[cfg(feature = "lymaille")]
+    service_scenarios::un_widget_scripte_secute_et_rend_sa_sortie();
+    #[cfg(feature = "lymaille")]
+    service_scenarios::une_sortie_hors_contrat_est_refusee_et_jamais_mise_en_cache();
+    #[cfg(feature = "lymaille")]
+    service_scenarios::labandon_d_un_demandeur_ne_laisse_pas_d_entree();
 }
 
 // ——— Scénarios `./resolve.sdd` : `MockDatabase` + cellule posée (voie binaire) ———
@@ -1109,4 +1116,293 @@ fn un_ecran_invalide_est_refuse_par_resolve_reset_et_delete_by_screen() {
         statements_du_log(db).is_empty(),
         "aucun DELETE avant la validation de l'écran"
     );
+}
+
+// ——— Scénarios `./src/dashboards/scripted/service.sdd` : cellule posée + exécuteur factice ———
+// Sous `cfg(feature = "lymaille")` seul : le module `scripted` n'existe pas sans elle. La
+// validation de sortie du service lit la cellule posée par ce processus — le Given conforme
+// (`bar`) passe, le Given hors contrat (`markdown`, générique non scriptable) est refusé `021`.
+
+#[cfg(feature = "lymaille")]
+mod service_scenarios {
+    use std::sync::Arc;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use async_trait::async_trait;
+    use chrono::{TimeZone as _, Utc};
+    use miryad_core::dashboards::error::DashboardsError;
+    use miryad_core::dashboards::error::DashboardsFailure;
+    use miryad_core::dashboards::scripted::cache::Clock;
+    use miryad_core::dashboards::scripted::cache::MemoryWidgetCache;
+    use miryad_core::dashboards::scripted::executor::ScriptExecutor;
+    use miryad_core::dashboards::scripted::service::ScreenContext;
+    use miryad_core::dashboards::scripted::service::WidgetService;
+    use miryad_core::dashboards::scripted::service::WidgetServiceOptions;
+    use miryad_core::dashboards::scripted::service::WidgetViewer;
+    use sea_orm::MockDatabase;
+    use serde_json::json;
+    use tokio::sync::Notify;
+    use tokio::sync::oneshot;
+    use vynil_core::cancel::CancelToken;
+
+    use super::Widget;
+    use super::body_avec;
+
+    /// L'horloge fixe des scénarios : un instant figé, `computed_at` déterministe.
+    fn horloge() -> Clock {
+        let fige = Utc
+            .timestamp_opt(1_700_000_000, 0)
+            .single()
+            .expect("horodatage figé de test");
+        Arc::new(move || fige)
+    }
+
+    /// La résolution d'écran de l'hôte factice : `"home"` a le contexte `G_home`, aucun autre
+    /// écran n'a de contexte.
+    struct ContexteHome;
+
+    impl ScreenContext for ContexteHome {
+        fn context_for(&self, screen: &str) -> Option<String> {
+            if screen == "home" {
+                Some("G_home".to_string())
+            } else {
+                None
+            }
+        }
+    }
+
+    /// Le spectateur des scénarios : propriétaire 1, sujet « ana ».
+    fn spectateur() -> WidgetViewer {
+        WidgetViewer {
+            owner_id: 1,
+            subject: "ana".to_string(),
+        }
+    }
+
+    /// La ligne `custom` de l'écran `"home"` portant un unique widget `scripted` `w1` de config
+    /// donnée.
+    fn ligne_scriptee(config: serde_json::Value) -> super::Model {
+        super::Model {
+            id: 5,
+            owner_id: 1,
+            screen: "home".to_string(),
+            kind: "custom".to_string(),
+            title: "tableau".to_string(),
+            body: body_avec(vec![Widget {
+                id: "w1".to_string(),
+                widget_type: "scripted".to_string(),
+                config,
+                x: 0,
+                y: 0,
+                w: 4,
+                h: 4,
+            }]),
+            created_at: Utc
+                .timestamp_opt(1_700_000_000, 0)
+                .single()
+                .expect("horodatage figé de test"),
+            updated_at: Utc
+                .timestamp_opt(1_700_000_000, 0)
+                .single()
+                .expect("horodatage figé de test"),
+        }
+    }
+
+    /// La base factice : un `SELECT` de la file par appel d'`execute`.
+    fn db_lignes(lignes: Vec<Vec<super::Model>>) -> sea_orm::DatabaseConnection {
+        MockDatabase::new(sea_orm::DbBackend::Sqlite)
+            .append_query_results(lignes)
+            .into_connection()
+    }
+
+    /// L'exécuteur factice : enregistre (contexte, sujet, script) et rend la sortie choisie.
+    struct ExecMock {
+        sortie: serde_json::Value,
+        appels: Arc<Mutex<Vec<(String, String, String)>>>,
+    }
+
+    #[async_trait]
+    impl ScriptExecutor for ExecMock {
+        async fn execute(
+            &self,
+            context: &str,
+            subject: &str,
+            source: &str,
+            _cancel: &CancelToken,
+        ) -> Result<serde_json::Value, DashboardsError> {
+            {
+                let mut gardes = self.appels.lock().expect("verrou de test non poisonné");
+                gardes.push((context.to_string(), subject.to_string(), source.to_string()));
+            }
+            Ok(self.sortie.clone())
+        }
+    }
+
+    /// L'exécuteur lent du Scenario d'abandon : signale son démarrage, attend la barrière, rend
+    /// la sortie conforme — le cache seul décide d'en garder une entrée.
+    struct ExecLent {
+        appels: Arc<AtomicUsize>,
+        demarre: Mutex<Option<oneshot::Sender<()>>>,
+        fin: Mutex<Option<oneshot::Sender<()>>>,
+        barriere: Arc<Notify>,
+    }
+
+    #[async_trait]
+    impl ScriptExecutor for ExecLent {
+        async fn execute(
+            &self,
+            _context: &str,
+            _subject: &str,
+            _source: &str,
+            _cancel: &CancelToken,
+        ) -> Result<serde_json::Value, DashboardsError> {
+            // Seule la première exécution est lente (celle qui sera abandonnée) : la barrière ne
+            // porte qu'un permis et le second appel doit s'achever sans attente.
+            let numero = self.appels.fetch_add(1, Ordering::SeqCst);
+            if let Some(signal) = self.demarre.lock().expect("verrou de test non poisonné").take() {
+                let _ = signal.send(());
+            }
+            if numero == 0 {
+                self.barriere.notified().await;
+            }
+            if let Some(signal) = self.fin.lock().expect("verrou de test non poisonné").take() {
+                let _ = signal.send(());
+            }
+            Ok(json!({"type": "bar", "config": {"data": []}}))
+        }
+    }
+
+    /// Le service sous cache mémoire réel et horloge figée, politique par défaut (`3600`).
+    fn service(executeur: Arc<dyn ScriptExecutor>) -> WidgetService {
+        WidgetService::new(
+            executeur,
+            Arc::new(MemoryWidgetCache::new(horloge())),
+            Arc::new(ContexteHome),
+            WidgetServiceOptions::default(),
+            horloge(),
+        )
+    }
+
+    /// Runtime multi-thread du service : le cache partage les exécutions par `tokio::spawn`.
+    fn course<F: std::future::Future>(future: F) -> F::Output {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("runtime multi-thread des scénarios du service")
+            .block_on(future)
+    }
+
+    /// Garde-fou des scénarios à attente : durée au-delà de laquelle le test échoue plutôt que
+    /// de pendre — jamais atteint quand le comportement est correct.
+    const GARDE_FOU: std::time::Duration = std::time::Duration::from_secs(30);
+
+    /// Scenario « un widget scripté s'exécute et rend sa sortie » : tableau du spectateur avec
+    /// un widget `scripted`, exécuteur factice conforme, contexte `G_home` — le `WidgetRun` porte
+    /// `output.type` `bar`, `cached` faux, `computed_at` RFC 3339 ; l'exécuteur a reçu le sujet du
+    /// spectateur, le contexte et le script de la ligne.
+    pub(super) fn un_widget_scripte_secute_et_rend_sa_sortie() {
+        let db = db_lignes(vec![vec![ligne_scriptee(json!({"script": "42"}))]]);
+        let appels = Arc::new(Mutex::new(Vec::new()));
+        let executeur = Arc::new(ExecMock {
+            sortie: json!({"type": "bar", "config": {"data": []}}),
+            appels: Arc::clone(&appels),
+        });
+        let rendu = course(service(executeur).execute(&db, &spectateur(), 5, "w1", false))
+            .expect("le widget scripté du spectateur s'exécute");
+        assert_eq!(rendu.output.widget_type, "bar", "la sortie validée est rendue");
+        assert_eq!(rendu.output.config, json!({"data": []}));
+        assert!(!rendu.cached, "le premier appel calcule, ne sert pas du cache");
+        chrono::DateTime::parse_from_rfc3339(&rendu.computed_at)
+            .expect("computed_at est une chaîne RFC 3339");
+        let vues = appels.lock().expect("verrou de test non poisonné").clone();
+        assert_eq!(
+            vues.as_slice(),
+            [("G_home".to_string(), "ana".to_string(), "42".to_string())],
+            "l'exécuteur a reçu le contexte G_home, le sujet du spectateur et le script de la ligne"
+        );
+    }
+
+    /// Scenario « une sortie hors contrat est refusée et jamais mise en cache » : l'exécuteur rend
+    /// `{type: "markdown", …}` — type enregistré mais non scriptable — les deux appels rendent
+    /// `OutputInvalid` (`021`) et l'exécuteur est appelé deux fois.
+    pub(super) fn une_sortie_hors_contrat_est_refusee_et_jamais_mise_en_cache() {
+        let db = db_lignes(vec![
+            vec![ligne_scriptee(json!({"script": "1"}))],
+            vec![ligne_scriptee(json!({"script": "1"}))],
+        ]);
+        let appels = Arc::new(Mutex::new(Vec::new()));
+        let executeur = Arc::new(ExecMock {
+            sortie: json!({"type": "markdown", "config": {"text": "x"}}),
+            appels: Arc::clone(&appels),
+        });
+        let service = service(executeur);
+        for appel in [1, 2] {
+            let echec = course(service.execute(&db, &spectateur(), 5, "w1", false))
+                .expect_err("une sortie hors contrat est refusée");
+            match echec {
+                DashboardsFailure::Invalid(DashboardsError::OutputInvalid) => {}
+                autre => panic!("attendu OutputInvalid (021) au {appel}ᵉ appel : {autre}"),
+            }
+        }
+        assert_eq!(
+            appels.lock().expect("verrou de test non poisonné").len(),
+            2,
+            "une sortie invalide n'est jamais mise en cache : l'exécuteur est rappelé"
+        );
+    }
+
+    /// Scenario « l'abandon d'un demandeur ne laisse pas d'entrée » : exécuteur lent, unique
+    /// demandeur qui lâche le futur d'`execute` ; quand l'exécuteur s'achève, aucune entrée n'est
+    /// en cache et l'appel suivant rappelle l'exécuteur.
+    pub(super) fn labandon_d_un_demandeur_ne_laisse_pas_d_entree() {
+        let db = db_lignes(vec![
+            vec![ligne_scriptee(json!({"script": "1"}))],
+            vec![ligne_scriptee(json!({"script": "1"}))],
+        ]);
+        let appels = Arc::new(AtomicUsize::new(0));
+        let barriere = Arc::new(Notify::new());
+        let (demarre_tx, demarre_rx) = oneshot::channel();
+        let (fin_tx, fin_rx) = oneshot::channel();
+        let executeur = Arc::new(ExecLent {
+            appels: Arc::clone(&appels),
+            demarre: Mutex::new(Some(demarre_tx)),
+            fin: Mutex::new(Some(fin_tx)),
+            barriere: Arc::clone(&barriere),
+        });
+        let service = service(executeur);
+        let spectateur = spectateur();
+        course(async {
+            {
+                let appel = service.execute(&db, &spectateur, 5, "w1", false);
+                tokio::pin!(appel);
+                tokio::select! {
+                    rendu = &mut appel => {
+                        panic!("l'exécuteur est lent : le premier appel ne doit pas s'achever avant la barrière : {rendu:?}")
+                    }
+                    _ = demarre_rx => {}
+                    () = tokio::time::sleep(GARDE_FOU) => {
+                        panic!("garde-fou : l'exécuteur lent n'a jamais démarré sous {GARDE_FOU:?}")
+                    }
+                }
+            }
+            barriere.notify_one();
+            tokio::time::timeout(GARDE_FOU, fin_rx)
+                .await
+                .expect("garde-fou : l'exécuteur lent s'achève après la barrière")
+                .expect("le signal d'achèvement est émis");
+            let second = tokio::time::timeout(GARDE_FOU, service.execute(&db, &spectateur, 5, "w1", false))
+                .await
+                .expect("garde-fou : l'appel suivant recalcule (aucune attente quand le cache est correct)")
+                .expect("le second appel réussit");
+            assert!(!second.cached, "l'abandon n'a laissé aucune entrée en cache");
+            assert_eq!(second.output.widget_type, "bar");
+        });
+        assert_eq!(
+            appels.load(Ordering::SeqCst),
+            2,
+            "le second appel recalcule : l'exécution abandonnée n'a rien conservé"
+        );
+    }
 }

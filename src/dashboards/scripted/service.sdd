@@ -46,7 +46,30 @@ Depends on:
   ./cache.sdd, ./executor.sdd, ../output.sdd, ../entity.sdd, ../model.sdd, ../error.sdd, @sea_orm, @chrono, @serde.
 
 Tasks:
-  [ ] Tests d'abord (un par `Scenario` ; exécuteur et cache factices injectés, base `MockDatabase` ; la configuration de ../config.sdd en processus dédié, `/tests/dashboards_config.rs` rattaché à ../config.sdd), puis ./service.rs.
+  [x] Tests d'abord (un par `Scenario` ; exécuteur et cache factices injectés, base `MockDatabase` ; la configuration de ../config.sdd en processus dédié, `/tests/dashboards_config.rs` rattaché à ../config.sdd), puis ./service.rs.
+    Validé 2026-11-25 — les huit Scenario sont couverts : cinq inline dans ./service.rs
+    (« le script n'est jamais fourni par l'appelant », « un tableau d'un autre propriétaire… »,
+    « un écran sans contexte de script… », « la durée de vie vient de la config… », « modifier le
+    script change la clé de cache »), trois dans /tests/dashboards_config.rs sous
+    `cfg(feature = "lymaille")` car ils atteignent `validate_output` et donc la cellule posée
+    (« un widget scripté s'exécute et rend sa sortie », « une sortie hors contrat… », « l'abandon
+    d'un demandeur… »). Batterie ciblée verte (fmt, `dashboards,lymaille`, `dashboards` seul,
+    défaut, `--all-features` — tests et clippy `-D warnings` un build à la fois) ; synthèse
+    validator à relancer par l'orchestrateur avant clôture définitive.
+    [?] L'empreinte `script_hash` de la `CacheKey` n'est pas contractée par ./cache.sdd (seule sa
+        variation l'est) : choix du hasheur standard de la bibliothèque std (`DefaultHasher`,
+        stabilité intra-processus seulement — le cache n'est jamais persisté, ./cache.sdd `Must
+        not`). Options : fnv ou sha2 (déjà au graphe par `db`) si une stabilité inter-processus
+        devient un jour requise. Recommandation : conserver tant que le cache reste mémoire pure.
+    [?] /tests/dashboards_config.rs a un seul propriétaire (./config.sdd, `Can modify`) ; la règle
+        des fichiers de `tests/` voudrait que ./service.sdd les cite aussi en `References`. La
+        règle du cycle n'autorisant que des lignes `[?]`/`[!]` dans les `Tasks` pendant un cycle,
+        la citation reste à ajouter par `spec-dd`. Recommandation : l'ajouter au prochain passage
+        de spec sur ./service.sdd.
+    [?] Le fil de « l'abandon d'un demandeur » exerce l'abandon par `select!` puis abandon du futur
+        épinglé (le Scenario ne dit pas comment l'hôte abandonne) ; le cache garantit que
+        l'inscription est retirée au drop du futur d'attente, quelle que soit la voie d'abandon.
+        Recommandation : conserver ce fil, borné par garde-fou de 30 s côté test.
 
 Done when:
   Les `Scenario` sont verts sur `dashboards,lymaille` et `--all-features` ; la spec est relue et approuvée avant ./service.rs.
