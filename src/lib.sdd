@@ -321,7 +321,13 @@ Tasks:
     avec l'ancienne doc (« définitions et rendu ») le test échoue, doc corrigée rétablie il passe.
     La ratification de l'alignement `m20260930_000001` attend Sébastien mais ne concerne que
     `/migration/mod.sdd`, pas cette tâche.
-  [ ] Amendement 2026-11-24 (`events`, `triggers`) : déclarer `#[cfg(feature = "events")] pub mod events;` et `#[cfg(feature = "triggers")] pub mod triggers;` dans ./lib.rs et amender la doc de crate ; adapter les tests de surface (`all_features_surface` nomme les deux ; un test sous `events` seul, un sous `triggers` seul). Tests d'abord, puis ./lib.rs. Dépend de ./events/mod.sdd, ./triggers/mod.sdd et de la tâche de features de /tooling.sdd.
+  [x] Amendement 2026-11-24 (`events`, `triggers`) : déclarer `#[cfg(feature = "events")] pub mod events;` et `#[cfg(feature = "triggers")] pub mod triggers;` dans ./lib.rs et amender la doc de crate ; adapter les tests de surface (`all_features_surface` nomme les deux ; un test sous `events` seul, un sous `triggers` seul). Tests d'abord, puis ./lib.rs. Dépend de ./events/mod.sdd, ./triggers/mod.sdd et de la tâche de features de /tooling.sdd.
+    Validé 2026-11-25 (synthèse validateur au vert : déclarations en place, lignes du tableau
+    conformes aux implications du `Cargo.toml`, tests de surface mordants — anti-vacuité du piège
+    dashboards corrigée — `all_features_surface` nommant les deux ; commit `dbda08b`).
+    [?] Le `Done when` de cette spec dit « exactement treize `Scenario` » ; la spec en porte quinze
+        depuis les amendements 2026-10-06 et 2026-10-19, non répercutés. Corriger le compte du
+        `Done when` à la prochaine main éditoriale sur cette spec.
     État 2026-11-25 (implementer) : les deux déclarations gated étaient déjà posées (`d13b057`
     events, `253b768` triggers, consignées `[?]` sous `./events/mod.sdd` et `./triggers/mod.sdd`
     pour la doc restée à faire) ; ce cycle amende la doc de crate — deux lignes au tableau des

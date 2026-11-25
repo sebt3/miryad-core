@@ -328,8 +328,9 @@ Tasks:
     (sept tests de l'énumération sur la liste sans `m20261124_000002`), vert après chaînage.
     Batterie ciblée : défaut (607), `events` (838), `triggers` (883), `lymaille` (1081),
     `dashboards,lymaille` (1145), `--all-features` — tests et clippy `-D warnings`, `fmt`.
-    Case laissée `[ ]` : la ratification de l'alignement `m20260930_000001` attend Sébastien
-    (ratification du 2026-11-25).
+    Case laissée `[ ]` : la ratification de l'alignement `m20260930_000001` attend Sébastien —
+    le validateur confirme (2026-11-25) que le diff est limité au bloc `mod tests` et que le
+    contrat de la migration (`up`/`down`) est inchangé.
     [?] Deux fichiers hors `Owns` touchés par nécessité d'assemblage, retraits autorisés par la
     consigne du lot (précédent `21865d8` et fermeture consignée du cycle `dashboards`) : le
     `#[allow(unused_imports)]` du ré-export `migrations` est retiré de `../events/mod.rs` et de
