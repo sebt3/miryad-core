@@ -35,7 +35,11 @@ Depends on:
   ./model.sdd, ./dispatch.sdd (`EventConsumer`), ./error.sdd, @std::sync::OnceLock.
 
 Tasks:
-  [ ] Tests d'abord, **dans un processus de test dédié** pour la cellule (`/tests/events_config.rs`, mécanisme de `/tests/workflow_policy.rs`), puis ./config.rs. Les scénarios qui ne posent pas la cellule restent des tests unitaires.
+  [x] Tests d'abord, **dans un processus de test dédié** pour la cellule (`/tests/events_config.rs`, mécanisme de `/tests/workflow_policy.rs`), puis ./config.rs. Les scénarios qui ne posent pas la cellule restent des tests unitaires.
+    Validé 2026-11-25 — synthèse validateur au vert : les cinq `Scenario` prouvés énoncé par énoncé
+    (dont les quatre cas de bornes invalides du `Must` et la cellule vide vérifiée par `current()`),
+    `names()` triées sans doublon, `Debug` sans registre ni consommateurs, un seul `#[test]` poseur
+    dans le binaire dédié, batteries ciblées vertes.
     Note de graphe vérifiée avant cycle : `events = ["workflow"]` suffit — le dispatch est **au polling**
     (`poll_ms` de cette spec), aucun `LISTEN`/`pg_notify` n'est contracté par config.sdd ni dispatch.sdd ;
     `sqlx-postgres` n'entre pas dans le graphe `events` et le contrôle de `tooling.sdd` reste valable tel quel.
