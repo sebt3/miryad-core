@@ -55,6 +55,24 @@ Tasks:
   [ ] Tests d'abord (un par `Scenario` : tests unitaires avec des tâches factices pour le routage, la validation de clé et `register` ; les scénarios qui exigent un vrai Restate sont dans /tests/workflow_periodic.rs, `#[ignore]`,
     banc podman comme `/tests/workflow_restate.rs`), puis ./periodic.rs.
     Les scénarios Restate restent `[ ]` jusqu'à une exécution réelle sur le banc (comme AC-16 de ./interpreter.sdd).
+    État 2026-11-25 — les quatre preuves unitaires sont rouges constatées d'abord (le routage vers
+    une tâche absente, `register` qui accepte tout, le `001` d'un ingress effectivement appelé au
+    lieu du `007` attendu, la panique de `tick` non rattrapée), puis vertes sous `workflow` et
+    `--all-features` ; la moitié « chaîne entière » du routage, la validation de clé (quatre formes,
+    port refusant comme détecteur de requête) et le seam `tick_a_l_abri` sont verrouillés inline
+    dans ./periodic.rs. Les cinq scénarios Restate sont branchés dans /tests/workflow_periodic.rs
+    (`#[ignore]`, banc podman de /tests/workflow_restate.rs : conteneur jetable, endpoint `Periodic`
+    servi dans le processus, armement par `start_periodic`). Batteries ciblées vertes : `workflow`
+    (tests et clippy `-D warnings`), `events` (tests et clippy — ré-export et réouverture de
+    ./dispatch.sdd), défaut, `--all-features` (1826 en lib), `cargo fmt --check`.
+      `[?]` **Banc Restate non exécutable au cycle** : `podman` est présent mais son runtime est
+      cassé dans l'environnement (« current system boot ID differs from cached boot ID » ; le
+      message demande la suppression de `/run/user/1000/containers` et `/run/user/1000/libpod/tmp`
+      — nettoyage de l'état d'autrui, non tenté sans arbitrage). Les cinq scénarios restent donc
+      `[ ]` (Done when : « exécutés sur le banc » non satisfait). Choix provisoire : banc lancé à
+      la clôture du lot après ce nettoyage (`cargo test --no-default-features --features workflow
+      --test workflow_periodic -- --ignored`). Options : (a) banc au clos du lot (retenu) ;
+      (b) nettoyage et exécution dans un cycle dédié. Recommandation : (a).
 
 Done when:
   Les `Scenario` unitaires sont verts sur `workflow` et `--all-features` ; les scénarios Restate ont été exécutés sur le banc ; la spec est relue et approuvée avant ./periodic.rs.

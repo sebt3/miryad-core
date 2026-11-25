@@ -21,6 +21,7 @@ pub mod error;
 pub mod interpreter;
 #[cfg(all(feature = "workflow", feature = "matrix"))]
 pub mod matrix_step;
+pub mod periodic;
 pub mod predicate;
 pub mod rhai_step;
 pub mod step;
