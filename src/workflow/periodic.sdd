@@ -73,6 +73,20 @@ Tasks:
       la clôture du lot après ce nettoyage (`cargo test --no-default-features --features workflow
       --test workflow_periodic -- --ignored`). Options : (a) banc au clos du lot (retenu) ;
       (b) nettoyage et exécution dans un cycle dédié. Recommandation : (a).
+      `[!]` **Contradiction de specs approuvées sur `MRD-WORKFLOW-007`** (constat `validator` du
+      2026-11-25) : `./error.sdd` (arbitré 2026-09-29) dit `InvalidConfig` « construit
+      **exclusivement** par ./client.rs » et « rendu exclusivement par @WorkflowConfig::validate,
+      appelée en tête de @client::register_deployment et de @client::trigger_run » ; cette spec
+      (amendement 2026-11-24, postérieure) fait construire `007` par ./periodic.rs (préfixe refusé
+      au `register`, clé refusée au `start_periodic`). Le code suit la plus récente. Options : (a)
+      restreindre la clause d'./error.sdd aux URL de configuration et lister les validateurs
+      d'entrée (./client.rs et ./periodic.rs) ; (b) variante neuve pour les refus de préfixe/clé.
+      Trancher avant toute évolution du domaine ; rien n'est faux dans le code, ce sont les specs
+      qui se contredisent.
+      `[?]` **Ligne `pub mod periodic;` posée à mi-parcours de l'amendement de `/src/workflow/mod.sdd`** :
+      prescrite par son `Exposes` (amendement 2026-11-24) dont la tâche `[ ]` réclame aussi les
+      quatre ré-exports plats et le test de chemins plats — à boucler au cycle d'`/src/workflow/mod.sdd`,
+      pas depuis ce commit. Choix provisoire : ne rien ajouter ici.
 
 Done when:
   Les `Scenario` unitaires sont verts sur `workflow` et `--all-features` ; les scénarios Restate ont été exécutés sur le banc ; la spec est relue et approuvée avant ./periodic.rs.

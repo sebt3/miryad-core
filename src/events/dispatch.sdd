@@ -91,6 +91,8 @@ Tasks:
       lib non nominé (1816 passés, 1 échoué), puis onze runs sans échec (dont quatre complets). Rien
       dans ce commit n'est un candidat évident ; antériorité à établir avant la clôture du lot
       (rejeu en boucle avec capture, ou `--test-threads=1`). À ne pas enterrer.
+      État 2026-11-25 (validation du cycle `workflow/periodic`) : aucune récurrence sur les runs
+      `--all-features` depuis (1826 lib, 0 échec, plusieurs passes) ; la traque continue à la clôture.
       `[?]` **Permetteurs de ./config.rs devenus utilisés** : `consumers()` est désormais consommé
       par ./dispatch.rs (le `limits()` et le `current()` par ./emit.rs) ; les `#[allow(dead_code)]`
       « appelants à venir » que ./emit.sdd recommandait de retirer « à la validation du cycle de
