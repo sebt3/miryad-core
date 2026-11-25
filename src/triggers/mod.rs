@@ -1,0 +1,7 @@
+//! Déclencheurs de workflow (feature `triggers`, implique `events`) — agrégation en
+//! construction.
+//!
+//! Les déclarations de modules et les ré-exports plats suivront les tâches de `./mod.sdd` ;
+//! seule l'erreur `MRD-TRIGGERS-*` est déclarée à ce stade.
+
+pub mod error;

@@ -31,6 +31,11 @@ Depends on:
 
 Tasks:
   [ ] Tests d'abord (un témoin de compilation qui nomme chaque ré-export plat, sous `cfg(feature = "triggers")`), puis ./mod.rs.
+      [?] la déclaration `#[cfg(feature = "triggers")] pub mod triggers;` est posée dans
+          `/src/lib.rs` dès le premier commit (scaffolding compilable, mêmes conditions que le
+          précédent `events`, commit `d13b057`) ; la tâche d'amendement de `/src/lib.sdd`
+          (doc de crate, `all_features_surface` nommant les deux modules) reste un cycle à part.
+          Choix provisoire : déclaration seule, sans amender la doc de crate.
 
 Done when:
   Le témoin compile sous `triggers` et `--all-features` ; la spec est relue et approuvée avant ./mod.rs.

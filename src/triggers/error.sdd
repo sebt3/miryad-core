@@ -29,6 +29,15 @@ Must not:
 
 Tasks:
   [ ] Tests d'abord (un par `Scenario`), puis ./error.rs.
+      [?] wording des 12 messages fixes non figé par la spec ; choix provisoire : anglais
+          minimal aligné sur `../events/error.rs` et `../dashboards/error.rs` (`invalid trigger
+          source`, `triggers are not configured`, …). Options : français, ou wording figé dans
+          la spec. Recommandation : garder l'anglais minimal — le contrat observable est le
+          code, la borne de 200 octets et l'absence de contenu variable.
+      [?] le Scenario « `RunRejected` ne cite jamais le corps Restate » ne comporte aucun champ
+          dans la variante : le test verrouille la stabilité du texte entre instances et
+          l'absence de marque de charge utile, seule forme observable sans entrée de RunRejected.
+          Choix provisoire retenu ; rien à arbitrer si cette lecture convient.
 
 Done when:
   Les `Scenario` sont verts sur `triggers` et `--all-features` ; la spec est relue et approuvée avant ./error.rs.

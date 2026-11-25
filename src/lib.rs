@@ -230,6 +230,12 @@ pub mod dashboards;
 #[cfg(feature = "events")]
 pub mod events;
 
+/// Déclencheurs de workflow (feature `triggers`, désactivée par défaut, implique `events`,
+/// donc `workflow` et `db`) : liaisons de données par horaire ou par événement ; voir
+/// `dsd/miryad-core/triggers.md`.
+#[cfg(feature = "triggers")]
+pub mod triggers;
+
 #[cfg(test)]
 mod tests {
     /// Scénario verrouillé : « workflow gated par la feature workflow » (`./lib.sdd`, amendement
