@@ -29,7 +29,7 @@ Depends on:
   ./cache.sdd, ./executor.sdd, ./service.sdd.
 
 Tasks:
-  [ ] Tests d'abord (un témoin de compilation qui nomme chaque ré-export en position de type ou de valeur, sous `cfg(all(feature = "dashboards", feature = "lymaille"))`, modèle de `witness_*` de `/src/workflow/mod.rs`),
+  [x] Tests d'abord (un témoin de compilation qui nomme chaque ré-export en position de type ou de valeur, sous `cfg(all(feature = "dashboards", feature = "lymaille"))`, modèle de `witness_*` de `/src/workflow/mod.rs`),
     puis ./mod.rs.
 
 Done when:
