@@ -312,6 +312,13 @@ Tasks:
 
   [ ] Amendement 2026-11-24 (`dashboards`) : déclarer `#[cfg(feature = "dashboards")] pub mod dashboards;` dans ./lib.rs et amender la doc de crate (paragraphe de `Must` ci-dessus) ; adapter les tests de surface (`all_features_surface`
     nomme `dashboards`, un test de surface sous `dashboards` seul). Tests d'abord, puis ./lib.rs. Dépend de ./dashboards/mod.sdd et de la tâche de features de /tooling.sdd.
+    Corrections post-validation consignées 2026-11-25 sur `tests::dashboards_gated_surface` : la collecte du `///` de la
+    déclaration saute désormais la ligne d'attribut `#[cfg(feature = "dashboards")]` (elle s'arrêtait sur
+    celle-ci, `mod_doc` était vide et l'assert « aucun rendu » vacue) ; garde anti-vacuité ajoutée (bloc non vide) ;
+    l'assert teste la négation de la doc corrigée (`backend seul` et `sans rendu`) — le prédicat
+    `!contains("rendu")` était rouge sur cette formulation même. Rouge d'abord rejoué : avec l'ancienne doc
+    (« définitions et rendu ») le test échoue, doc corrigée rétablie il passe. Case laissée `[ ]` : ratification de
+    l'alignement `m20260930_000001` en attente de Sébastien (voir `/migration/mod.sdd`).
   [ ] Amendement 2026-11-24 (`events`, `triggers`) : déclarer `#[cfg(feature = "events")] pub mod events;` et `#[cfg(feature = "triggers")] pub mod triggers;` dans ./lib.rs et amender la doc de crate ; adapter les tests de surface (`all_features_surface` nomme les deux ; un test sous `events` seul, un sous `triggers` seul). Tests d'abord, puis ./lib.rs. Dépend de ./events/mod.sdd, ./triggers/mod.sdd et de la tâche de features de /tooling.sdd.
 Done when:
   La spec porte exactement treize `Scenario` (douze originaux, un pour l'amendement @workflow du

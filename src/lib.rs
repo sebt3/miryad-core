@@ -371,9 +371,16 @@ mod tests {
         let decl_at = lib
             .find("pub mod dashboards;")
             .expect("`pub mod dashboards` est déclaré à la racine");
+        // La déclaration est précédée de son `#[cfg(feature = "dashboards")]` : la collecte remonte
+        // au-delà des lignes d'attribut (et des lignes vides) avant de prendre le bloc `///`, sinon
+        // `mod_doc` serait vide et l'assert suivant vacue.
         let mod_doc: String = lib[..decl_at]
             .lines()
             .rev()
+            .skip_while(|line| {
+                let trimmed = line.trim_start();
+                trimmed.is_empty() || trimmed.starts_with("#[")
+            })
             .take_while(|line| line.trim_start().starts_with("///"))
             .map(str::trim)
             .collect::<Vec<_>>()
@@ -382,9 +389,17 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(
-            !mod_doc.contains("rendu"),
-            "le `///` de `pub mod dashboards` ne doit promettre aucun rendu : dashboards est \
-             backend seul, sans rendu ni route (`./dashboards/mod.sdd`) : `{mod_doc}`"
+            !mod_doc.is_empty(),
+            "la collecte du `///` de `pub mod dashboards` doit trouver un bloc de doc non vide \
+             (garde anti-vacuité) : `{mod_doc}`"
+        );
+        // « ne promet aucun rendu » s'honore par la négation explicite de la doc corrigée
+        // (« backend seul, sans rendu ni route ») : un simple `!contains("rendu")` serait rouge sur
+        // cette formulation même, et n'était vert que par la vacuité de la collecte.
+        assert!(
+            mod_doc.contains("backend seul") && mod_doc.contains("sans rendu"),
+            "le `///` de `pub mod dashboards` doit dire le module backend seul et nier tout rendu \
+             (`./dashboards/mod.sdd` `Purpose`) : `{mod_doc}`"
         );
     }
 
