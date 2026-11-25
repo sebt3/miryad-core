@@ -44,6 +44,15 @@ Tasks:
       État 2026-11-25 (implementer) : les sept `Scenario` sont verts inline (neuf tests), sur
       `triggers` et `--all-features` (tests, clippy, fmt ; défaut vert). Validator à confirmer
       avant `[x]`.
+    Validation 2026-11-25 — `validator` au vert sur les sept `Scenario` + les deux rallonges :
+    préfixe, clés, intervalles, sync premier, SYSTEM_SUBJECT, relure au tick, POST prouvé. La
+    tolérance `slot|slot+1` n'absorbe que la course d'horloge entre ticks (la détermination est
+    prouvée sans tolérance par ailleurs) — résidu de flottement très faible consigné. Case laissée
+    `[ ]` : le bench Restate des scénarios de chaîne est rattachable au banc de
+    `/src/workflow/periodic.sdd` (quatre bancs `#[ignore]` existent, l'un cite déjà `triggers#OI-1`)
+    à condition qu'une tâche le nomme nommément dans cette spec ou la sienne — décision Sébastien ;
+    trancher aussi `sync_chains` sans config `Ok(0)` et `interval` `None` sur `DbErr` (choix
+    conservateurs retenus, non écrits dans les clauses).
         [?] les trois scénarios « bench Restate » (clé de créneau rejouée → `PreviouslyAccepted`
             mesuré, réarmement d'une chaîne suspendue `OI-1`, absence de rafale après arrêt) ne
             sont pas exercables dans le périmètre de ./schedule.rs : le banc d'horloge réelle

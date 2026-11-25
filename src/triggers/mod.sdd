@@ -36,6 +36,10 @@ Tasks:
       (tests, clippy, fmt ; défaut vert — la feature éteinte ne compile rien d'ici). Déclarations
       complètes posées, doc de module reprise (« seule l'erreur » était périmé). Validator à
       confirmer avant `[x]`.
+    Validation 2026-11-25 — `validator` au vert : parité exacte des vingt-deux ré-exports avec
+    l'`Exposes`, deux témoins complets, doc cohérente. Case laissée `[ ]` : le `[?]` des quatorze
+    `allow(dead_code)` devenus consommés (quatre dans `/src/workflow/client.rs`, dix dans ./config.rs,
+    commentaire « appelants à venir » périmé) est dû — cycle de retrait à programmer.
       [?] la déclaration `#[cfg(feature = "triggers")] pub mod triggers;` est posée dans
           `/src/lib.rs` dès le premier commit (scaffolding compilable, mêmes conditions que le
           précédent `events`, commit `d13b057`) ; la tâche d'amendement de `/src/lib.sdd`

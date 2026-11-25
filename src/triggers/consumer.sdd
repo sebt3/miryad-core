@@ -45,6 +45,12 @@ Tasks:
       n'est contractée ici — la lecture des liaisons est prouvée sur `MockDatabase` + journal
       d'énoncés (le `WHERE` et l'`ORDER BY id` sont vérifiés dans le journal). Validator à
       confirmer avant `[x]`.
+    Validation 2026-11-25 — `validator` au vert sur les sept `Scenario` : tri retentable/permanent
+    conforme, journal prouvé, non-fuite assertée. Case laissée `[ ]` pending arbitrages : le `[?]`
+    « re-filtre Rust égal au WHERE » est faux sur `scope_prefix` (le WHERE ne le porte pas — filtre
+    Rust seul, comportement conforme à l'`Exposes`) ; l'assertion `ORDER BY` ne vérifie pas la
+    colonne `id` ; le `WorkflowError` hors réponse classé `009` retentable est un choix conservateur
+    à ratifier.
         [?] couture interne `pub(crate) lancer_pour_evenement(db, config, event)` : `handle` est
             la lecture de `current()` suivie de cet appel ; les scénarios à configuration posée
             s'exercent sur la couture (la cellule `OnceLock` du processus de test ne peut être

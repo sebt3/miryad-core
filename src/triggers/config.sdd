@@ -41,6 +41,10 @@ Tasks:
       La grammaire de nom interne est verrouillée inline par la grammaire de clé de run
       (`la_grammaire_de_liaison_interne_verrouille_la_cle_de_run`) — le `[?]` du validateur sur
       `internal_run_key` est clos ici. Validator à confirmer avant `[x]`.
+    Validation 2026-11-25 — `validator` au vert sur les cinq `Scenario` et le verrouillage
+    d'`internal_run_key` par la grammaire de clé (le point demandé est clos). Case laissée `[ ]` :
+    le `[?]` des accesseurs `InternalBinding` à remonter à l'`Exposes` et la correction du
+    commentaire « appelants à venir » (devenu consommé) sont à ratifier au clos.
         [?] la déclaration `pub mod config;` est posée dans `./mod.rs` comme échafaudage de ce
             cycle (même mécanisme que le scaffolding `253b768`) ; les ré-exports plats restent la
             tâche de ./mod.sdd. Choix provisoire : déclaration seule.
