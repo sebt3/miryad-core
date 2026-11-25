@@ -31,6 +31,41 @@ Depends on:
 
 Tasks:
   [ ] Tests d'abord (un témoin de compilation qui nomme chaque ré-export plat en position de type ou de valeur, sous `cfg(feature = "events")`), puis ./mod.rs.
+      État 2026-11-25 — ./mod.rs réécrit : doc d'en-tête corrigée (elle affirmait « seule
+      l'erreur `MRD-EVENTS-*` est déclarée », périmée depuis les cycles `entity`…`dispatch`),
+      déclarations complétées (`pub(crate) mod migration;` — ajoutée au cycle de
+      ./migration.rs), ré-exports plats de l'`Exposes` (rustfmt trie les noms dans chaque
+      accolade — cosmetique, comme dans `../workflow/mod.rs`), et le ré-export
+      `pub(crate) use migration::migrations;` sous `#[allow(unused_imports)]` commenté (case
+      `[ ]` de `/src/migration/mod.sdd`, même forme que `../dashboards/mod.rs`). Deux tests :
+      `surface_plate_resout_sans_structure_interne` (témoin witness_* du modèle
+      `../workflow/mod.rs`, types en position de type, fonctions en `black_box`) et
+      `aucune_surface_applicative` (scan des lignes de code de `src/rest/` et `src/mcp/` —
+      aucune ne nomme le module, ses types ni ses tables ; sonde gagée par un contrôle positif
+      `MiryadResource` dans chaque répertoire ; motif des tests lisant le source de
+      `src/lymaille/identity.rs`). Rouges constatés d'abord : chaque chemin plat du témoin en
+      `E0425`/`E0405` sans les `pub use` (retraits temporaires), puis vert. Batteries ciblées :
+      `events` (825 tests, 4 ignorés) tests et clippy `-D warnings`, défaut (605 en lib, toutes
+      crates d'intégration au vert) et `--all-features` (1820, 21 ignorés) tests et clippy, `cargo fmt
+      --check` vert, `specdd lint` 0 erreur.
+      `[!]` **Deux ré-exports de l'`Exposes` impossibles à écrire** : `EventsDispatcher` et
+      `start_dispatcher` n'existent pas dans ./dispatch.rs — bloqués par
+      `/src/workflow/periodic.sdd` (`[!]` des `Tasks` de ./dispatch.sdd, fichier
+      `src/workflow/periodic.rs` absent). Cette spec ne tranche pas : les noms ne sont ni
+      ré-exportés ni nommés par le témoin (leur `pub use` rendrait la compilation impossible).
+      La case reste `[ ]` sur ce point ; le présent fichier les ajoutera sans amendment quand
+      ./dispatch.rs les livrera, et le témoin les nommera alors. Options héritées de
+      ./dispatch.sdd : (a) attendre ./periodic.rs (retenu là-bas) ; (b) exporter des équivalents
+      hors trait (contredit l'`Exposes` de ./dispatch.sdd). Recommandation : (a).
+      `[?]` **Forme de la preuve du Scenario « aucune surface applicative »** : le `Then` dit
+      « les routes REST et les outils MCP de la crate sont énumérés » — une énumération à blanc
+      exigerait de monter l'app (base, routeur complet). Choix provisoire : preuve structurelle —
+      `src/rest/` et `src/mcp/` sont l'intégralité du montage des surfaces et aucune de leurs
+      lignes de code ne nomme le journal, contrôle positif à l'appui ; un montage futur du journal
+      devra y écrire une ligne, que le test signale. Options : (a) scan structurel (retenu —
+      précédent `src/lymaille/identity.rs`) ; (b) énumération runtime par montage d'un routeur
+      de test (coûteux, n'apporte que le même `Then`).
+
 
 Done when:
   Le témoin compile sous `events` et `--all-features` ; la spec est relue et approuvée avant ./mod.rs.
