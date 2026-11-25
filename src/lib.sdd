@@ -310,15 +310,17 @@ Tasks:
   [x] Montée de `matrix-sdk` en 0.19 (arbitré le 2026-11-18) : ajouter `#![recursion_limit = "256"]` à ./lib.rs (voir le `Must` amendé) ; test d'abord : sous `./Cargo.toml` en 0.19 (tâche de `/miryad-core.sdd`), `cargo check --no-default-features --features matrix` est rouge (« queries overflow the depth limit », `src/matrix/client.rs`), puis vert avec l'attribut. Périmètre : ./lib.rs seul.
     Validé 2026-11-18 (implementer Qwen `qwen3.8-flash-next`, validator Sonnet GO, batterie 17+17, fmt, `cargo tree`, `specdd lint` verts ; banc live Matrix rejoué 7/7 sous `matrix-sdk` 0.19 contre Palpo/MAS ; PostgreSQL réel non joué) ; rouge d'abord (« queries overflow the depth limit »), vert avec l'attribut.
 
-  [ ] Amendement 2026-11-24 (`dashboards`) : déclarer `#[cfg(feature = "dashboards")] pub mod dashboards;` dans ./lib.rs et amender la doc de crate (paragraphe de `Must` ci-dessus) ; adapter les tests de surface (`all_features_surface`
+  [x] Amendement 2026-11-24 (`dashboards`) : déclarer `#[cfg(feature = "dashboards")] pub mod dashboards;` dans ./lib.rs et amender la doc de crate (paragraphe de `Must` ci-dessus) ; adapter les tests de surface (`all_features_surface`
     nomme `dashboards`, un test de surface sous `dashboards` seul). Tests d'abord, puis ./lib.rs. Dépend de ./dashboards/mod.sdd et de la tâche de features de /tooling.sdd.
-    Corrections post-validation consignées 2026-11-25 sur `tests::dashboards_gated_surface` : la collecte du `///` de la
-    déclaration saute désormais la ligne d'attribut `#[cfg(feature = "dashboards")]` (elle s'arrêtait sur
-    celle-ci, `mod_doc` était vide et l'assert « aucun rendu » vacue) ; garde anti-vacuité ajoutée (bloc non vide) ;
-    l'assert teste la négation de la doc corrigée (`backend seul` et `sans rendu`) — le prédicat
-    `!contains("rendu")` était rouge sur cette formulation même. Rouge d'abord rejoué : avec l'ancienne doc
-    (« définitions et rendu ») le test échoue, doc corrigée rétablie il passe. Case laissée `[ ]` : ratification de
-    l'alignement `m20260930_000001` en attente de Sébastien (voir `/migration/mod.sdd`).
+    Validé 2026-11-25 (validateur : tableau de doc conforme, assertions réellement exécutées, doc
+    events/triggers non anticipée ; commits `dfee96d` et `f114bd0`). Corrections post-validation
+    consignées sur `tests::dashboards_gated_surface` : la collecte du `///` de la déclaration saute
+    désormais la ligne d'attribut `#[cfg(feature = "dashboards")]` (elle s'arrêtait sur celle-ci,
+    `mod_doc` était vide et l'assert « aucun rendu » vacue) ; garde anti-vacuité ajoutée (bloc non
+    vide) ; l'assert teste la doc corrigée (`backend seul` et `sans rendu`). Rouge d'abord rejoué :
+    avec l'ancienne doc (« définitions et rendu ») le test échoue, doc corrigée rétablie il passe.
+    La ratification de l'alignement `m20260930_000001` attend Sébastien mais ne concerne que
+    `/migration/mod.sdd`, pas cette tâche.
   [ ] Amendement 2026-11-24 (`events`, `triggers`) : déclarer `#[cfg(feature = "events")] pub mod events;` et `#[cfg(feature = "triggers")] pub mod triggers;` dans ./lib.rs et amender la doc de crate ; adapter les tests de surface (`all_features_surface` nomme les deux ; un test sous `events` seul, un sous `triggers` seul). Tests d'abord, puis ./lib.rs. Dépend de ./events/mod.sdd, ./triggers/mod.sdd et de la tâche de features de /tooling.sdd.
 Done when:
   La spec porte exactement treize `Scenario` (douze originaux, un pour l'amendement @workflow du
