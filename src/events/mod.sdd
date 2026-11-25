@@ -65,6 +65,11 @@ Tasks:
       devra y écrire une ligne, que le test signale. Options : (a) scan structurel (retenu —
       précédent `src/lymaille/identity.rs`) ; (b) énumération runtime par montage d'un routeur
       de test (coûteux, n'apporte que le même `Then`).
+      `[?]` **Trou dans l'aiguille « tables » de la preuve structurelle** (constat `validator` du
+      2026-11-25) : le motif est `miryad_events` ; une ligne de SQL brut citant
+      `miryad_event_deliveries` (sans le `s`) sans chemin `crate::events` frapperait les trois
+      aiguilles à vide. Passer le motif à `miryad_event` (préfixe commun) boucherait le trou.
+      Choix provisoire : garder `miryad_events`, corriger au prochain touché du fichier.
 
 
 Done when:
