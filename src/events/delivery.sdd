@@ -27,6 +27,12 @@ Depends on:
 
 Tasks:
   [ ] Tests d'abord (un par `Scenario`, `MockDatabase`), puis ./delivery.rs.
+      État 2026-11-25 : les deux `Scenario` ont leur test inline, verts sous `--no-default-features --features events`
+      et `--all-features` (rouge constaté d'abord : `PrimaryKey`/`Column`/`Entity` absents du module). `MockDatabase`
+      non mobilisé : les deux `Scenario` portent sur les métadonnées de l'entité, aucun n'émet de requête ; la clé
+      composite est posée `#[sea_orm(primary_key, auto_increment = false)]` sur les deux colonnes (précédent
+      `rest/mod.rs`). Aucune lecture/écriture contractuelle ici — le contrat de la ligne existante/si et seulement si
+      est celui de ./dispatch.sdd, exercé par ses propres tâches. Prêt pour la synthèse `validator`.
 
 Done when:
   Les `Scenario` sont verts sur `events` et `--all-features` ; la spec est relue et approuvée avant ./delivery.rs.
