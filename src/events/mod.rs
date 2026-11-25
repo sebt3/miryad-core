@@ -29,10 +29,8 @@ pub use dispatch::{DispatchReport, EventConsumer, EventsDispatcher, dispatch_onc
 pub use emit::emit;
 pub use entity::Model as Event;
 pub use error::{EventsError, EventsFailure};
-// ./mod.sdd `Exposes` : ré-export consommé par `/src/migration/mod.rs` — case encore `[ ]` de
-// `/src/migration/mod.sdd` (amendement 2026-11-24) ; hors `cfg(test)` l'import n'a pas d'usage,
-// à retirer au clos de cette case. Même forme que `../dashboards/mod.rs`.
-#[allow(unused_imports)]
+// ./mod.sdd `Exposes` : ré-export consommé par `/src/migration/mod.rs` depuis le clos de la
+// case d'assemblage (`/src/migration/mod.sdd`, amendement 2026-11-24).
 pub(crate) use migration::migrations;
 pub use model::{NewEvent, validate_kind_name, validate_payload, validate_scope};
 

@@ -10,12 +10,8 @@ use sea_orm_migration::prelude::*;
 const NAME: &str = "m20261124_000003_create_triggers";
 
 /// Migrations du module à assembler par l'hôte (`/src/migration/mod.sdd`, en fin de liste
-/// **après** les entrées `events`) : une seule entrée.
-///
-/// `#[allow(dead_code)]` : la chaîne est morte jusqu'à la tâche `[ ]` d'assemblage de
-/// `/src/migration/mod.sdd` (amendement 2026-11-24), hors du périmètre de `./migration.sdd`
-/// — même forme que `../events/migration.rs`.
-#[allow(dead_code)]
+/// **après** les entrées `events`) : une seule entrée. Consommée par l'assemblage depuis
+/// le clos de la case d'amendement 2026-11-24 de cette spec.
 #[must_use]
 pub(crate) fn migrations() -> Vec<Box<dyn sea_orm_migration::MigrationTrait>> {
     vec![Box::new(Migration)]

@@ -23,10 +23,8 @@ pub mod schedule;
 pub use config::{InternalBinding, TriggersConfig, configure};
 pub use consumer::TriggersConsumer;
 pub use error::{TriggersError, TriggersFailure};
-// ./mod.sdd `Exposes` : ré-export consommé par `/src/migration/mod.rs` — case encore `[ ]` de
-// `/src/migration/mod.sdd` (amendement 2026-11-24) ; hors `cfg(test)` l'import n'a pas d'usage,
-// à retirer au clos de cette case. Même forme que `../events/mod.rs`.
-#[allow(unused_imports)]
+// ./mod.sdd `Exposes` : ré-export consommé par `/src/migration/mod.rs` depuis le clos de la
+// case d'assemblage (`/src/migration/mod.sdd`, amendement 2026-11-24).
 pub(crate) use migration::migrations;
 pub use model::{
     MAX_INTERVAL_SECS, MIN_INTERVAL_SECS, event_run_key, event_vars, internal_run_key, schedule_run_key,
