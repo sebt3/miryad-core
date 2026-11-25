@@ -25,10 +25,11 @@ Must not:
   Dépendre de `sea_orm`. Lire la configuration : les bornes sont des paramètres.
 
 Tasks:
-  [ ] Tests d'abord (un par `Scenario`), puis ./model.rs.
-      État 2026-11-25 : les 3 `Scenario` sont des tests inline verts sur `events` et
-      `--all-features`, plus un témoin de forme pour `NewEvent` (pas un `Scenario`) ; case
-      non close, en attente de synthèse `validator`.
+  [x] Tests d'abord (un par `Scenario`), puis ./model.rs.
+      Validé 2026-11-25 — synthèse validateur au vert : les 3 `Scenario` prouvés énoncé par
+      énoncé (grammaire exacte : nom entier ≤ 128 octets, 2..=4 segments `[a-z0-9_]`,
+      portée vide/> 255/contrôle refusés, payload objet et taille bornée), `NewEvent` conforme
+      à `Exposes`, zéro écart, batteries ciblées vertes.
       [?] model.sdd — « chacun `[a-z0-9_]+`, 128 octets au plus » : la limite se lit-elle par
           segment ou sur le nom entier ? Choix provisoire : sur le nom entier, seul lecture
           compatible avec le `Scenario` (le nom de 129 octets testé a des segments de 64

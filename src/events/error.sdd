@@ -27,9 +27,10 @@ Must not:
   Contenir `unwrap`, `expect`, `panic!` ni indexation non gardée. Porter un `DbErr` dans `EventsError`.
 
 Tasks:
-  [ ] Tests d'abord (un par `Scenario`), puis ./error.rs.
-      État 2026-11-25 : les 3 `Scenario` sont des tests inline verts sur `events` et
-      `--all-features` ; case non close, en attente de synthèse `validator`.
+  [x] Tests d'abord (un par `Scenario`), puis ./error.rs.
+      Validé 2026-11-25 — synthèse validateur au vert : les 3 `Scenario` prouvés énoncé par
+      énoncé (codes par variante, préfixe `Display`, unicité des huit codes, messages ≤ 200
+      octets sur frontière de caractère, `DbErr` nu), zéro écart, batteries ciblées vertes.
       [?] error.sdd — wording des 8 messages fixes non figé par la spec ; choix provisoire :
           anglais minimal aligné sur `../dashboards/error.rs` (`unknown event kind {kind}`,
           `events are not configured`, …). Options : français, ou wording figé dans la spec.
