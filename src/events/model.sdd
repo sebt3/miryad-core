@@ -26,6 +26,17 @@ Must not:
 
 Tasks:
   [ ] Tests d'abord (un par `Scenario`), puis ./model.rs.
+      État 2026-11-25 : les 3 `Scenario` sont des tests inline verts sur `events` et
+      `--all-features`, plus un témoin de forme pour `NewEvent` (pas un `Scenario`) ; case
+      non close, en attente de synthèse `validator`.
+      [?] model.sdd — « chacun `[a-z0-9_]+`, 128 octets au plus » : la limite se lit-elle par
+          segment ou sur le nom entier ? Choix provisoire : sur le nom entier, seul lecture
+          compatible avec le `Scenario` (le nom de 129 octets testé a des segments de 64
+          octets, valides pris isolément). Recommandation : confirmer le nom entier.
+      [?] model.sdd — `NewEvent` ne dérive que `Clone`, `Debug`, `PartialEq` (rien de plus
+          n'est listé à `Exposes`) ; choix provisoire : pas de `Serialize`/`Deserialize` ici.
+          Options : les dériver maintenant, ou attendre `./emit.sdd` qui décide de la mise en
+          base. Recommandation : attendre, `NewEvent` n'est pas la forme stockée.
 
 Done when:
   Les `Scenario` sont verts sur `events` et `--all-features` ; la spec est relue et approuvée avant ./model.rs.
