@@ -34,6 +34,36 @@ Depends on:
 
 Tasks:
   [ ] Tests d'abord (un par `Scenario`, `MockDatabase` ou PostgreSQL réel pour le scénario transactionnel, `MIRYAD_TEST_PG_URL` ; la cellule de ./config.sdd en processus dédié, `/tests/events_config.rs`), puis ./emit.rs.
+      État 2026-11-25 — cinq des six `Scenario` prouvés énoncé par énoncé, rouges constatés d'abord :
+      « avant configuration l'erreur est typée » inline dans ./emit.rs (cellule jamais posée du
+      processus de test de la libraire, journal vide) ; « un événement déclaré s'écrit », « un type
+      non déclaré est refusé avant toute écriture », « les validations rendent un seul code dans
+      l'ordre » et « une charge utile trop grosse ou non objet est refusée » en fonctions nommées de
+      /tests/events_config.rs (protocole de l'en-tête du binaire, `MockDatabase` backend `Postgres`,
+      journal d'énoncés prouvant écritures et absence d'écritures, absence de `BEGIN`/`COMMIT`, trace
+      `debug` à type et portée seulement). Le sixième, « une transaction annulée ne laisse aucun
+      événement (PostgreSQL) », est codé et branché dans la séquence mais **non exécuté ici** :
+      aucune base PostgreSQL disponible dans l'environnement du cycle (`MIRYAD_TEST_PG_URL` absente,
+      la fonction saute avec une trace `stderr`). Batteries ciblées vertes : `events` (tests et
+      clippy), défaut, `--all-features`, `fmt`. Case à passer `[x]` après exécution du scénario
+      transactionnel sous `MIRYAD_TEST_PG_URL` et synthèse `validator`.
+      `[?]` **Scénario transactionnel sans `#[ignore]`** : il exige la cellule posée, ne peut donc
+      pas vivre en test inline `#[ignore]` (le processus de la libraire ne pose jamais la cellule) ;
+      choix provisoire : fonction de la séquence du binaire dédié qui saute avec trace `stderr` quand
+      `MIRYAD_TEST_PG_URL` est absente et s'exécute sinon. Options : (a) séquence avec saut documenté
+      (retenu, seul conforme au protocole « un seul poseur » de l'en-tête) ; (b) second `#[test]`
+      poseur sous `--ignored` (contredit le protocole). Recommandation : valoir (a) et exécuter le
+      scénario avant clôture.
+      `[?]` **DDL nu en attendant ./migration.rs** : la migration du module n'est pas close (pas de
+      `migration::migrations()` nommable) ; le scénario transactionif pose `miryad_events` par un DDL
+      nu miroir du `Must` « up pose » de ./migration.sdd. Choix provisoire : le miroir, ce scénario
+      n'éprouve aucune migration ; basculer sur `migration::migrations()` au cycle de ./migration.sdd.
+      Options : (a) miroir (retenu) ; (b) attendre ./migration.sdd (bloque le scénario). Recommandation
+      : (a), bascule consignée au cycle de la migration.
+      `[?]` **Permetteurs de ./config.rs devenus utilisés** : `kinds()`, `limits()` et `current()`
+      portent un `#[allow(dead_code)]` « appelants à venir (./emit.sdd) » ; ./emit.rs est cet appelant,
+      les attributs sont désormais superflus mais ./config.rs est hors du périmètre de ./emit.sdd.
+      Choix provisoire : ne pas y toucher ; les retirer à la validation du cycle de ./dispatch.sdd.
 
 Done when:
   Les `Scenario` sont verts sur `events` et `--all-features` ; la spec est relue et approuvée avant ./emit.rs.

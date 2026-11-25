@@ -6,6 +6,7 @@
 pub mod config;
 pub mod delivery;
 pub mod dispatch;
+pub mod emit;
 pub mod entity;
 pub mod error;
 pub mod model;
