@@ -30,12 +30,31 @@ Depends on:
   les enfants listés en `References`.
 
 Tasks:
-  [ ] Tests d'abord (un témoin de compilation qui nomme chaque ré-export plat, sous `cfg(feature = "triggers")`), puis ./mod.rs.
+  [ ] Tests d'abord (un témoin de compilation qui nomme chaque ré-export plat, sous `cfg(feature = "triggers"))`), puis ./mod.rs.
+      État 2026-11-25 (implementer) : les deux `Scenario` sont verts (témoin de surface plate +
+      résolution `events::EventConsumer` sous `triggers`) sur `triggers` et `--all-features`
+      (tests, clippy, fmt ; défaut vert — la feature éteinte ne compile rien d'ici). Déclarations
+      complètes posées, doc de module reprise (« seule l'erreur » était périmé). Validator à
+      confirmer avant `[x]`.
       [?] la déclaration `#[cfg(feature = "triggers")] pub mod triggers;` est posée dans
           `/src/lib.rs` dès le premier commit (scaffolding compilable, mêmes conditions que le
           précédent `events`, commit `d13b057`) ; la tâche d'amendement de `/src/lib.sdd`
           (doc de crate, `all_features_surface` nommant les deux modules) reste un cycle à part.
           Choix provisoire : déclaration seule, sans amender la doc de crate.
+        [?] `allows` devenus consommés, non retirés ici hors du périmètre `Owns` de cette spec :
+            quatre `#[allow(dead_code)]` de `/src/workflow/client.rs` (`status` de
+            `IngressSendResponse`, `KeyedRun`, `valider_cle_run`, `trigger_run_keyed`) —
+            consommés depuis ./consumer.rs ; six à dix `#[allow(dead_code)]` des accesseurs et de
+            `current` de ./config.rs — consommés depuis ./consumer.rs et ./schedule.rs. Leur
+            retrait relève des cycles `/src/workflow/client.sdd` et ./config.sdd ; la tâche de ce
+            cycle ne les nomme pas, ils restent donc avec leur commentaire d'origine.
+            L'état réel vérifié : ./error.rs ne porte plus aucun `allow` (`to_hook_error`
+            consommé au cycle entity) ; ./entity.rs, ./model.rs, ./consumer.rs et ./schedule.rs
+            n'en portent aucun.
+        [?] `#[allow(dead_code)]` de ./migration.rs et `#[allow(unused_imports)]` du ré-export
+            `migrations` ici restent nécessaires et justifiés : la tâche d'assemblage de
+            `/src/migration/mod.sdd` est `[ ]` (amendement 2026-11-24) — même forme que
+            `../events/mod.rs`, à retirer au clos de cette case.
 
 Done when:
   Le témoin compile sous `triggers` et `--all-features` ; la spec est relue et approuvée avant ./mod.rs.
