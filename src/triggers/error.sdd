@@ -28,7 +28,10 @@ Must not:
   Porter un `DbErr` dans `TriggersError`. Contenir `unwrap`, `expect`, `panic!`.
 
 Tasks:
-  [ ] Tests d'abord (un par `Scenario`), puis ./error.rs.
+  [x] Tests d'abord (un par `Scenario`), puis ./error.rs.
+    Validé 2026-11-25 — synthèse validateur au vert : les quatre `Scenario` prouvés, douze codes
+    deux à deux distincts, `Display` préfixé, messages ≤ 200 octets sans charge utile, `DbErr` nu,
+    conversion `HookError` testée.
       [?] wording des 12 messages fixes non figé par la spec ; choix provisoire : anglais
           minimal aligné sur `../events/error.rs` et `../dashboards/error.rs` (`invalid trigger
           source`, `triggers are not configured`, …). Options : français, ou wording figé dans

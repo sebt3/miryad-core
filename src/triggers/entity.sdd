@@ -41,7 +41,12 @@ Depends on:
   ./model.sdd, ./error.sdd, ./migration.sdd, /src/resource.sdd, /src/workflow/definition.sdd, /src/users/user.sdd, @sea_orm, @chrono.
 
 Tasks:
-  [ ] Tests d'abord (un par `Scenario`, hooks appelés directement avec `MockDatabase`), puis ./entity.rs.
+  [x] Tests d'abord (un par `Scenario`, hooks appelés directement avec `MockDatabase`), puis ./entity.rs.
+    Validé 2026-11-25 — synthèse validateur au vert : les six `Scenario` avec assertions réelles,
+    ordre des contrôles (1)→(5) tenu et prouvé, owner_id NotSet en création, created_at conservé en
+    mise à jour, immuabilité source_kind prouvée, déclarations de surface lues à l'identique,
+    aucune seconde copie des règles de ./model.rs. Écart assumé : banc SQLite mémoire + Migrator
+    au lieu de MockDatabase (les hooks font deux lectures réelles), précédent `src/auth/token.rs`.
       [?] le `Task` mentionne `MockDatabase` ; les hooks de ce contrat **lisent** la base
           (contrôle (4) : `miryad_users.subject` puis la table des définitions) — une file vide
           de `MockDatabase` ne peut pas y répondre. Choix provisoire : banc SQLite en mémoire

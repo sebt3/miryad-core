@@ -35,7 +35,10 @@ Must not:
   Dépendre de `sea_orm`, de Restate ou de `reqwest`. Contenir de logique de tir ou de routage.
 
 Tasks:
-  [ ] Tests d'abord (un par `Scenario`), puis ./model.rs.
+  [x] Tests d'abord (un par `Scenario`), puis ./model.rs.
+    Validé 2026-11-25 — synthèse validateur au vert : les six `Scenario` et le témoin du `Must`
+    assertent le `Then` (bornes verrouillées, clés à la chaîne, `slot_of` en arithmétique contrôlée,
+    variables de gabarit déterministes), fonctions pures sans horloge ni base.
       [?] `scope_prefix` hors bornes (plus de 255 octets, caractère de contrôle) : la spec ne
           nomme pas de code, l'erreur attendue de la source est `InvalidSource` ; choix
           provisoire : `001`, cohérent avec « tout champ de l'autre source est InvalidSource ».
