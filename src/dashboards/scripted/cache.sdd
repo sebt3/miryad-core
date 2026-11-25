@@ -96,3 +96,21 @@ Scenario: un échec n'est pas conservé
   Given un `compute` qui échoue
   When l'appel est répété
   Then `compute` est appelé de nouveau
+
+Tasks
+  - [x] Scénarios de cache.sdd couverts par des tests sous `--features lymaille`.
+    Validé 2026-11-25 — les treize scénarios sont couverts (huit exécutions
+    stables, nouveaux tests bien exécutés, pas de flottement).
+    [?] croissance mémoire : la clé est `(resource_id, champ)` et un nouveau
+    `script_hash` remplace l'entrée du même couple ; le nombre d'entrées est
+    borné par les couples entité-champ. Mais une entrée non relancée n'est
+    jamais évincée (le TTL n'expire qu'à la relecture). Balayage périodique des
+    entrées périmées, ou s'en remettre à l'expiration à la relecture ? Choix
+    provisoire : expiration à la relecture uniquement.
+    [?] `ttl_ms == 0` rejoint l'exécution en vol sous le même hash. Un TTL nul
+    veut dire « cache immédiatement périmé » : rejoindre quand même (économie
+    de calcul) ou pas (sémantique stricte) ? Choix provisoire : on rejoint.
+    [?] l'appel hors runtime `tokio` rend `Internal` (`MRD-DASHBOARDS-024`,
+    cohérent avec `executor.sdd` pour `sleep` hors runtime) alors que `Raises`
+    de cette spec ne liste que `005` et `023`. Étendre `Raises` à `024` ou
+    rendre `005` ? Choix provisoire dans le code : `024`.
