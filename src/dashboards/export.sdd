@@ -32,7 +32,9 @@ Depends on:
 
 Tasks:
   [x] Tests d'abord (un par `Scenario`, répertoire temporaire), puis ./export.rs.
-    Fait 2026-11-25 (implementer — validation orchestrateur à venir) : 5 tests, un par `Scenario`, dans le `cfg(test)` de
+    Validé 2026-11-25 (synthèse validateur au vert : les cinq Then réellement assertés, générateur ts-rs officiel, liste publiée
+    conforme aux types `TS` des autres specs du module, aucune fuite de chemin, batteries ciblées vertes). Détail du cycle :
+    5 tests, un par `Scenario`, dans le `cfg(test)` de
     ./export.rs ; 4 rouges au premier jet (stub rendant `ExportFailed`), implementation minimale ensuite — verts sur
     `dashboards`, `dashboards,lymaille`, `--all-features` et le défaut (suites complètes, exit 0) ; clippy `-D warnings`
     vert sur ces quatre combinaisons, zéro warning sur ./export.rs et ./mod.rs ; `fmt` et `specdd lint` verts. Une ligne
