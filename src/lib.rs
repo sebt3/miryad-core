@@ -111,6 +111,7 @@
 //! | `systemone` | Client HTTP vers l'API System One (`POST /v1/systemone`) — **aucune** route, aucun état | aucune (`reqwest` déjà présent) |
 //! | `matrix` | Client Matrix de bot sur `matrix-sdk` 0.18 (E2EE, store `SeaORM`), hors défaut ; implique `db` | `matrix-sdk`, `matrix-sdk-crypto`, `matrix-sdk-store-encryption`, `zeroize`, `tokio` |
 //! | `lymaille` | Hôte de la bibliothèque `lymaille` : stores `SeaORM` de ses objets, module des ressources, kind `subagent` avec `workflow` ; implique `db` | `lymaille`, `rhai`, `rustls`, `zeroize`, `tokio`, `vynil-core` |
+//! | `dashboards` | Backend de tableaux de bord : registre de widgets, définitions déclaratives, résolution et export TypeScript — **aucun** rendu, aucune route (à l'hôte) ; service de widget scripté avec `lymaille` ; hors défaut, implique `db` | `jsonschema`, `ts-rs` |
 //!
 //! Voir aussi la bibliothèque [`dsd/`](https://github.com/sebt3/miryad-core/tree/main/dsd) : le Domain
 //! [`miryad-core`](https://github.com/sebt3/miryad-core/blob/main/dsd/miryad-core.md) et une Solution par
@@ -218,7 +219,8 @@ pub mod users;
 pub mod workflow;
 
 /// Backend de tableaux de bord (feature `dashboards`, désactivée par défaut, implique `db`) :
-/// registre de widgets, définitions et rendu ; voir `dsd/miryad-core/dashboards.md`.
+/// registre de widgets, définitions déclaratives, résolution et export TypeScript — backend seul,
+/// sans rendu ni route ; voir `dsd/miryad-core/dashboards.md`.
 #[cfg(feature = "dashboards")]
 pub mod dashboards;
 
@@ -323,6 +325,66 @@ mod tests {
         assert!(
             db_active,
             "`mcp`, `workflow` et `matrix` doivent impliquer `db` dans `[features]`"
+        );
+    }
+
+    /// Scénario verrouillé : « surface sous dashboards » (`./lib.sdd`, amendement 2026-11-24).
+    /// Sous `--no-default-features --features dashboards` (qui implique `db` dans `[features]`),
+    /// le module gate résout par les chemins plats `miryad_core::dashboards::…` — types en
+    /// position `Option`, items de fonction référencés sans appel — et la doc de crate honore le
+    /// paragraphe amendé du `Must` : le tableau nomme la feature `dashboards` (hors `default`,
+    /// implique `db`) et le croisement `dashboards` + `lymaille` (service de widget scripté) sans
+    /// le présenter comme une feature ; le `///` de la déclaration ne promet aucun rendu — le
+    /// module est backend seul (`./dashboards/mod.sdd` `Purpose`).
+    #[cfg(feature = "dashboards")]
+    #[test]
+    fn dashboards_gated_surface() {
+        fn witness(
+            _: Option<crate::dashboards::DashboardsError>,
+            _: Option<crate::dashboards::DashboardsFailure>,
+            _: Option<crate::dashboards::DashboardDef>,
+            _: Option<crate::dashboards::WidgetRegistry>,
+        ) {
+        }
+        witness(None, None, None, None);
+        std::hint::black_box(crate::dashboards::export_typescript);
+        std::hint::black_box(crate::dashboards::configure);
+        let lib = crate_source();
+        let doc = crate_doc_block(lib);
+        let dashboards_row = doc
+            .lines()
+            .find(|line| line.trim_start().starts_with("//! | `dashboards`"))
+            .expect(
+                "le tableau des features de la doc de crate doit nommer `dashboards` \
+                 (`Must` de `./lib.sdd`, amendement 2026-11-24)",
+            );
+        assert!(
+            dashboards_row.contains("implique `db`") && dashboards_row.contains("`lymaille`"),
+            "la ligne `dashboards` doit dire qu'elle implique `db` et nommer le croisement avec \
+             `lymaille` (service de widget scripté) : `{dashboards_row}`"
+        );
+        assert!(
+            !doc.contains("| `dashboards,lymaille`"),
+            "le croisement `dashboards` + `lymaille` est nommé sans être présenté comme une \
+             feature (`Must` de `./lib.sdd`, amendement 2026-11-24)"
+        );
+        let decl_at = lib
+            .find("pub mod dashboards;")
+            .expect("`pub mod dashboards` est déclaré à la racine");
+        let mod_doc: String = lib[..decl_at]
+            .lines()
+            .rev()
+            .take_while(|line| line.trim_start().starts_with("///"))
+            .map(str::trim)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            !mod_doc.contains("rendu"),
+            "le `///` de `pub mod dashboards` ne doit promettre aucun rendu : dashboards est \
+             backend seul, sans rendu ni route (`./dashboards/mod.sdd`) : `{mod_doc}`"
         );
     }
 
@@ -673,7 +735,8 @@ mod tests {
     /// `--all-features` — seule combinaison de la batterie `/tooling.sdd` où les trois modules
     /// gatés compilent ensemble — les douze chemins `miryad_core::…` du `Then` compilent : huit
     /// modules toujours compilés par témoins de types, `workflow` par ses quatre items promis,
-    /// `frontend` et `mcp` par l'item de leur routeur sous bornes, jamais appelé.
+    /// `frontend` et `mcp` par l'item de leur routeur sous bornes, jamais appelé ; `dashboards`
+    /// s'y ajoute depuis l'amendement 2026-11-24 par deux témoins de son module gate.
     #[cfg(all(feature = "static-frontend", feature = "mcp", feature = "workflow"))]
     #[test]
     fn all_features_surface() {
@@ -706,9 +769,19 @@ mod tests {
             std::mem::drop(frontend);
             std::hint::black_box(crate::mcp::mcp_router::<S>);
         }
+        // Amendement 2026-11-24 (`dashboards`) : sous `--all-features`, le module gated
+        // `dashboards` fait partie de la surface complète — témoins de types, jamais instanciés.
+        #[cfg(feature = "dashboards")]
+        fn witness_dashboards(
+            _: Option<crate::dashboards::DashboardsError>,
+            _: Option<crate::dashboards::WidgetRegistry>,
+        ) {
+        }
         witness(None, None, None, None);
         witness_always(None, None, None, None);
         witness_workflow(None, None, None, None);
+        #[cfg(feature = "dashboards")]
+        witness_dashboards(None, None);
     }
 
     /// Scénario verrouillé : « l'exécutable miryad reste hors de l'exemption racine »
