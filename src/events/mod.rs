@@ -3,5 +3,6 @@
 //! Les déclarations de modules suivront les tâches de `./mod.sdd` ; seule l'erreur
 //! `MRD-EVENTS-*` est déclarée à ce stade.
 
+pub mod entity;
 pub mod error;
 pub mod model;

@@ -31,6 +31,18 @@ Depends on:
 
 Tasks:
   [ ] Tests d'abord (un par `Scenario`, `MockDatabase`), puis ./entity.rs.
+      État 2026-11-25 : les trois `Scenario` ont leur test inline, verts sous `--no-default-features --features events`
+      et `--all-features` (rouge constaté d'abord : `Model`/`Entity`/`Column` absents du module). `MockDatabase` non
+      mobilisé : aucun de ces trois `Scenario` n'émet de requête (métadonnées et sérialisation seules). Prêt pour la
+      synthèse `validator`.
+      `[?]` — la consigne de cycle attendait un helper `event_row_to_new` dans ./entity.rs ; il n'est à l'`Exposes`
+      d'aucune spec et le `Must not` d'ici (« aucun logique ») l'interdirait. Choix provisoire : ne pas l'implémenter —
+      ./dispatch.sdd passe `&Event` (le `Model` lui-même) aux consommateurs, aucune conversion nulle part n'est
+      contractuelle. Options : (a) ne rien ajouter, recommandation ; (b) l'ajouter sous spec amendée au préalable.
+      `[?]` — Scenario « l'entité n'est pas une ressource applicative » : le `Then` délègue au Scenario « aucune
+      surface applicative » de ./mod.sdd, tâche non close à ce jour. Choix provisoire : preuve locale par sonde de
+      résolution de méthode (inhérente sous bound `MiryadResource`, repli par défaut), avec témoin de soundesse sur
+      `workflow::definition::Entity` ; ne remplace pas le Scenario de ./mod.sdd, qui reste dû par sa propre tâche.
 
 Done when:
   Les `Scenario` sont verts sur `events` et `--all-features` ; la spec est relue et approuvée avant ./entity.rs.
