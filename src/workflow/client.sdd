@@ -323,7 +323,7 @@ Tasks:
 
   [ ] Politique d'échec `on_failure` (issue #26, arbitré le 2026-11-23, DSD `workflow` `FR-22`) : compléter les littéraux `StepDefinition { … }` de ./client.rs (code et `mod tests`) par `on_failure: OnFailure::default()` ; mécanique, aucun test nouveau (les tests existants du fichier, inchangés, prouvent la compilation et le comportement). Après ./definition.sdd (champ), même branche `feat/on-failure`, un seul commit vert à la fin. Fichier : ./client.rs seul.
   [x] Amendement 2026-11-24 (`trigger_run_keyed`, DSD `triggers#DEC-4`) : tests d'abord (clé valide rejouée → `already_accepted` vrai ; première émission → faux ; clé invalide refusée avant requête ; la fonction publique `trigger_run` refuse toujours une clé), puis ./client.rs.
-    Prouvé 2026-11-25 (implementer, validator à confirmer) : trois tests d'abord rouges constatés (E0425 sur `trigger_run_keyed` absent), puis
+    Validé 2026-11-25 (synthèse validateur au vert) : trois tests d'abord rouges constatés (E0425 sur `trigger_run_keyed` absent), puis
     verts — `trigger_run_keyed_rejoue_signale_already_accepted` (corps `status: PreviouslyAccepted`, même `invocationId`, clé fournie rendue et
     portée dans l'URI), `trigger_run_keyed_premiere_emission_already_accepted_faux` (corps `Accepted`, corps `RunInput` inchangé),
     `trigger_run_keyed_cle_invalide_refusee_avant_requete` (six clés hors `[A-Za-z0-9_-]`/1..128 → `007`, serveur témoin sans aucune requête

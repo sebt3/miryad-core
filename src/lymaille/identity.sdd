@@ -95,7 +95,7 @@ Tasks:
 
   [ ] Test `admin_only_modules_has_a_single_declaration` (arbitré le 2026-11-23, constat du validator E1 de la migration `lymaille` 0.4.0) : retirer `src/lymaille/definitions/private_agent.rs` de la liste des consommateurs qui « importent et emploient » `ADMIN_ONLY_MODULES` — depuis le retrait du contrôle dans les hooks (DEC-32), ce fichier ne nomme plus la constante que dans un doc-comment, et le test ne passe que par cette ligne de doc ; la liste passe de cinq à **quatre** consommateurs (`assemble.rs`, `activation.rs`, `subagent_step.rs`, `private_toolset.rs`), le doc-comment du test est aligné. Test seul, aucun changement de production ; rouge d'abord impossible (le test est vert par accident) : la preuve est que le test reste vert **et** échoue si on retire `ADMIN_ONLY_MODULES` de `private_toolset.rs` (mutation à jeter). Fichier : ./identity.rs (`mod tests` seul).
   [x] Amendement 2026-11-24 (`SYSTEM_SUBJECT`) : tests d'abord (`resolve("miryad:system")` rend `UnknownSubject` sans requête, même si une ligne portant ce `subject` existait), puis ./identity.rs. Dépend de ../users/user.sdd.
-    Prouvé 2026-11-25 (implementer, validator à confirmer) : deux tests d'abord rouges constatés —
+    Validé 2026-11-25 (synthèse validateur au vert) : deux tests d'abord rouges constatés —
     `resolve_system_subject_is_refused_without_any_statement` (MockDatabase sans résultat préparé : seul un chemin **sans aucun SELECT**
     rend `UnknownSubject` là où le `SELECT` eût tourné en `Store` ; preuve complémentaire par `into_transaction_log` vide, pattern de
     ./../users/membership.rs) et `resolve_system_subject_is_refused_even_if_a_row_exists` (ligne posée en force par `ActiveModel` —
