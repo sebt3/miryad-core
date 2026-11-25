@@ -9,8 +9,8 @@
 //! notifications est la Solution `notifications` (DSD `miryad-core/events`).
 //!
 //! Le démarrage du dispatcher (`start_dispatcher`, `EventsDispatcher` de ./dispatch.sdd) est
-//! en attente de `/src/workflow/periodic.sdd` ( `[!]` de ./dispatch.sdd) et n'est donc pas
-//! ré-exporté ; les ré-exports plats existants sont listés à l'`Exposes` de ./mod.sdd.
+//! ré-exporté à plat depuis la livraison de `/src/workflow/periodic.sdd` (l' `[!]` de
+//! ./dispatch.sdd s'est éteint là) ; la liste complète est à l'`Exposes` de ./mod.sdd.
 
 pub mod config;
 pub mod delivery;
@@ -25,11 +25,7 @@ pub mod model;
 // déclarations ci-dessus), exactement la liste de l'`Exposes` de ./mod.sdd. À l'intérieur des
 // accolades, rustfmt impose son tri des noms — pure cosmetique.
 pub use config::{EventKinds, EventLimits, EventsConfig, configure};
-pub use dispatch::{DispatchReport, EventConsumer, dispatch_once};
-// `EventsDispatcher` et `start_dispatcher` (derniers de l'`Exposes` de ./dispatch.sdd) ne sont
-// pas ré-exportés ici : ils n'existent pas encore — bloqués par `/src/workflow/periodic.sdd`
-// ( `[!]` des `Tasks` de ./dispatch.sdd). Ce fichier les ajoutera sans amendment quand
-// ./dispatch.rs les livrera.
+pub use dispatch::{DispatchReport, EventConsumer, EventsDispatcher, dispatch_once, start_dispatcher};
 pub use emit::emit;
 pub use entity::Model as Event;
 pub use error::{EventsError, EventsFailure};
@@ -43,13 +39,11 @@ pub use model::{NewEvent, validate_kind_name, validate_payload, validate_scope};
 #[cfg(test)]
 mod tests {
     /// Scenario « la surface plate existe sous events » (`./mod.sdd`) : chaque ré-export plat
-    /// de la spec existant est nommé, en position de type ou de valeur — compilation seule,
-    /// rien n'est appelé ni instancié. Le module entier est gated par `/src/lib.rs` sous
+    /// de la spec est nommé, en position de type ou de valeur — compilation seule, rien n'est
+    /// appelé ni instancié. Le module entier est gated par `/src/lib.rs` sous
     /// `#[cfg(feature = "events")]` ; le témoin n'existe donc que sous cette feature.
-    /// `EventsDispatcher` et `start_dispatcher` sont les deux noms de l'`Exposes` que le
-    /// témoin ne peut pas nommer : ils n'existent pas ( `[!]` de ./dispatch.sdd, en attente
-    /// de `/src/workflow/periodic.sdd`) — leur référence échouerait en `E0432`, ce n'est pas
-    /// la preuve demandée.
+    /// `EventsDispatcher` et `start_dispatcher` sont nommés ici depuis la livraison de
+    /// `/src/workflow/periodic.sdd` (l' `[!]` de ./dispatch.sdd s'est éteint là).
     #[test]
     fn surface_plate_resout_sans_structure_interne() {
         // Témoins en position de type : chaque type nommé en paramètre `Option`, jamais
@@ -64,11 +58,12 @@ mod tests {
             _: Option<crate::events::EventsConfig>,
             _: Option<Box<dyn crate::events::EventConsumer>>,
             _: Option<crate::events::DispatchReport>,
+            _: Option<crate::events::EventsDispatcher>,
         ) {
         }
         witness_error(None, None);
         witness_model(None, None);
-        witness_config(None, None, None, None, None);
+        witness_config(None, None, None, None, None, None);
         // Fonctions référencées en valeur sans être appelées — leur sémantique est prouvée
         // dans les tests inline de leurs fichiers.
         std::hint::black_box(crate::events::validate_kind_name);
@@ -77,6 +72,7 @@ mod tests {
         std::hint::black_box(crate::events::configure);
         std::hint::black_box(crate::events::emit::<sea_orm::DatabaseConnection>);
         std::hint::black_box(crate::events::dispatch_once);
+        std::hint::black_box(crate::events::start_dispatcher);
     }
 
     /// Lit `root` récursivement et relève les lignes de code (hors commentaire) contenant

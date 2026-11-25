@@ -61,17 +61,19 @@ Tasks:
       éphémère, DDL miroir nu de ./migration.sdd — les scénarios n'éprouvent aucune migration).
       Batteries ciblées vertes : `events` (tests et clippy `-D warnings`), défaut,
       `--all-features`, `cargo fmt --check`.
-      `[!]` **`EventsDispatcher` et `start_dispatcher` bloqués par ./periodic.rs** : l'`Exposes`
-      les fait reposer sur `workflow::periodic::PeriodicJob` et `start_periodic` de
-      `/src/workflow/periodic.sdd`, dont le fichier `src/workflow/periodic.rs` **n'existe pas**
-      (`Tasks` non closes) — le Scenario « le dispatcher est une tâche périodique » est donc
-      sans test écrivable et les deux exports sans implémentation possible sans écrire hors de
-      l'`Owns` de cette spec. Choix provisoire : le fichier est complété sur place pour
-      `dispatch_once`/`DispatchReport`/la purge ; les deux exports attendront la livraison de
-      ./periodic.rs, puis un cycle de clôture de la présente spec (case `[x]` alors seulement).
-      Options : (a) attendre ./periodic.rs (retenu — écrire periodic.rs ici violerait son `Owns`) ;
-      (b) préfixer `EventsDispatcher` par des méthodes intrinsèques sans le trait (contredit
-      l'`Exposes`). Recommandation : (a) ; clôturer dispatch.sdd dans la foulée de periodic.sdd.
+      `[!]` **`EventsDispatcher` et `start_dispatcher` bloqués par ./periodic.rs** — ÉTEINT
+      2026-11-25 : `/src/workflow/periodic.rs` livré par son propre cycle, les deux exports sont
+      implémentés dans ./dispatch.rs (`CLE_DISPATCH = "events:dispatch"`). Le Scenario « le
+      dispatcher est une tâche périodique » est prouvé : `prefix()` inline dans ./dispatch.rs ;
+      `interval("events:dispatch")` `Some(7 s)` (tick posé, distinct du défaut 5) et
+      `interval("events:autre")` `None` dans un processus fils de /tests/events_dispatch.rs — la
+      cellule du fils est posée avec `tick_secs: 7` par `EventsConfig::with_limits` hors `limites()`
+      (les autres corps du fichier gardent tick 5, la `OnceLock` est par processus). S'y ajoute la
+      preuve inline du `POST /Periodic/events:dispatch/start` capté par mini-serveur. Choix
+      consigné : configuration pas encore posée, `interval` de la clé de dispatch rend `None` —
+      un tick sur cellule vide ne journaliserait que `MRD-EVENTS-005`, et `configure` précède le
+      démarrage de l'endpoint. La case reste `[ ]` : sa clôture attend le banc PostgreSQL des
+      autres `[?]` de ce fichier et la synthèse `validator`.
       `[?]` **Compléments PostgreSQL non exécutés** : `MIRYAD_TEST_PG_URL` absente de
       l'environnement du cycle — les branches PG réelles des scénarios (évaluation effective de
       `NOT EXISTS`/`EXISTS`, `FOR UPDATE SKIP LOCKED`) sautent avec trace `stderr`, et le scénario

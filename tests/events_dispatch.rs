@@ -59,9 +59,11 @@ use miryad_core::events::config::configure;
 use miryad_core::events::delivery;
 use miryad_core::events::dispatch::DispatchReport;
 use miryad_core::events::dispatch::EventConsumer;
+use miryad_core::events::dispatch::EventsDispatcher;
 use miryad_core::events::dispatch::dispatch_once;
 use miryad_core::events::entity;
 use miryad_core::events::error::EventsFailure;
+use miryad_core::workflow::periodic::PeriodicJob;
 use sea_orm::ConnectionTrait;
 use sea_orm::DatabaseConnection;
 use sea_orm::DbBackend;
@@ -1156,8 +1158,48 @@ fn scenario_sans_consommateur_rien_n_est_purge() {
 }
 
 // ============================================================================
-// Scenario : le dispatcher est une tâche périodique — NON IMPLÉMENTABLE EN
-// L'ÉTAT : `workflow::periodic::PeriodicJob` n'existe pas encore
-// (`src/workflow/periodic.rs` absent, `Tasks` de ../workflow/periodic.sdd non
-// closes) ; voir le `[!]` des `Tasks` de ./dispatch.sdd. Aucun test n'est écritable ici.
+// Scenario : le dispatcher est une tâche périodique
 // ============================================================================
+
+const MODE_PERIODIQUE: &str = "dispatcher_periodique";
+
+/// Le corps du fils : `EventsDispatcher` est une `PeriodicJob` de préfixe `"events"` ; son
+/// `interval` rend le tick **posé dans la configuration** (`tick_secs: 7`, distinct du défaut 5
+/// — la preuve que c'est bien la cellule qui parle) pour `events:dispatch`, et `None` pour toute
+/// autre clé. Aucune base réelle n'est nécessaire : `interval` ne lit que la cellule.
+fn corps_dispatcher_periodique() {
+    let config = EventsConfig::new(EventKinds::default()).with_limits(EventLimits {
+        tick_secs: 7,
+        ..limites()
+    });
+    configure(config).expect("première pose du processus fils : ne peut pas échouer");
+    let db = MockDatabase::new(DbBackend::Postgres).into_connection();
+    let dispatcher = EventsDispatcher::new(db);
+    assert_eq!(
+        dispatcher.prefix(),
+        "events",
+        "le préfixe du dispatcher est « events »"
+    );
+    assert_eq!(
+        block(dispatcher.interval("events:dispatch")),
+        Some(Duration::from_secs(7)),
+        "`interval` de la clé de dispatch rend le tick posé dans la configuration"
+    );
+    assert_eq!(
+        block(dispatcher.interval("events:autre")),
+        None,
+        "toute autre clé rend None : la chaîne s'arrête"
+    );
+}
+
+#[test]
+fn scenario_le_dispatcher_est_une_tache_periodique() {
+    if mode().as_deref() == Some(MODE_PERIODIQUE) {
+        corps_dispatcher_periodique();
+        return;
+    }
+    assert_fils_vert(
+        &relance(MODE_PERIODIQUE, "scenario_le_dispatcher_est_une_tache_periodique"),
+        "scenario le dispatcher est une tâche périodique",
+    );
+}

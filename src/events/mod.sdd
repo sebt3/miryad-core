@@ -48,15 +48,12 @@ Tasks:
       `events` (825 tests, 4 ignorés) tests et clippy `-D warnings`, défaut (605 en lib, toutes
       crates d'intégration au vert) et `--all-features` (1820, 21 ignorés) tests et clippy, `cargo fmt
       --check` vert, `specdd lint` 0 erreur.
-      `[!]` **Deux ré-exports de l'`Exposes` impossibles à écrire** : `EventsDispatcher` et
-      `start_dispatcher` n'existent pas dans ./dispatch.rs — bloqués par
-      `/src/workflow/periodic.sdd` (`[!]` des `Tasks` de ./dispatch.sdd, fichier
-      `src/workflow/periodic.rs` absent). Cette spec ne tranche pas : les noms ne sont ni
-      ré-exportés ni nommés par le témoin (leur `pub use` rendrait la compilation impossible).
-      La case reste `[ ]` sur ce point ; le présent fichier les ajoutera sans amendment quand
-      ./dispatch.rs les livrera, et le témoin les nommera alors. Options héritées de
-      ./dispatch.sdd : (a) attendre ./periodic.rs (retenu là-bas) ; (b) exporter des équivalents
-      hors trait (contredit l'`Exposes` de ./dispatch.sdd). Recommandation : (a).
+      `[!]` **Deux ré-exports de l'`Exposes` impossibles à écrire** — ÉTEINT 2026-11-25 :
+      ./periodic.rs livré par son propre cycle, `EventsDispatcher` et `start_dispatcher` existent
+      dans ./dispatch.rs ; ce fichier les ré-exporte à plat et le témoin les nomme (type et
+      valeur). La case reste `[ ]` : sa clôture relève du cycle de ./dispatch.sdd (banc PG) et du
+      `validator`. Historique : les noms n'étaient ni ré-exportés ni nommés (option (a) —
+      attendre ./periodic.rs — retenue, leur `pub use` rendait la compilation impossible).
       `[?]` **Forme de la preuve du Scenario « aucune surface applicative »** : le `Then` dit
       « les routes REST et les outils MCP de la crate sont énumérés » — une énumération à blanc
       exigerait de monter l'app (base, routeur complet). Choix provisoire : preuve structurelle —

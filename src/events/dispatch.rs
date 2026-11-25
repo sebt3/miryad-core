@@ -10,12 +10,13 @@
 //! fait re-remettre, jamais perdre. Les consommateurs (`triggers`, `notifications`) sont
 //! idempotents.
 //!
-//! Pendants de cette tâche (bloqués par une dépendance non livrée, `Tasks` de `./dispatch.sdd`) :
-//! `EventsDispatcher` (implémentation de `workflow::periodic::PeriodicJob`, tick sur la clé
-//! `events:dispatch`) et `start_dispatcher` (`start_periodic`) viennent avec le cycle de
-//! `/src/workflow/periodic.sdd`, dont le fichier `periodic.rs` n'existe pas encore.
+//! Horloge : le dispatcher est aussi une [`PeriodicJob`] de l'objet Restate périodique
+//! (`/src/workflow/periodic.sdd`), préfixe `"events"`, clé `events:dispatch` —
+//! [`EventsDispatcher`] à enregistrer dans les `PeriodicJobs` de l'hôte, [`start_dispatcher`] à
+//! appeler au démarrage de chaque réplique (DSD `miryad-core/events`, `DEC-2`).
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use sea_orm::ActiveModelTrait;
@@ -40,6 +41,10 @@ use super::delivery;
 use super::entity;
 use super::entity::Model as Event;
 use super::error::EventsFailure;
+use crate::workflow::client::WorkflowConfig;
+use crate::workflow::error::WorkflowError;
+use crate::workflow::periodic::PeriodicJob;
+use crate::workflow::periodic::start_periodic;
 
 /// Un consommateur d'événements enregistré par l'hôte (`./config.sdd`, DSD
 /// `miryad-core/events`, `FR-3`) : `name()` est son identifiant stable dans les lignes de
@@ -102,6 +107,82 @@ pub async fn dispatch_once(db: &DatabaseConnection) -> Result<DispatchReport, Ev
         failed,
         purged,
     })
+}
+
+/// La clé d'objet de la chaîne de dispatch (`./dispatch.sdd`, `Exposes`) : préfixe `"events"`,
+/// identifiant `dispatch` — la seule clé que [`EventsDispatcher`] reconnaît.
+const CLE_DISPATCH: &str = "events:dispatch";
+
+/// Le dispatcher vu par l'horloge des tâches récurrentes (`./dispatch.sdd`, `Exposes`, DSD
+/// `miryad-core/events` `DEC-2`) : une [`PeriodicJob`] de préfixe `"events"` dont le tick de la
+/// clé `events:dispatch` exécute un [`dispatch_once`] et en journalise le résultat (`debug`) ou
+/// l'erreur (`error`, jamais de charge utile) — `tick` ne rend rien, les consommateurs sont
+/// idempotents.
+pub struct EventsDispatcher {
+    db: DatabaseConnection,
+}
+
+impl EventsDispatcher {
+    /// Attache la connexion du journal au dispatcher ; l'hôte l'enregistre dans les
+    /// `PeriodicJobs` de son endpoint Restate.
+    #[must_use]
+    pub fn new(db: DatabaseConnection) -> Self {
+        Self { db }
+    }
+}
+
+#[async_trait]
+impl PeriodicJob for EventsDispatcher {
+    fn prefix(&self) -> &'static str {
+        "events"
+    }
+
+    /// `events:dispatch` → le tick posé dans la configuration (`./config.sdd`) ; toute autre
+    /// clé → `None` (la chaîne s'arrête). Choix conservateur ( `[?]` des `Tasks` de
+    /// `./dispatch.sdd`) : configuration pas encore posée, `None` aussi — un tick sur une
+    /// cellule vide ne ferait que journaliser `MRD-EVENTS-005`, et `configure` précède de toute
+    /// façon le démarrage de l'endpoint.
+    async fn interval(&self, key: &str) -> Option<Duration> {
+        if key != CLE_DISPATCH {
+            return None;
+        }
+        current()
+            .ok()
+            .map(|config| Duration::from_secs(config.limits().tick_secs))
+    }
+
+    /// Un cycle de remise et purge, journalisé : le rapport en `debug`, l'erreur en `error`.
+    /// Le `Display` d'`EventsFailure` porte le code `MRD-EVENTS-NNN` ou le `DbErr` de passage —
+    /// jamais une charge utile d'événement (`Must` de `./dispatch.sdd`).
+    async fn tick(&self, key: &str) {
+        match dispatch_once(&self.db).await {
+            Ok(rapport) => {
+                tracing::debug!(
+                    key,
+                    delivered = rapport.delivered,
+                    failed = rapport.failed,
+                    purged = rapport.purged,
+                    "event dispatch cycle"
+                );
+            }
+            Err(erreur) => {
+                tracing::error!(key, %erreur, "event dispatch cycle failed");
+            }
+        }
+    }
+}
+
+/// Arme la chaîne de dispatch (`./dispatch.sdd`, `Exposes`) : `start_periodic` sur la clé
+/// `events:dispatch`, idempotent, à appeler au démarrage de chaque réplique — sans consommateur
+/// configuré, `dispatch_once` ne remet ni ne purge rien, la chaîne tourne à vide.
+///
+/// # Errors
+///
+/// Les codes de `start_periodic` (`/src/workflow/periodic.sdd`) : `MRD-WORKFLOW-001` (ingress
+/// injoignable), `MRD-WORKFLOW-002` (ingress hors `2xx`), `MRD-WORKFLOW-007` (configuration ou
+/// clé invalides — la clé de cette fonction est par construction valide).
+pub async fn start_dispatcher(config: &WorkflowConfig, http: &reqwest::Client) -> Result<(), WorkflowError> {
+    start_periodic(config, http, CLE_DISPATCH).await
 }
 
 /// Une phase de remise : la transaction d'un consommateur — sélection `FOR UPDATE SKIP
@@ -221,11 +302,91 @@ fn remise_par_consumateur(name: &str) -> SelectStatement {
 
 #[cfg(test)]
 mod tests {
+    use super::EventsDispatcher;
     use super::dispatch_once;
+    use super::start_dispatcher;
     use crate::events::error::EventsError;
     use crate::events::error::EventsFailure;
+    use crate::workflow::client::WorkflowConfig;
+    use crate::workflow::periodic::PeriodicJob;
     use sea_orm::DbBackend;
     use sea_orm::MockDatabase;
+    use std::io::Read as _;
+    use std::io::Write as _;
+
+    /// Scenario « le dispatcher est une tâche périodique » — moitié sans configuration : le
+    /// préfixe porté est `"events"`, quel que soit l'état de la cellule (les deux autres
+    /// assertions du scénario, `interval` `Some`/`None`, exigent la pose de la cellule et
+    /// s'exercent dans un processus fils de `/tests/events_dispatch.rs`).
+    #[test]
+    fn le_dispatcher_porte_le_prefixe_events() {
+        let db = MockDatabase::new(DbBackend::Postgres).into_connection();
+        assert_eq!(EventsDispatcher::new(db).prefix(), "events");
+    }
+
+    /// `Exposes` « `start_dispatcher` = `start_periodic(…, "events:dispatch")` » : la requête
+    /// effectivement postée est `POST /Periodic/events:dispatch/start` — un mini-serveur
+    /// monoprocessus capte la ligne de requête puis répond `204` (patron des mini-serveurs de
+    /// `crate::workflow::error::tests`).
+    #[tokio::test]
+    async fn start_dispatcher_poste_le_start_de_events_dispatch() {
+        let Ok(listener) = std::net::TcpListener::bind("127.0.0.1:0") else {
+            panic!("impossible de binder un port libre sur 127.0.0.1");
+        };
+        let Ok(addr) = listener.local_addr() else {
+            panic!("adresse locale indisponible");
+        };
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        std::thread::spawn(move || {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(10)));
+            let mut buf: Vec<u8> = Vec::new();
+            let mut chunk = [0u8; 1024];
+            loop {
+                let Ok(lu) = stream.read(&mut chunk) else {
+                    return;
+                };
+                if lu == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&chunk[..lu]);
+                if buf.windows(4).position(|w| w == b"\r\n\r\n").is_some() {
+                    break;
+                }
+            }
+            let requete = String::from_utf8_lossy(&buf).into_owned();
+            let tete = "HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n";
+            let _ = stream.write_all(tete.as_bytes());
+            let _ = stream.flush();
+            let _ = tx.send(requete);
+        });
+        let config = WorkflowConfig {
+            admin_url: format!("http://127.0.0.1:{}", addr.port()),
+            ingress_url: format!("http://127.0.0.1:{}", addr.port()),
+            deployment_url: "http://127.0.0.1:9080".to_string(),
+        };
+        let Ok(client) = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(10))
+            .build()
+        else {
+            panic!("le client reqwest de test doit se construire");
+        };
+        start_dispatcher(&config, &client)
+            .await
+            .expect("le start de la chaîne doit être accepté (204)");
+        let Ok(requete) = rx.recv_timeout(std::time::Duration::from_secs(10)) else {
+            panic!("aucune requête n'a été reçue par le mini-serveur");
+        };
+        assert!(
+            requete
+                .lines()
+                .next()
+                .is_some_and(|l| l.starts_with("POST /Periodic/events:dispatch/start")),
+            "la clé armée doit être « events:dispatch », requête reçue : {requete}"
+        );
+    }
 
     /// `Raises` « `EventsFailure::Invalid` : `005` » : dans ce processus de test de la libraire
     /// la cellule de `./config.sdd` n'est jamais posée — `dispatch_once` rend
