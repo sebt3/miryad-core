@@ -4,6 +4,7 @@
 //! Les déclarations de modules et les ré-exports plats suivront les tâches de `./mod.sdd` ;
 //! seule l'erreur `MRD-TRIGGERS-*` est déclarée à ce stade.
 
+pub mod config;
 pub mod entity;
 pub mod error;
 pub(crate) mod migration;

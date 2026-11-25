@@ -36,6 +36,22 @@ Depends on:
 
 Tasks:
   [ ] Tests d'abord, **processus de test dédié** pour la cellule (`/tests/triggers_config.rs`), puis ./config.rs. Les scénarios qui ne posent pas la cellule restent des tests unitaires.
+      État 2026-11-25 (implementer) : les six `Scenario`/verrous sont verts sur `triggers` et
+      `--all-features` (tests, clippy, fmt ; défaut vert — la feature éteinte ne compile rien d'ici).
+      La grammaire de nom interne est verrouillée inline par la grammaire de clé de run
+      (`la_grammaire_de_liaison_interne_verrouille_la_cle_de_run`) — le `[?]` du validateur sur
+      `internal_run_key` est clos ici. Validator à confirmer avant `[x]`.
+        [?] la déclaration `pub mod config;` est posée dans `./mod.rs` comme échafaudage de ce
+            cycle (même mécanisme que le scaffolding `253b768`) ; les ré-exports plats restent la
+            tâche de ./mod.sdd. Choix provisoire : déclaration seule.
+        [?] `InternalBinding` expose quatre accesseurs `pub(crate)` (`name`, `interval_secs`,
+            `dag`, `vars`) que l'`Exposes` ne nomme pas (seuls ceux de `TriggersConfig` y sont) —
+            `./schedule.sdd` les exige au tir. Sans effet sur la surface publique (champs privés
+            préservés, `Debug` manuel inchangé). Option : les remonter à l'`Exposes`.
+            Recommandation : les nommer à l'`Exposes` au clos.
+        [?] accesseurs `pub(crate)` et `current` portés avec `#[allow(dead_code)]` (commentaire
+            citant cette spec) : premiers consommateurs en ./consumer.sdd et ./schedule.sdd ;
+            à retirer là où ils deviennent consommés, hors périmètre de ce cycle.
 
 Done when:
   Les `Scenario` sont verts sur `triggers` et `--all-features` ; la spec est relue et approuvée avant ./config.rs.
