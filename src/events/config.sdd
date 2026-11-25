@@ -39,6 +39,17 @@ Tasks:
     Note de graphe vérifiée avant cycle : `events = ["workflow"]` suffit — le dispatch est **au polling**
     (`poll_ms` de cette spec), aucun `LISTEN`/`pg_notify` n'est contracté par config.sdd ni dispatch.sdd ;
     `sqlx-postgres` n'entre pas dans le graphe `events` et le contrôle de `tooling.sdd` reste valable tel quel.
+    `[?]` **Amorce de `./dispatch.rs`** : `Depends on` exige `EventConsumer` et le fichier n'existait pas —
+    une amorce portant le trait seul, recopié de l'`Exposes` de ./dispatch.sdd, a été posée (plus la ligne
+    `pub mod dispatch;` de `./mod.sdd`) pour que `./config.rs` compile. Choix provisoire : le cycle de
+    ./dispatch.sdd complète le fichier sur place, le trait n'a pas à bouger. Options : amorce (retenu, seul
+    voie qui compile sans élargir le contrat) ; attendre le cycle de ./dispatch.sdd (bloque config.sdd) ;
+    redéclarer le trait dans ./config.rs (contredit l'`Owns` de ./dispatch.sdd). Recommandation : valoir
+    l'amorce comme dépendance due, et la consigner dans ./dispatch.sdd à son cycle.
+    `[?]` **Description de type au-delà de 200 octets** : l'`Exposes` énonce la borne sans dire si elle est
+    truncée ou refusée. Choix provisoire : refus `InvalidRegistration` (`007`), comme le nom — cohérent avec
+    « aucune valeur implicite » du module ; l'autre option (troncature silencieuse, patron `error.rs`) est
+    recommandée seulement si une description longue doit survivre.
 
 Done when:
   Les `Scenario` sont verts sur `events` et `--all-features` ; la spec est relue et approuvée avant ./config.rs.
