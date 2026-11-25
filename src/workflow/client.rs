@@ -28,6 +28,14 @@ struct DeploymentRequest<'a> {
 struct IngressSendResponse {
     #[serde(rename = "invocationId")]
     invocation_id: String,
+    /// `status` renvoyé par l'ingress (`Accepted` à la première émission sur une clé,
+    /// `PreviouslyAccepted` au rejouage — mesuré sur Restate 1.8.1 le 2026-11-24, ./client.sdd
+    /// `Exposes`, amendement 2026-11-24). Lu seulement par [`trigger_run_keyed`].
+    // Consumé par trigger_run_keyed, réservé au module triggers (./client.sdd, amendement
+    // 2026-11-24, DSD triggers#DEC-4) : allow jusqu'à l'implémentation de src/triggers/.
+    #[allow(dead_code)]
+    #[serde(default)]
+    status: Option<String>,
 }
 
 /// Emplacement des trois URL Restate d'une application consommatrice — construit par elle,
@@ -204,6 +212,109 @@ pub async fn trigger_run(
     Ok(RunHandle {
         run_key,
         invocation_id: decoded.invocation_id,
+    })
+}
+
+/// Résultat de [`trigger_run_keyed`] : la poignée du run (nouveau ou retrouvé) et le signal de
+/// rejouage — `already_accepted` est vrai quand l'ingress a répondu `status:
+/// "PreviouslyAccepted"` (mesuré Restate 1.8.1 le 2026-11-24 : même `invocationId`, un seul run
+/// exécuté, y compris après sa fin). Réservé à la crate (`triggers`, ./client.sdd `Exposes`,
+/// amendement 2026-11-24, DSD `triggers#DEC-4`) : la surface publique [`trigger_run`] refuse
+/// toute clé fournie (`workflow#AC-4`).
+// Consommé par src/triggers/ à venir (./client.sdd, amendement 2026-11-24,
+// DSD triggers#DEC-4) : allow jusqu'à l'implémentation du module triggers.
+#[allow(dead_code)]
+pub(crate) struct KeyedRun {
+    pub(crate) handle: RunHandle,
+    pub(crate) already_accepted: bool,
+}
+
+impl std::fmt::Debug for KeyedRun {
+    /// `RunHandle` (surface publique) ne derive pas `Debug` ; ce `Debug` manuel de l'item
+    /// `pub(crate)` sert aux messages d'assertion des tests (amendement 2026-11-24).
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("KeyedRun")
+            .field("run_key", &self.handle.run_key)
+            .field("invocation_id", &self.handle.invocation_id)
+            .field("already_accepted", &self.already_accepted)
+            .finish()
+    }
+}
+
+/// Grammaire d'une `run_key` : `[A-Za-z0-9_-]`, 1 à 128 octets (./client.sdd `Exposes`,
+/// amendement 2026-11-24) — vérifiée avant toute requête.
+// Consommé par trigger_run_keyed, réservé à src/triggers/ à venir (./client.sdd,
+// amendement 2026-11-24, DSD triggers#DEC-4) : allow jusqu'à cette implémentation.
+#[allow(dead_code)]
+fn valider_cle_run(cle: &str) -> Result<(), WorkflowError> {
+    let correcte = !cle.is_empty()
+        && cle.len() <= 128
+        && cle
+            .bytes()
+            .all(|octet| octet.is_ascii_alphanumeric() || octet == b'_' || octet == b'-');
+    if correcte {
+        Ok(())
+    } else {
+        Err(WorkflowError::InvalidConfig(format!(
+            "run_key {cle:?} invalide : [A-Za-z0-9_-] sur 1 à 128 octets"
+        )))
+    }
+}
+
+/// [`trigger_run`] avec la clé de run **fournie** par l'appelant au lieu d'un UUID neuf : la
+/// même requête (`POST {ingress_url}/DagInterpreter/{run_key}/run/send`, même corps `RunInput`),
+/// la garantie Restate d'un seul run exécuté par clé, et le signal [`KeyedRun::already_accepted`]
+/// qui distingue la première émission du rejouage (./client.sdd `Exposes`, amendement 2026-11-24,
+/// DSD `triggers#DEC-4`). Réservée aux modules de la crate (`triggers`) ; la fenêtre de la
+/// garantie est la rétention des clés terminées de Restate (1 jour par défaut).
+///
+/// # Errors
+///
+/// - `MRD-WORKFLOW-007` (`WorkflowError::InvalidConfig`) : `run_key` hors de la grammaire
+///   `[A-Za-z0-9_-]` sur 1 à 128 octets — refusée **avant toute requête** ; ou `admin_url`
+///   (ou `ingress_url`) invalide par [`WorkflowConfig::validate`].
+/// - Les mêmes que [`trigger_run`] ensuite (`001`/`002`/`003`).
+// Réservée au module src/triggers/ à venir (./client.sdd, amendement 2026-11-24,
+// DSD triggers#DEC-4) : allow jusqu'à l'implémentation du module triggers.
+#[allow(dead_code)]
+pub(crate) async fn trigger_run_keyed(
+    config: &WorkflowConfig,
+    http: &reqwest::Client,
+    dag: &DagSteps,
+    vars: &serde_json::Map<String, serde_json::Value>,
+    trigger: Option<&str>,
+    run_key: &str,
+) -> Result<KeyedRun, WorkflowError> {
+    valider_cle_run(run_key)?;
+    config.validate()?;
+    let response = http
+        .post(format!(
+            "{}/DagInterpreter/{}/run/send",
+            config.ingress_url, run_key
+        ))
+        .json(&RunInput {
+            dag: dag.clone(),
+            vars: vars.clone(),
+            trigger: trigger.map(str::to_string),
+        })
+        .send()
+        .await
+        .map_err(classify_transport_error)?;
+    let status = response.status();
+    if !status.is_success() {
+        let body = response.text().await.map_err(classify_transport_error)?;
+        return Err(WorkflowError::RestateRejected {
+            status: status.as_u16(),
+            body,
+        });
+    }
+    let decoded: IngressSendResponse = response.json().await.map_err(classify_transport_error)?;
+    Ok(KeyedRun {
+        handle: RunHandle {
+            run_key: run_key.to_string(),
+            invocation_id: decoded.invocation_id,
+        },
+        already_accepted: decoded.status.as_deref() == Some("PreviouslyAccepted"),
     })
 }
 
@@ -1363,6 +1474,152 @@ mod tests {
             second.get("trigger").is_none(),
             "aucune clé trigger, pas même nulle, quand le déclencheur est None"
         );
+    }
+
+    // ---------------------------------------------------------------------------
+    // trigger_run_keyed (amendement 2026-11-24, DSD `triggers#DEC-4`)
+    // ---------------------------------------------------------------------------
+
+    /// Corps `202` d'une **première** émission sur une clé : `status: "Accepted"` (mesuré sur
+    /// Restate 1.8.1, ./client.sdd `Exposes`, amendement 2026-11-24).
+    const SEND_PREVIOUSLY_ACCEPTED_BODY: &str =
+        "{\"invocationId\":\"inv_test123\",\"status\":\"PreviouslyAccepted\"}";
+
+    /// Amendement 2026-11-24 : « clé valide rejouée → `already_accepted` vrai ». Le corps de
+    /// rejouage mesuré sur Restate 1.8.1 porte le **même** `invocationId` et
+    /// `status: "PreviouslyAccepted"` ; `trigger_run_keyed` le signale et rend la clé **fournie**
+    /// dans `handle.run_key` (jamais un UUID généré).
+    #[tokio::test]
+    async fn trigger_run_keyed_rejoue_signale_already_accepted() {
+        let stub = StubServer::spawn(202, SEND_PREVIOUSLY_ACCEPTED_BODY.to_string());
+        let config = stub.config();
+        let keyed = super::trigger_run_keyed(
+            &config,
+            &test_http(),
+            &dag_fixture_un_step(),
+            &serde_json::Map::new(),
+            None,
+            "sync-binding-7",
+        )
+        .await
+        .expect("le 202 de rejouage devait rendre Ok(KeyedRun)");
+        assert!(
+            keyed.already_accepted,
+            "un corps status PreviouslyAccepted doit rendre already_accepted vrai : {keyed:?}"
+        );
+        assert_eq!(
+            keyed.handle.run_key, "sync-binding-7",
+            "la clé rendue est celle fournie, jamais un UUID généré"
+        );
+        assert_eq!(
+            keyed.handle.invocation_id, "inv_test123",
+            "l'invocationId lu dans le corps est restitué (le même qu'à la première émission)"
+        );
+        let requests = stub.requests();
+        let premiere = requests
+            .first()
+            .expect("la requête de rejouage doit avoir été capturée");
+        assert_eq!(
+            captured_run_key(premiere),
+            Some("sync-binding-7"),
+            "l'URI porte la clé fournie sous la forme /DagInterpreter/{{run_key}}/run/send : {}",
+            premiere.uri
+        );
+    }
+
+    /// Amendement 2026-11-24 : « première émission → faux ». Un corps `status: "Accepted"` rend
+    /// `already_accepted` faux, même `RunHandle` que `trigger_run` (mêmes requête et corps
+    /// `RunInput`), avec la clé fournie dans l'URI.
+    #[tokio::test]
+    async fn trigger_run_keyed_premiere_emission_already_accepted_faux() {
+        let stub = StubServer::spawn(202, SEND_ACCEPTED_BODY.to_string());
+        let config = stub.config();
+        let keyed = super::trigger_run_keyed(
+            &config,
+            &test_http(),
+            &dag_fixture_un_step(),
+            &serde_json::Map::new(),
+            Some("sub-42"),
+            "liaison-42",
+        )
+        .await
+        .expect("le 202 de première émission devait rendre Ok(KeyedRun)");
+        assert!(
+            !keyed.already_accepted,
+            "un corps status Accepted doit rendre already_accepted faux : {keyed:?}"
+        );
+        assert_eq!(keyed.handle.run_key, "liaison-42");
+        assert_eq!(keyed.handle.invocation_id, "inv_test123");
+        let requests = stub.requests();
+        let requete = requests
+            .first()
+            .expect("la première émission doit avoir été capturée");
+        assert_eq!(captured_run_key(requete), Some("liaison-42"));
+        let corps: serde_json::Value =
+            serde_json::from_slice(&requete.body).expect("le corps capturé doit être un JSON");
+        assert!(
+            corps.get("dag").is_some() && corps.get("vars").is_some() && corps.get("trigger").is_some(),
+            "même corps RunInput que trigger_run : dag, vars et trigger, rien d'autre"
+        );
+    }
+
+    /// Amendement 2026-11-24 : « clé invalide refusée AVANT requête ». Toute clé hors de la
+    /// grammaire `[A-Za-z0-9_-]` sur 1 à 128 octets rend `InvalidConfig` (`MRD-WORKFLOW-007`)
+    /// sans octet envoyé — preuve par le serveur témoin : le listener vivant n'a capté
+    /// **aucune** requête (un appel réseau partiel eût été `001`/`002`, jamais `007`).
+    #[tokio::test]
+    async fn trigger_run_keyed_cle_invalide_refusee_avant_requete() {
+        let stub = StubServer::spawn(202, SEND_ACCEPTED_BODY.to_string());
+        let config = stub.config();
+        let http = test_http();
+        let dag = dag_fixture_un_step();
+        // Hors grammaire : vide, trop longue (129 octets), espace, deux-points, point, ASCII non
+        // autorisé.
+        let trop_longue = "a".repeat(129);
+        let cles_incorrectes = ["", &trop_longue, "deux mots", "a:b", "a.b", "aé"];
+        for cle in cles_incorrectes {
+            let resultat =
+                super::trigger_run_keyed(&config, &http, &dag, &serde_json::Map::new(), None, cle).await;
+            assert!(
+                matches!(resultat, Err(WorkflowError::InvalidConfig(_))),
+                "la clé {cle:?} devait être refusée par InvalidConfig (007) : {resultat:?}"
+            );
+        }
+        assert!(
+            stub.requests().is_empty(),
+            "aucune requête ne doit avoir atteint l'ingress pour une clé invalide"
+        );
+    }
+
+    /// Amendement 2026-11-24 : « la fonction publique `trigger_run` refuse toujours une clé »
+    /// (`workflow#AC-4` inchangé) — sa signature n'offre aucun passage de clé et chaque appel
+    /// génère un UUID v4 neuf : deux appels aux mêmes entrées ne peuvent jamais résoudre vers la
+    /// même exécution.
+    #[tokio::test]
+    async fn trigger_run_generera_toujours_une_cle_neuve() {
+        let stub = StubServer::spawn(202, SEND_ACCEPTED_BODY.to_string());
+        let config = stub.config();
+        let http = test_http();
+        let dag = dag_fixture_un_step();
+        let premier = trigger_run(&config, &http, &dag, &serde_json::Map::new(), None)
+            .await
+            .expect("le premier 202 devait rendre Ok(RunHandle)");
+        let second = trigger_run(&config, &http, &dag, &serde_json::Map::new(), None)
+            .await
+            .expect("le second 202 devait rendre Ok(RunHandle)");
+        assert_ne!(
+            premier.run_key, second.run_key,
+            "deux appels trigger_run ne partagent jamais une clé : la réutilisation est réservée \
+             à trigger_run_keyed (pub(crate)), la surface publique refuse toute clé fournie"
+        );
+        for handle in [&premier, &second] {
+            let cle = Uuid::parse_str(&handle.run_key).expect("la clé de trigger_run est un UUID v4");
+            assert_eq!(
+                cle.get_version(),
+                Some(Version::Random),
+                "la clé générée est un UUID v4 aléatoire, jamais une clé déduite de l'entrée"
+            );
+        }
     }
 
     // ---------------------------------------------------------------------------
