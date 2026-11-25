@@ -31,6 +31,22 @@ Depends on:
 
 Tasks:
   [ ] Tests d'abord (un par `Scenario`, PostgreSQL réel via `MIRYAD_TEST_PG_URL` ; sans PostgreSQL, tests `#[ignore]` documentés), puis ./migration.rs.
+      [?] les quatre `Scenario` sont des tests `#[tokio::test]` marqués `#[ignore]`
+          « exige PostgreSQL (MIRYAD_TEST_PG_URL) » — aucune base PostgreSQL disponible sur le
+          banc de ce cycle : leur vert n'est pas observé, seulement la compilation et
+          l'enregistrement (1 passed, 4 ignored sous `triggers`). Rejouer avec
+          `MIRYAD_TEST_PG_URL=postgres://… cargo test --no-default-features --features triggers
+          -- triggers::migration -- --ignored`. Choix provisoire : la consigne de cycle
+          (« saut tracé + `[?]` ») ; le `[x]` de la case attend une exécution réelle sous
+          PostgreSQL, à la main du validator ou en CI.
+      [?] le verrou du registre (`migrations_rend_une_entree_nommee`) porte sur un `Must` sans
+          `Scenario` et passe d'emblée — le comportement verrouillé (une entrée, le nom exact)
+          est posé avec le fichier, sans comportement manquant à montrer en rouge ; signalé
+          sans autre conséquence.
+      [?] l'assemblage dans `/src/migration/mod.rs` (fin de liste, après les entrées `events`)
+          est hors du périmètre de `./migration.sdd` — tâche à part de `/src/migration/mod.sdd`,
+          comme pour `events` et `dashboards` ; le `#[allow(dead_code)]` de `migrations()` le
+          porte, commentaire à la ligne, même forme que `../events/migration.rs`.
 
 Done when:
   Les `Scenario` sont verts sur `triggers` et `--all-features` (ceux qui exigent PostgreSQL passent sous `MIRYAD_TEST_PG_URL`) ; la spec est relue et approuvée avant ./migration.rs.
