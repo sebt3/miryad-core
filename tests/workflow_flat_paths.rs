@@ -73,11 +73,21 @@ fn chemins_plats_resolvent_depuis_l_exterieur() {
     // Issue #84 (amendement du 2026-11-18 de ./mod.sdd) : les deux chemins du prédicat `when`
     // en position de type, sans jamais nommer `predicate`.
     fn witness_predicate(_: Option<miryad_core::workflow::Predicate>, _: Option<miryad_core::workflow::Op>) {}
+    // Amendement 2026-11-24 (`periodic`, DSD `triggers#DEC-1`) : les trois types de l'objet
+    // périodique en position de type, `start_periodic` en position de valeur — sans jamais
+    // nommer `periodic`.
+    fn witness_periodic(
+        _: Option<miryad_core::workflow::Periodic>,
+        _: Option<Box<dyn miryad_core::workflow::PeriodicJob>>,
+        _: Option<miryad_core::workflow::PeriodicJobs>,
+    ) {
+    }
     witness_execution(None, None, None, None);
     witness_definition(None, None, None, None);
     witness_lot_26(None, None, None, None);
     witness_admin(None, None, None);
     witness_predicate(None, None);
+    witness_periodic(None, None, None);
     std::hint::black_box(miryad_core::workflow::configure_policy);
     // Les quatre fonctions d'administration en position de valeur, sans appel (mêmes motifs que
     // `configure_policy` ci-dessus : la résolution du chemin plat est la seule chose prouvée).
@@ -89,6 +99,9 @@ fn chemins_plats_resolvent_depuis_l_exterieur() {
     // en dernier dans la liste plate, en position de valeur sans appel (mêmes motifs que ci-dessus).
     std::hint::black_box(miryad_core::workflow::resolve_awakeable);
     std::hint::black_box(miryad_core::workflow::reject_awakeable);
+    // Amendement 2026-11-24 (`periodic`) : la fonction de planification en position de valeur,
+    // sans appel (mêmes motifs que `configure_policy` ci-dessus).
+    std::hint::black_box(miryad_core::workflow::start_periodic);
 }
 
 /// Scenario « les steps croisés n'existent que sous leur croisement de features » : depuis l'extérieur de

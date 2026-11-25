@@ -53,6 +53,7 @@ pub use error::WorkflowError;
 pub use interpreter::DagInterpreter;
 #[cfg(all(feature = "workflow", feature = "matrix"))]
 pub use matrix_step::{MatrixEditStep, MatrixSendStep};
+pub use periodic::{Periodic, PeriodicJob, PeriodicJobs, start_periodic};
 pub use predicate::{Op, Predicate};
 pub use rhai_step::RhaiStep;
 pub use step::{MiryadWorkflowStep, RunInfo, StepError, StepRegistry};
@@ -114,11 +115,20 @@ mod tests {
         // Issue #84 (amendement du 2026-11-18 de ./mod.sdd) : les deux chemins du prédicat
         // `when` en position de type, sans jamais nommer `predicate`.
         fn witness_predicate(_: Option<crate::workflow::Predicate>, _: Option<crate::workflow::Op>) {}
+        // Amendement 2026-11-24 (`periodic`, DSD `triggers#DEC-1`) : les trois types de l'objet
+        // périodique en position de type — sans jamais nommer `periodic`.
+        fn witness_periodic(
+            _: Option<crate::workflow::Periodic>,
+            _: Option<Box<dyn crate::workflow::PeriodicJob>>,
+            _: Option<crate::workflow::PeriodicJobs>,
+        ) {
+        }
         witness_execution(None, None, None, None);
         witness_definition(None, None, None, None);
         witness_lot_26(None, None, None, None);
         witness_admin(None, None, None);
         witness_predicate(None, None);
+        witness_periodic(None, None, None);
         // Neuvième chemin : `configure_policy`, référencé en valeur sans être appelé — sa sémantique
         // `OnceLock` est prouvée par `tests/workflow_policy.rs`, hors de ce scénario.
         std::hint::black_box(crate::workflow::configure_policy);
@@ -129,6 +139,9 @@ mod tests {
         // Issue #26 (awakeable) : les deux fonctions de résolution, en dernier dans la liste plate.
         std::hint::black_box(crate::workflow::resolve_awakeable);
         std::hint::black_box(crate::workflow::reject_awakeable);
+        // Amendement 2026-11-24 (`periodic`) : la fonction de planification en position de
+        // valeur, sans appel (mêmes motifs que `configure_policy` ci-dessus).
+        std::hint::black_box(crate::workflow::start_periodic);
     }
 
     /// Scenario « les steps croisés n'existent que sous leur croisement de features » : ces deux tests
