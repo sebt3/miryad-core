@@ -222,6 +222,12 @@ pub mod workflow;
 #[cfg(feature = "dashboards")]
 pub mod dashboards;
 
+/// Journal d'événements (feature `events`, désactivée par défaut, implique `workflow` donc
+/// `db`) : boîte d'envoi transactionnelle et remise aux consommateurs ; voir
+/// `dsd/miryad-core/events.md`.
+#[cfg(feature = "events")]
+pub mod events;
+
 #[cfg(test)]
 mod tests {
     /// Scénario verrouillé : « workflow gated par la feature workflow » (`./lib.sdd`, amendement

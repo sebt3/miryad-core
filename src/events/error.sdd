@@ -28,6 +28,12 @@ Must not:
 
 Tasks:
   [ ] Tests d'abord (un par `Scenario`), puis ./error.rs.
+      État 2026-11-25 : les 3 `Scenario` sont des tests inline verts sur `events` et
+      `--all-features` ; case non close, en attente de synthèse `validator`.
+      [?] error.sdd — wording des 8 messages fixes non figé par la spec ; choix provisoire :
+          anglais minimal aligné sur `../dashboards/error.rs` (`unknown event kind {kind}`,
+          `events are not configured`, …). Options : français, ou wording figé dans la spec.
+          Recommandation : garder l'anglais minimal.
 
 Done when:
   Les `Scenario` sont verts sur `events` et `--all-features` ; la spec est relue et approuvée avant ./error.rs.
