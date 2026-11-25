@@ -30,7 +30,12 @@ Depends on:
   les enfants listés en `References`.
 
 Tasks:
-  [ ] Tests d'abord (un témoin de compilation qui nomme chaque ré-export plat en position de type ou de valeur, sous `cfg(feature = "events")`), puis ./mod.rs.
+  [x] Tests d'abord (un témoin de compilation qui nomme chaque ré-export plat en position de type ou de valeur, sous `cfg(feature = "events")`), puis ./mod.rs.
+      Validé 2026-11-25 — double synthèse validateur au vert (cycle agrégation `5b33066`, puis
+      réouverture `a8377dd` qui éteint le `[!]` : les dix-sept ré-exports de l'`Exposes` sont posés
+      et nommés par le témoin, le `allow(unused_imports)` du ré-export `migrations` a été retiré à
+      l'assemblage `49dfc9e`). Le `[?]` de l'aiguille `miryad_event` de la preuve structurelle reste
+      ouvert.
       État 2026-11-25 — ./mod.rs réécrit : doc d'en-tête corrigée (elle affirmait « seule
       l'erreur `MRD-EVENTS-*` est déclarée », périmée depuis les cycles `entity`…`dispatch`),
       déclarations complétées (`pub(crate) mod migration;` — ajoutée au cycle de
