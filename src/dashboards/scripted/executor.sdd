@@ -47,6 +47,10 @@ Tasks:
     État 2026-11-25 : la fixture manque toujours. Le scénario est réalisé en identité seulement sur base réelle et `ScriptRunner` réel — un
     script pur (`42`) n'exige aucun toolset et prouve l'exécution sous sujet sans fixture de toolset ; la partie manquante est le croisement
     droits du type × sujet (toolset accordé, serveur MCP monté), non testable sans elle.
+  [?] Lettre du `Done when` : « aucune valeur de plafond n'est écrite dans ce fichier ». Le test d'annulation écrit `max_operations:
+    u64::MAX` dans le module `#[cfg(test)]` (commenté, référencé à la `Must`) pour que seule l'annulation borne le test. La `Must` vise la
+    production ; le validateur juge l'écart acceptable en esprit. Tolérer le plafond en test, ou l'injecter depuis une constante hors
+    fichier ? Choix provisoire : toléré en test.
 
 Done when:
   Les `Scenario` sont verts sur `dashboards,lymaille` et `--all-features` ; aucune valeur de plafond n'est écrite dans ce fichier ; la spec est relue et approuvée avant ./executor.rs.
