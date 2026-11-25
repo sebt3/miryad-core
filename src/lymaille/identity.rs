@@ -51,7 +51,8 @@ impl Identity {
     /// # Errors
     ///
     /// - [`LymailleError::UnknownSubject`] : aucune ligne `miryad_users` pour ce `subject` —
-    ///   jamais un principal vide ni par défaut (DSD `DEC-3`).
+    ///   jamais un principal vide ni par défaut (DSD `DEC-3`) ; ou `subject` réservé
+    ///   `SYSTEM_SUBJECT`, refusé avant toute requête (amendement 2026-11-24, DSD `triggers#DEC-3`).
     /// - [`LymailleError::Store`] : `DbErr` d'une des deux lectures, texte expurgé.
     pub async fn resolve(&self, subject: &str) -> Result<CallerPrincipal, LymailleError> {
         caller_of(&self.db, subject).await
@@ -63,11 +64,21 @@ impl Identity {
 /// `DatabaseConnection` d'`Identity`. Corps de [`Identity::resolve`], qui y délègue — mêmes
 /// erreurs, mêmes garanties (aucune création de compte, droit admin relu à l'appel).
 ///
+/// Le `subject` réservé [`crate::users::user::SYSTEM_SUBJECT`] est refusé par `UnknownSubject`
+/// **avant toute requête** (amendement 2026-11-24, ./identity.sdd `Exposes`, DSD
+/// `miryad-core/triggers#DEC-3`) : un run interne ne peut ni emprunter les droits d'un
+/// utilisateur ni en avoir de propres — même une ligne posée en force ne devient jamais un
+/// principal.
+///
 /// # Errors
 ///
-/// - [`LymailleError::UnknownSubject`] : aucune ligne `miryad_users` pour ce `subject`.
+/// - [`LymailleError::UnknownSubject`] : aucune ligne `miryad_users` pour ce `subject`, ou
+///   `subject` réservé.
 /// - [`LymailleError::Store`] : `DbErr` d'une des deux lectures, texte expurgé.
 pub async fn caller_of<C: ConnectionTrait>(db: &C, subject: &str) -> Result<CallerPrincipal, LymailleError> {
+    if subject == crate::users::user::SYSTEM_SUBJECT {
+        return Err(LymailleError::UnknownSubject);
+    }
     let account = user::Entity::find()
         .filter(user::Column::Subject.eq(subject))
         .one(db)
@@ -190,7 +201,7 @@ mod tests {
     use crate::migration::Migrator;
     use crate::users::membership::{self, sync_group_memberships};
     use crate::users::{resolve_user, user};
-    use sea_orm::{EntityTrait, TransactionTrait};
+    use sea_orm::{DbBackend, EntityTrait, MockDatabase, TransactionTrait};
     use sea_orm_migration::MigratorTrait;
 
     async fn test_db() -> DatabaseConnection {
@@ -222,6 +233,58 @@ mod tests {
         assert!(
             rows.is_empty(),
             "`resolve` ne crée aucune ligne `miryad_users` : {rows:?}"
+        );
+    }
+
+    /// Amendement 2026-11-24 (`SYSTEM_SUBJECT`, DSD `triggers#DEC-3`) : `resolve` du subject
+    /// réservé rend `UnknownSubject` **sans requête** — preuve par le journal de transactions
+    /// de `MockDatabase` (`into_transaction_log`, même pattern que ./../users/membership.rs) :
+    /// aucune ligne préparée, et le journal doit rester vide. Sans le garde-fou, le `SELECT`
+    /// rendu par un mock sans résultat tournerait en `Store`, jamais en `UnknownSubject`.
+    #[tokio::test]
+    async fn resolve_system_subject_is_refused_without_any_statement() {
+        let conn = MockDatabase::new(DbBackend::Sqlite).into_connection();
+        let identity = Identity::new(conn.clone());
+
+        let result = identity.resolve(crate::users::user::SYSTEM_SUBJECT).await;
+
+        assert!(
+            matches!(result, Err(LymailleError::UnknownSubject)),
+            "`resolve` du subject réservé doit rendre UnknownSubject sans requête — un mock sans \
+             résultat préparé n'atteint ce bras que sans aucun SELECT : {result:?}"
+        );
+        let log = conn.into_transaction_log();
+        assert!(
+            log.is_empty(),
+            "preuve du sans-requête : le journal d'énoncés doit être vide : {log:?}"
+        );
+    }
+
+    /// Amendement 2026-11-24 (`SYSTEM_SUBJECT`, DSD `triggers#DEC-3`) : le refus vaut **même si
+    /// une ligne portant ce `subject` existait** (ligne posée en force par `ActiveModel`, en
+    /// contournant `resolve_user` qui la refuserait) — un run interne ne peut ni emprunter les
+    /// droits d'un utilisateur ni en avoir de propres.
+    #[tokio::test]
+    async fn resolve_system_subject_is_refused_even_if_a_row_exists() {
+        let db = test_db().await;
+        let forced = user::ActiveModel {
+            subject: sea_orm::Set(crate::users::user::SYSTEM_SUBJECT.to_string()),
+            email: sea_orm::Set(None),
+            display_name: sea_orm::Set(None),
+            created_at: sea_orm::Set(chrono::Utc::now()),
+            ..Default::default()
+        };
+        sea_orm::ActiveModelTrait::insert(forced, &db)
+            .await
+            .expect("fixture : la ligne portant le subject réservé est posée en force");
+        let identity = Identity::new(db);
+
+        let result = identity.resolve(crate::users::user::SYSTEM_SUBJECT).await;
+
+        assert!(
+            matches!(result, Err(LymailleError::UnknownSubject)),
+            "une ligne portant le subject réservé (jamais produite par resolve_user, posée ici \
+             en force) ne doit jamais devenir un principal : {result:?}"
         );
     }
 
