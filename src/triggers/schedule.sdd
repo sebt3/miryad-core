@@ -41,6 +41,36 @@ Depends on:
 
 Tasks:
   [ ] Tests d'abord (un par `Scenario` ; `MockDatabase` et ingress Restate factice ; les scénarios de chaîne réelle sont dans `/tests/workflow_periodic.rs`, rattaché à `/src/workflow/periodic.sdd`), puis ./schedule.rs.
+      État 2026-11-25 (implementer) : les sept `Scenario` sont verts inline (neuf tests), sur
+      `triggers` et `--all-features` (tests, clippy, fmt ; défaut vert). Validator à confirmer
+      avant `[x]`.
+        [?] les trois scénarios « bench Restate » (clé de créneau rejouée → `PreviouslyAccepted`
+            mesuré, réarmement d'une chaîne suspendue `OI-1`, absence de rafale après arrêt) ne
+            sont pas exercables dans le périmètre de ./schedule.rs : le banc d'horloge réelle
+            est `/tests/workflow_periodic.rs`, que cette spec écarte de son `Owns`. Aucun
+            `#[ignore]` inline n'a été posé faute de harnais Restate nomable ici ; la preuve est
+            reportée sur le cycle de `/src/workflow/periodic.sdd`. À nommer dans une tâche de
+            cette spec ou à rattacher explicitement.
+        [?] coutures internes `interval_avec` / `tick_avec` / `sync_chains_avec` (configuration
+            en paramètre, `Option<&TriggersConfig>` pour les deux premières) : les surfaces
+            publiques sont la lecture de `current()` suivie de l'appel des coutures — même
+            protocole que ./consumer.sdd (cellule du processus de test, voir
+            `/tests/triggers_config.rs`). Recommandation : ratifier, ou nommer les coutures à
+            l'`Exposes`.
+        [?] un échec de `start_periodic` dans `sync_chains` est journalisé sous le code
+            `MRD-TRIGGERS-009` (`RunRejected`) avec la clé seulement : la spec nomme un code
+            distinct nulle part pour le démarrage de chaîne. Option : `012` (Interne).
+            Recommandation : `009`, le même signal d'ingress.
+        [?] `sync_chains` sans configuration posée journalise `004` et rend `Ok(0)` — la spec ne
+            contracte ce cas ni dans `Raises` (seulement `Db`) ni dans un `Scenario`. Option :
+            `Err(Invalid(NotConfigured))`, hors `Raises` écrit. Recommandation : `Ok(0)` +
+            journal, conforme à « les autres échecs sont journalisés ».
+        [?] `interval` d'une clé `{id}` sur `DbErr` rend `None` (la chaîne s'arrête ; la
+            synchronisation la réarmera au prochain cycle, DSD `DEC-6`) — la spec ne tranche pas
+            entre `None` et un intervalle de repli.
+        [?] relâchement de créneau : les tests comparent la clé à `slot_of(maintenant)` ou
+            `slot_of(maintenant)+1` (un tick et son assertion peuvent chevaucher la frontière
+            de créneau) ; la détermination de la clé elle-même est prouvée par ./model.sdd.
 
 Done when:
   Les `Scenario` sont verts sur `triggers` et `--all-features` ; la spec est relue et approuvée avant ./schedule.rs.
