@@ -4,3 +4,4 @@
 //! Les déclarations de sous-modules suivent les tâches de `./mod.sdd`, en ordre alphabétique.
 
 pub mod cache;
+pub mod executor;

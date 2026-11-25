@@ -44,6 +44,9 @@ Tasks:
   [ ] Tests d'abord (un par `Scenario` ; le scénario d'identité s'appuie sur une base réelle, `real_db`, et un `ScriptRunner` réel : réalisé en identité seulement, comme dans `vanyline`), puis ./executor.rs.
   [?] Fixture de type de contexte accordant un toolset et un serveur MCP : absente de la crate. Le scénario « deux sujets de droits différents » ne vérifie que l'identité (`ana` obtient son résultat, `ben` sans compte
     est refusé) tant qu'elle n'existe pas ; case non cochée tant que la fixture manque (même limite que `vanyline`).
+    État 2026-11-25 : la fixture manque toujours. Le scénario est réalisé en identité seulement sur base réelle et `ScriptRunner` réel — un
+    script pur (`42`) n'exige aucun toolset et prouve l'exécution sous sujet sans fixture de toolset ; la partie manquante est le croisement
+    droits du type × sujet (toolset accordé, serveur MCP monté), non testable sans elle.
 
 Done when:
   Les `Scenario` sont verts sur `dashboards,lymaille` et `--all-features` ; aucune valeur de plafond n'est écrite dans ce fichier ; la spec est relue et approuvée avant ./executor.rs.
