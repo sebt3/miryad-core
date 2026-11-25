@@ -289,6 +289,22 @@ Tasks:
 
   [ ] Amendement 2026-11-24 (`dashboards`) : @migrations ajoute `crate::dashboards::migrations()` en fin de liste sous `#[cfg(feature = "dashboards")]` (paragraphe de `Must` ci-dessus) ; le Scenario « @migrations enregistre exactement les
     entrées internes » gagne l'entrée `m20261124_000001_create_dashboards` sous cette feature. Tests d'abord, puis ./mod.rs. Dépend de ../dashboards/migration.sdd.
+    [?] Effet induit consigné (rappel annoncé par le `[?]` de `../dashboards/mod.sdd`, qui notait que
+    cette case consommatrice ne mentionnait pas le retrait de l'`allow(unused_imports)`) : depuis
+    l'assemblage, le `pub(crate) use migration::migrations` de `../dashboards/mod.rs` porte un
+    `#[allow(unused_imports)]` et le `migrations()` de `../dashboards/migration.rs` un
+    `#[allow(dead_code)]`, tous deux devenus superflus (consommés hors `cfg(test)`). Retraits non
+    opérés ici : hors de l'`Owns` de cette spec (`./mod.rs` seul), aucun warning n'en résulte (des
+    `allow` superflus ne sonnent pas). Choix provisoire : les retirer dans un cycle autorisé par
+    `../dashboards/mod.sdd` et `../dashboards/migration.sdd`, sur la foi de leurs commentaires qui
+    visaient déjà ce clos.
+    [?] Second fichier hors `Owns` touché par nécessité (alignement de test seul, contrat inchangé) :
+    l'inline de `./m20260930_000001_index_api_tokens_subject.rs` (« la migration suit l'ordre
+    d'enregistrement attendu ») codait en dur la fin de liste et devenait rouge sous `dashboards` ;
+    l'amendement ajoute le `push` gated et la mention `dashboards` dans le message, sur le modèle
+    des alignements consignés `matrix`/`lymaille` du même test. Sa spec fille
+    (`./m20260930_000001_index_api_tokens_subject.sdd`) n'amende pas son texte de `Scenario` ;
+    alignement à ratifier par un passage du développeur principal sur cette spec fille.
   [ ] Amendement 2026-11-24 (`events`, `triggers`) : @migrations ajoute `crate::events::migrations()` puis `crate::triggers::migrations()` en fin de liste, sous leur feature respective (paragraphe de `Must` ci-dessus) ; le Scenario d'énumération gagne `m20261124_000002_create_events` sous `events` et `m20261124_000003_create_triggers` sous `triggers`. Tests d'abord, puis ./mod.rs. Dépend de ../events/migration.sdd et ../triggers/migration.sdd.
 Done when:
   Les dix `Scenario` (neuf originaux, un pour l'amendement 2026-09-23) sont chacun vérifiés par au
