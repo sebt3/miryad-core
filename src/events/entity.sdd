@@ -30,11 +30,11 @@ Depends on:
   ./migration.sdd (schéma), @sea_orm, @serde, @serde_json.
 
 Tasks:
-  [ ] Tests d'abord (un par `Scenario`, `MockDatabase`), puis ./entity.rs.
-      État 2026-11-25 : les trois `Scenario` ont leur test inline, verts sous `--no-default-features --features events`
-      et `--all-features` (rouge constaté d'abord : `Model`/`Entity`/`Column` absents du module). `MockDatabase` non
-      mobilisé : aucun de ces trois `Scenario` n'émet de requête (métadonnées et sérialisation seules). Prêt pour la
-      synthèse `validator`.
+  [x] Tests d'abord (un par `Scenario`, `MockDatabase`), puis ./entity.rs.
+      Validé 2026-11-25 — synthèse validateur au vert : les trois `Scenario` prouvés énoncé par énoncé
+      (cinq colonnes exactes et table `miryad_events`, aller-retour serde, sonde de non-ressource gagée par
+      témoin sur `workflow::definition::Entity`), `MockDatabase` non mobilisé (aucun Scenario n'émet de
+      requête), batteries ciblées vertes.
       `[?]` — la consigne de cycle attendait un helper `event_row_to_new` dans ./entity.rs ; il n'est à l'`Exposes`
       d'aucune spec et le `Must not` d'ici (« aucun logique ») l'interdirait. Choix provisoire : ne pas l'implémenter —
       ./dispatch.sdd passe `&Event` (le `Model` lui-même) aux consommateurs, aucune conversion nulle part n'est
