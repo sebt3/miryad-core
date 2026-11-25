@@ -375,18 +375,6 @@ mod tests {
         })
     }
 
-    /// `compute` bloqué sur `gate` (un permis consomme suffit) : garantit qu'une exécution
-    /// lente reste en cours tant que le test ne l'a pas libérée.
-    fn gated_compute(count: Arc<AtomicUsize>, gate: Arc<Notify>, value: i64) -> ComputeFn {
-        Box::new(move |_token: CancelToken| {
-            count.fetch_add(1, Ordering::SeqCst);
-            Box::pin(async move {
-                gate.notified().await;
-                Ok(entry(value))
-            })
-        })
-    }
-
     /// Scenario « le second appel dans la durée de vie ne recalcule pas » : une entrée calculée
     /// il y a 10 s avec `ttl_secs` 3600 est servie sans rappel de `compute`, `cached` vrai.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -487,29 +475,67 @@ mod tests {
     /// Scenario « des demandes concurrentes partagent une execution » : dix appels simultanes
     /// sur la meme cle sans entree appellent compute une seule fois et recoivent le meme
     /// resultat, cached faux.
+    ///
+    /// La premisse « simultanés » est garantie par une barrière d'arrivées, pas par le seul
+    /// `join_all` : l'inscription d'un demandeur est synchrone à l'appel de `get_or_compute`,
+    /// donc un compteur incrémenté après chaque appel sait exactement quand les dix sont
+    /// engagés. Le calcul attend la dixième arrivée avant de rendre : l'entrée ne peut pas
+    /// être insérée avant le dixième engagement, et aucun demandeur ne peut tomber sur elle
+    /// (`cached` vrai). Sans cette barrière, sous charge, la tâche de calcul spawnée au premier
+    /// appel pouvait s'achever entre deux appels et un demandeur suivant tombait sur
+    /// l'entrée fraîchement insérée, `cached = true` (flottant nominé par la batterie de
+    /// clôture 2026-11-25).
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn scenario_des_demandes_concurrentes_partagent_une_execution() {
         let (clock, _offset) = test_clock();
         let cache = MemoryWidgetCache::new(clock);
         let count = Arc::new(AtomicUsize::new(0));
-        let gate = Arc::new(Notify::new());
-        gate.notify_one();
-        let k = key("ana", 1);
-        let futures = (0..10)
-            .map(|_| {
-                cache.get_or_compute(
-                    k.clone(),
-                    3600,
-                    false,
-                    gated_compute(Arc::clone(&count), Arc::clone(&gate), 42),
-                )
+        let never = Arc::new(AtomicUsize::new(0));
+        let arrived = Arc::new(AtomicUsize::new(0));
+        let (all_arrived_tx, all_arrived_rx) = oneshot::channel::<()>();
+        // Le calcul du créateur attend la barrière : un oneshot est amorti, le signal émis
+        // à la dixième arrivée parvient au calcul qu'il parte avant ou après.
+        let barriered: ComputeFn = {
+            let count = Arc::clone(&count);
+            Box::new(move |_token: CancelToken| {
+                count.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async move {
+                    all_arrived_rx
+                        .await
+                        .expect("barrière : les dix demandeurs se sont engagés");
+                    Ok(entry(42))
+                }) as futures::future::BoxFuture<'static, Result<Entry, DashboardsError>>
             })
-            .collect::<Vec<_>>();
+        };
+        let k = key("ana", 1);
+        let mut all_arrived_tx = Some(all_arrived_tx);
+        // Premier appel : créateur de l'exécution, il porte le calcul à barrière.
+        let mut futures = vec![cache.get_or_compute(k.clone(), 3600, false, barriered)];
+        if arrived.fetch_add(1, Ordering::SeqCst) + 1 == 10
+            && let Some(tx) = all_arrived_tx.take()
+        {
+            let _ = tx.send(());
+        }
+        // Les neuf suivants partagent l'exécution ; le `compute` qu'ils passent ne doit
+        // jamais être appelé (compteur `never`).
+        for _ in 1..10 {
+            futures.push(cache.get_or_compute(k.clone(), 3600, false, compute(Arc::clone(&never), 99)));
+            if arrived.fetch_add(1, Ordering::SeqCst) + 1 == 10
+                && let Some(tx) = all_arrived_tx.take()
+            {
+                let _ = tx.send(());
+            }
+        }
         let results = join_all(futures).await;
         assert_eq!(
             count.load(Ordering::SeqCst),
             1,
             "compute est appelé une seule fois"
+        );
+        assert_eq!(
+            never.load(Ordering::SeqCst),
+            0,
+            "les neuf autres demandeurs ont partagé l'exécution"
         );
         let expected = json!({ "v": 42 });
         for result in results {

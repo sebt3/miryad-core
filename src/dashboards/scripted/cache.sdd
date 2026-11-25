@@ -57,6 +57,16 @@ Tasks:
     un design « champs calculés » qui n'existe dans aucune spec de la crate ;
     le contrat approuvé est bien celui de cette spec et le code livré lui est
     conforme.
+    Fix du flottant nominé 2026-11-25 : le Scenario « des demandes concurrentes
+    partagent une exécution » ne garantissait pas sa prémisse d'arrivée simultanée —
+    la tâche de calcul spawnée au premier appel pouvait s'achever et insérer l'entrée
+    avant l'appel suivant, qui recevait alors `cached` vrai (assert `cache.rs:517`,
+    ~2/170 exécutions sous charge ; le compteur `count == 1` n'a jamais bougé, la
+    déduplication fonctionnait). Le test inscrit désormais ses dix demandeurs
+    (l'inscription est synchrone à l'appel de `get_or_compute`) et le calcul attend
+    la dixième arrivée avant de rendre. Contrat et production inchangés ; instabilité
+    close par 160 exécutions sans échec (dont 100 sous charge CPU) sur les deux
+    graphes nominés.
 
 Done when:
   Les `Scenario` sont verts sur `dashboards,lymaille` et `--all-features`, sans attente réelle ; la spec est relue et approuvée avant ./cache.rs.
