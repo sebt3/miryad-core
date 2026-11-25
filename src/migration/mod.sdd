@@ -298,6 +298,11 @@ Tasks:
     `allow` superflus ne sonnent pas). Choix provisoire : les retirer dans un cycle autorisé par
     `../dashboards/mod.sdd` et `../dashboards/migration.sdd`, sur la foi de leurs commentaires qui
     visaient déjà ce clos.
+    Fermeture consignée 2026-11-25 : le cycle autorisé a eu lieu — le `#[allow(unused_imports)]` est retiré de
+    `../dashboards/mod.rs` (l'import est consommé hors `cfg(test)` par `crate::dashboards::migrations()` appelé ici,
+    clippy vert sous `dashboards` comme sous `dashboards,lymaille`) ; le `[?]` de `../dashboards/mod.sdd` est fermé en
+    conséquence. Le `#[allow(dead_code)]` de `../dashboards/migration.rs`, lui aussi devenu superflu, reste à retirer
+    dans un cycle autorisé par cette spec fille — hors du présent périmètre.
     [?] Second fichier hors `Owns` touché par nécessité (alignement de test seul, contrat inchangé) :
     l'inline de `./m20260930_000001_index_api_tokens_subject.rs` (« la migration suit l'ordre
     d'enregistrement attendu ») codait en dur la fin de liste et devenait rouge sous `dashboards` ;

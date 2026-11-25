@@ -22,10 +22,9 @@ pub mod validate;
 pub use config::{DashboardBounds, DashboardDefaults, DashboardsConfig, configure};
 pub use error::{DashboardsError, DashboardsFailure};
 pub use export::export_typescript;
-// ./mod.sdd `Exposes` : ré-export consommé par `/src/migration/mod.rs` — case encore `[ ]` de
-// `src/migration/mod.sdd` (amendement 2026-11-24) ; hors `cfg(test)` l'import n'a pas d'usage, à
-// retirer au clos de cette case.
-#[allow(unused_imports)]
+// ./mod.sdd `Exposes` : ré-export consommé par `/src/migration/mod.rs` (amendement 2026-11-24 de
+// `/src/migration/mod.sdd`, clos : l'assemblage appelle `crate::dashboards::migrations()` hors
+// `cfg(test)`).
 pub(crate) use migration::migrations;
 pub use model::{
     DASHBOARD_GRID_COLUMNS, DashboardBody, DashboardDef, DashboardView, Kind, Layout, Origin, Resolved,
