@@ -31,7 +31,16 @@ Depends on:
   ./model.sdd, ./error.sdd, @ts_rs, @std::fs ; ./scripted/service.sdd sous `lymaille`.
 
 Tasks:
-  [ ] Tests d'abord (un par `Scenario`, répertoire temporaire), puis ./export.rs.
+  [x] Tests d'abord (un par `Scenario`, répertoire temporaire), puis ./export.rs.
+    Fait 2026-11-25 (implementer — validation orchestrateur à venir) : 5 tests, un par `Scenario`, dans le `cfg(test)` de
+    ./export.rs ; 4 rouges au premier jet (stub rendant `ExportFailed`), implementation minimale ensuite — verts sur
+    `dashboards`, `dashboards,lymaille`, `--all-features` et le défaut (suites complètes, exit 0) ; clippy `-D warnings`
+    vert sur ces quatre combinaisons, zéro warning sur ./export.rs et ./mod.rs ; `fmt` et `specdd lint` verts. Une ligne
+    `pub mod export;` ajoutée à ./mod.rs (précédent : déclaration seule par le cycle enfant, ré-exports plats gardés pour ./mod.sdd).
+    [?] Le Scenario « un répertoire impossible rend une erreur typée » etait vert des la phase rouge : le stub minimal rendait deja
+    `ExportFailed`, l'erreur exacte attendue. Choix provisoire : test garde tel quel — il verrouille la variante, le code `026`, et
+    l'absence de chemin dans le message contre l'implementation reelle, pas contre le stub. Options : faire echouer le stub d'abord sur
+    un autre comportement. Sans effet sur le contrat observable. Recommandation : conserver.
 
 Done when:
   Les `Scenario` sont verts sur `dashboards`, `dashboards,lymaille` et `--all-features` ; la spec est relue et approuvée avant ./export.rs.
