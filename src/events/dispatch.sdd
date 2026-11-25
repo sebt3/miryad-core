@@ -49,6 +49,44 @@ Depends on:
 Tasks:
   [ ] Tests d'abord (un par `Scenario`, **PostgreSQL réel** via `MIRYAD_TEST_PG_URL` dans /tests/events_dispatch.rs — `FOR UPDATE SKIP LOCKED` n'existe pas ailleurs ; consommateurs factices ; sans PostgreSQL, tests `#[ignore]` documentés, voir la question
     de portée de `../dashboards/migration.sdd`), puis ./dispatch.rs.
+      État 2026-11-25 — huit des neuf `Scenario` prouvés énoncé par énoncé sur `MockDatabase`
+      (journal d'énoncés : `NOT EXISTS` de la sélection, lignes de remise insérées seulement au
+      succès, ordre lignes-puis-événements de la purge, `LIMIT 1000`, `SELECT` de candidats unique),
+      rouges constatés d'abord sur un stub temporaire de `dispatch_once` (six échecs pour la bonne
+      raison — remise absente ; « sans consommateur » et le `005` inline sont vertueux sur le stub
+      par construction, aucun comportement observable attendu). Chaque scénario pose la cellule de
+      ./config.sdd dans un **processus fils dédié** (patron de `src/lymaille/secret.rs`, variable
+      `MIRYAD_TEST_PG_URL` jamais affichée). Le `005` sans configuration est verrouillé inline dans
+      ./dispatch.rs. Compléments PostgreSQL réels branchés sur `MIRYAD_TEST_PG_URL` (schéma
+      éphémère, DDL miroir nu de ./migration.sdd — les scénarios n'éprouvent aucune migration).
+      Batteries ciblées vertes : `events` (tests et clippy `-D warnings`), défaut,
+      `--all-features`, `cargo fmt --check`.
+      `[!]` **`EventsDispatcher` et `start_dispatcher` bloqués par ./periodic.rs** : l'`Exposes`
+      les fait reposer sur `workflow::periodic::PeriodicJob` et `start_periodic` de
+      `/src/workflow/periodic.sdd`, dont le fichier `src/workflow/periodic.rs` **n'existe pas**
+      (`Tasks` non closes) — le Scenario « le dispatcher est une tâche périodique » est donc
+      sans test écrivable et les deux exports sans implémentation possible sans écrire hors de
+      l'`Owns` de cette spec. Choix provisoire : le fichier est complété sur place pour
+      `dispatch_once`/`DispatchReport`/la purge ; les deux exports attendront la livraison de
+      ./periodic.rs, puis un cycle de clôture de la présente spec (case `[x]` alors seulement).
+      Options : (a) attendre ./periodic.rs (retenu — écrire periodic.rs ici violerait son `Owns`) ;
+      (b) préfixer `EventsDispatcher` par des méthodes intrinsèques sans le trait (contredit
+      l'`Exposes`). Recommandation : (a) ; clôturer dispatch.sdd dans la foulée de periodic.sdd.
+      `[?]` **Compléments PostgreSQL non exécutés** : `MIRYAD_TEST_PG_URL` absente de
+      l'environnement du cycle — les branches PG réelles des scénarios (évaluation effective de
+      `NOT EXISTS`/`EXISTS`, `FOR UPDATE SKIP LOCKED`) sautent avec trace `stderr`, et le scénario
+      `#[ignore]` « deux répliques » n'a jamais tourné. Choix provisoire : les lancer sur un banc
+      (`MIRYAD_TEST_PG_URL=… cargo test --no-default-features --features events -- --ignored` et
+      sans `--ignored`) avant de passer la case `[x]`. Options : (a) banc au cycle de clôture
+      (retenu) ; (b) valoir la voie `MockDatabase` seule (laisse `SKIP LOCKED` sans preuve).
+      `[?]` **Permetteurs de ./config.rs devenus utilisés** : `consumers()` est désormais consommé
+      par ./dispatch.rs (le `limits()` et le `current()` par ./emit.rs) ; les `#[allow(dead_code)]`
+      « appelants à venir » que ./emit.sdd recommandait de retirer « à la validation du cycle de
+      ./dispatch.sdd » sont superflus, mais ./config.rs est **hors du `Can modify`** de cette spec.
+      Choix provisoire : ne pas y toucher (clippy `events` et `--all-features` : zéro avertissement,
+      l'`unused_allow` ne se déclenche pas) ; les retirer dans une modification autonome de
+      ./config.rs. Options : (a) hors périmètre, consignation ici (retenu) ; (b) élargir le
+      `Can modify` de cette spec à ./config.rs (élargissement non arbitré).
 
 Done when:
   Les `Scenario` sont verts sur `events` et `--all-features` (ceux qui exigent PostgreSQL passent sous `MIRYAD_TEST_PG_URL`) ; la spec est relue et approuvée avant ./dispatch.rs.
