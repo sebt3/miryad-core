@@ -93,6 +93,10 @@ Tasks:
       (rejeu en boucle avec capture, ou `--test-threads=1`). À ne pas enterrer.
       État 2026-11-25 (validation du cycle `workflow/periodic`) : aucune récurrence sur les runs
       `--all-features` depuis (1826 lib, 0 échec, plusieurs passes) ; la traque continue à la clôture.
+      Clos 2026-11-25 (batterie de clôture) : le flottant est nominé — c'est
+      `dashboards::scripted::cache::tests::scenario_des_demandes_concurrentes_partagent_une_execution`,
+      prémisse d'arrivée simultanée du test, sans aucun rapport avec ./dispatch.rs ; corrigé en `ecfef66`
+      (barrière d'arrivées, production inchangée, 190 runs sans échec).
       `[?]` **Permetteurs de ./config.rs devenus utilisés** : `consumers()` est désormais consommé
       par ./dispatch.rs (le `limits()` et le `current()` par ./emit.rs) ; les `#[allow(dead_code)]`
       « appelants à venir » que ./emit.sdd recommandait de retirer « à la validation du cycle de
