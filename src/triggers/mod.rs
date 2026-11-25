@@ -5,3 +5,4 @@
 //! seule l'erreur `MRD-TRIGGERS-*` est déclarée à ce stade.
 
 pub mod error;
+pub mod model;

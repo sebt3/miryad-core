@@ -36,6 +36,19 @@ Must not:
 
 Tasks:
   [ ] Tests d'abord (un par `Scenario`), puis ./model.rs.
+      [?] `scope_prefix` hors bornes (plus de 255 octets, caractère de contrôle) : la spec ne
+          nomme pas de code, l'erreur attendue de la source est `InvalidSource` ; choix
+          provisoire : `001`, cohérent avec « tout champ de l'autre source est InvalidSource ».
+          Option alternative : `008` (`InvalidName`). Recommandation : `001`.
+      [?] `scope_prefix` vide (`Some("")`) : accepté par le choix provisoire (aucune borne ne
+          l'exclut, et « optionnel » porte l'absent) ; option : le refuser comme le préfixe
+          trop long. Recommandation : accepter, `None` et `Some("")` filtrent pareil.
+      [?] ordre des contrôles de `validate_source` quand deux violations coexistent (mélange
+          de champs et intervalle hors bornes) : le mélange (`001`) est vérifié avant
+          l'intervalle (`002`) ; le Scenario ne teste pas la coexistence. Recommandation :
+          garder cet ordre, la grammaire de la source précède ses bornes.
+      [?] wording des messages fixes de `./error.rs` portés par les rejets de ces fonctions :
+          voir le `[?]` de ./error.sdd (anglais minimal).
 
 Done when:
   Les `Scenario` sont verts sur `triggers` et `--all-features` ; la spec est relue et approuvée avant ./model.rs.
