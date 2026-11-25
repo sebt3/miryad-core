@@ -15,6 +15,7 @@ References:
   /dsd/miryad-core/dashboards.md — `FR-7`, `FR-8`, `FR-11`, `DEC-1`, `DEC-4`, `AC-6`, `AC-7`
   ./cache.sdd — `WidgetCache`, `CacheKey`, `Entry`, `Clock` ; ./executor.sdd — `ScriptExecutor` ; ../output.sdd — `validate_output` ; ../entity.sdd — le tableau stocké ; ../model.sdd — `WidgetOutput`
   ../error.sdd — `DashboardsFailure`, `WidgetNotFound` (`016`), `NoContext` (`025`)
+  /tests/dashboards_config.rs — binaire de scénarios à cellule posée (propriété `../config.sdd`, protocole d'extension consigné dans son en-tête) pour les scénarios qui exigent la config posée
   `vanyline` `app/src/widgets/run.sdd` — spec portée (relecture du script côté serveur, widget introuvable sans distinction, états)
 
 Exposes:
@@ -61,11 +62,9 @@ Tasks:
         stabilité intra-processus seulement — le cache n'est jamais persisté, ./cache.sdd `Must
         not`). Options : fnv ou sha2 (déjà au graphe par `db`) si une stabilité inter-processus
         devient un jour requise. Recommandation : conserver tant que le cache reste mémoire pure.
-    [?] /tests/dashboards_config.rs a un seul propriétaire (./config.sdd, `Can modify`) ; la règle
-        des fichiers de `tests/` voudrait que ./service.sdd les cite aussi en `References`. La
-        règle du cycle n'autorisant que des lignes `[?]`/`[!]` dans les `Tasks` pendant un cycle,
-        la citation reste à ajouter par `spec-dd`. Recommandation : l'ajouter au prochain passage
-        de spec sur ./service.sdd.
+    [x] La citation de /tests/dashboards_config.rs en `References` de cette spec, restée à la main
+        du `spec-dd` : ajoutée le 2026-11-25 (binaire à propriétaire unique `../config.sdd`,
+        protocole d'extension de son en-tête).
     [?] Le fil de « l'abandon d'un demandeur » exerce l'abandon par `select!` puis abandon du futur
         épinglé (le Scenario ne dit pas comment l'hôte abandonne) ; le cache garantit que
         l'inscription est retirée au drop du futur d'attente, quelle que soit la voie d'abandon.
