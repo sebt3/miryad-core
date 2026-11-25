@@ -9,4 +9,5 @@ pub mod dispatch;
 pub mod emit;
 pub mod entity;
 pub mod error;
+pub(crate) mod migration;
 pub mod model;

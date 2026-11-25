@@ -33,6 +33,30 @@ Depends on:
 
 Tasks:
   [ ] Tests d'abord (un par `Scenario`, sur PostgreSQL réel via `MIRYAD_TEST_PG_URL` ; sans PostgreSQL, tests `#[ignore]` documentés — voir la question de portée des tests SQLite de `../dashboards/migration.sdd`), puis ./migration.rs.
+      État 2026-11-25 — ./migration.rs écrit test-first : les quatre `Scenario` sont des tests
+      `#[ignore]` documentés (schéma `t_<16 hex>`, sonde `pg_indexes`, pattern de
+      `../dashboards/migration.rs`) et le registre du premier `Must` est verrouillé par un test
+      normal `migrations_rend_une_entree_nommee` — la spec ne porte pas de `Scenario` pour ce
+      point, contrairement à `../dashboards/migration.sdd`, mais la consigne de cycle l'exige
+      testable en lib. Rouges constatés d'abord (échec de compilation pour raison exacte :
+      `super::Migration` et `super::migrations` inexistants, 7 erreurs au total), puis vert : batteries ciblées `events` (823 tests, 4
+      ignorés), défaut (605), `--all-features` (1818, 21 ignorés), clippy muet sur ces trois
+      graphes, `cargo fmt --check` vert. La clé primaire composite s'émet par
+      `TableCreateStatement::primary_key(&mut Index::create())`, vérifié au source de `sea-query`
+      1.0.2 (`src/table/create.rs:250`, `index.primary = true`), même idiomatisme que
+      `src/lymaille/migration.rs` — pas de `execute_unprepared`.
+      `[?]` **Non exécuté faute de PostgreSQL** : `MIRYAD_TEST_PG_URL` absente de l'environnement
+      du cycle — les quatre `Scenario` d'exécution réelle (`up` pose les deux tables et l'index,
+      clé de remise composite, `down` défait dans l'ordre, `up` rejouable) restent à rejouer sur
+      le banc : `MIRYAD_TEST_PG_URL=postgres://… cargo test --no-default-features --features events
+      -- events::migration -- --ignored`. La case tient jusqu'à cette exécution (`Done when`).
+      Recommandation : banc au cycle de clôture, comme celui de `../dashboards/migration.sdd`.
+      `[?]` **Une ligne hors `Owns`** : `pub(crate) mod migration;` ajouté dans ./mod.rs — requis
+      pour compiler les tests inline d'ici, et déjà à l'`Exposes` de ./mod.sdd (déclaration
+      listée, amendement 2026-11-24) ; la consigne de cycle l'autorise expressément. ./mod.rs
+      reste la propriété de ./mod.sdd ; rien d'autre n'y a été touché au cycle 1. Choix
+      provisoire : conserver la ligne.
+
 
 Done when:
   Les `Scenario` sont verts sur `events` et `--all-features` (ceux qui exigent PostgreSQL passent sous `MIRYAD_TEST_PG_URL`) ; la spec est relue et approuvée avant ./migration.rs.
