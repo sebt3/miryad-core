@@ -45,8 +45,12 @@ Tasks:
       événement (PostgreSQL) », est codé et branché dans la séquence mais **non exécuté ici** :
       aucune base PostgreSQL disponible dans l'environnement du cycle (`MIRYAD_TEST_PG_URL` absente,
       la fonction saute avec une trace `stderr`). Batteries ciblées vertes : `events` (tests et
-      clippy), défaut, `--all-features`, `fmt`. Case à passer `[x]` après exécution du scénario
-      transactionnel sous `MIRYAD_TEST_PG_URL` et synthèse `validator`.
+      clippy), défaut, `--all-features`, `fmt`. Synthèse `validator` du 2026-11-25 : PASS sur les
+      cinq `Scenario` exécutables — ordre des validations strictement conforme, journal d'énoncés
+      prouvant l'absence d'écriture et l'absence de transaction, trace sans charge utile vérifiée
+      par capture, scénario PG correct et complet (schéma éphémère, DDL miroir de ./migration.sdd,
+      rollback puis comptage à zéro) avec saut tracé et non silencieux. Case à passer `[x]` après
+      exécution du scénario transactionnel sous `MIRYAD_TEST_PG_URL`.
       `[?]` **Scénario transactionnel sans `#[ignore]`** : il exige la cellule posée, ne peut donc
       pas vivre en test inline `#[ignore]` (le processus de la libraire ne pose jamais la cellule) ;
       choix provisoire : fonction de la séquence du binaire dédié qui saute avec trace `stderr` quand
