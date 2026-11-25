@@ -158,7 +158,6 @@ impl std::error::Error for TriggersFailure {}
 /// Conversion pour les hooks exposés aux applications consommatrices : `HookError` ne porte
 /// jamais de code `MRD-*` (`/.specdd/bootstrap.project.md`) — le `code` est la constante
 /// applicative `"trigger_invalid"`, le `message` porte le `Display` avec son identifiant.
-#[allow(dead_code)] // ./error.sdd Exposes : conversion déclarée avec le fichier ; appelants à venir (./entity.sdd).
 pub(crate) fn to_hook_error(err: &TriggersError) -> HookError {
     HookError::with_code("trigger_invalid", err.to_string())
 }
