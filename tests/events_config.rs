@@ -56,6 +56,7 @@ use miryad_core::events::config::EventsConfig;
 use miryad_core::events::config::configure;
 use miryad_core::events::dispatch::EventConsumer;
 use miryad_core::events::emit::emit;
+use miryad_core::events::emit::emit_once;
 use miryad_core::events::entity::Model;
 use miryad_core::events::error::EventsError;
 use miryad_core::events::error::EventsFailure;
@@ -140,6 +141,7 @@ fn une_configuration_se_pose_une_fois() {
     les_validations_rendent_un_seul_code_dans_l_ordre();
     une_charge_utile_trop_grosse_ou_non_objet_est_refusee();
     une_transaction_annulee_ne_laisse_aucun_evenement();
+    une_cle_de_deduplication_rejouee_n_ecrit_qu_une_fois();
 }
 
 // ——— Scénarios `./emit.sdd` : cellule posée, `MockDatabase` (backend Postgres, seul graphe
@@ -372,6 +374,60 @@ fn une_charge_utile_trop_grosse_ou_non_objet_est_refusee() {
     assert_refus_sans_ecriture(echec, "MRD-EVENTS-003", db, "charge utile trop grosse");
 }
 
+// ——— Scénario `./emit.sdd` (amendement 2026-11-26) : clé de déduplication ———
+
+/// Scenario « une clé de déduplication rejouée n'écrit qu'une fois » (`./emit.sdd`,
+/// amendement 2026-11-26, DSD `events#FR-8`) : sous la cellule posée, `emit_once` rend
+/// `true` à la première écriture — le miroir renvoie la ligne par la voie `INSERT …
+/// RETURNING` du graphe PostgreSQL — puis `false` au rejeu : le second énoncé reçoit un jeu
+/// de résultats vide, la clause `ON CONFLICT (\"dedup_key\") DO NOTHING` neutralise le
+/// conflit et `DbErr::RecordNotInserted` est cartographié en `false`, jamais en erreur —
+/// c'est le journal des énoncés qui prouve la clause. La clé vide est refusée par `004`
+/// **avant écriture** (`Exposes` amendé) : journal vide.
+fn une_cle_de_deduplication_rejouee_n_ecrit_qu_une_fois() {
+    let ligne = Model {
+        id: 7,
+        kind: "feeds.entry.created".to_string(),
+        scope: "feed/42".to_string(),
+        payload: json!({"entry": 7}),
+        created_at: chrono::Utc::now(),
+        dedup_key: Some("run-finished:k1".to_string()),
+    };
+    let db = MockDatabase::new(DbBackend::Postgres)
+        .append_query_results([vec![ligne], Vec::new()])
+        .into_connection();
+    let premier = block(emit_once(
+        &db,
+        event("feeds.entry.created", "feed/42", json!({"entry": 7})),
+        "run-finished:k1",
+    ))
+    .expect("la première écriture d'une clé nouvelle doit réussir");
+    assert!(premier, "la ligne écrite rend true");
+    let rejouee = block(emit_once(
+        &db,
+        event("feeds.entry.created", "feed/42", json!({"entry": 7})),
+        "run-finished:k1",
+    ))
+    .expect("un conflit de déduplication est un false, jamais une erreur");
+    assert!(!rejouee, "la clé rejouée rend false");
+    let statements = statements_du_log(db);
+    assert_eq!(statements.len(), 2, "deux énoncés sont émis : {statements:?}");
+    for sql in &statements {
+        assert!(
+            sql.contains("ON CONFLICT") && sql.contains("\"dedup_key\"") && sql.contains("DO NOTHING"),
+            "l'énoncé porte la clause de conflit sur `dedup_key` : {sql}"
+        );
+    }
+    let db = MockDatabase::new(DbBackend::Postgres).into_connection();
+    let echec = block(emit_once(
+        &db,
+        event("feeds.entry.created", "feed/42", json!({"entry": 7})),
+        "",
+    ))
+    .expect_err("une clé vide doit être refusée avant écriture");
+    assert_refus_sans_ecriture(echec, "MRD-EVENTS-004", db, "clé de déduplication vide");
+}
+
 // ——— Scénario `./emit.sdd` sur PostgreSQL réel : `MIRYAD_TEST_PG_URL` ———
 
 /// Variable d'environnement portant l'URL PostgreSQL de test (jamais affichée).
@@ -391,8 +447,11 @@ fn scrub_url(text: &str, url: &str) -> String {
 /// elle exige la cellule posée, donc vit dans la séquence de ce processus plutôt qu'en test
 /// `#[ignore]` inline : sans `MIRYAD_TEST_PG_URL` la fonction saute avec une trace `stderr`
 /// explicite, avec elle le scénario s'exécute vraiment. Le schéma monte par un DDL nu miroir
-/// du `Must` « up pose » de `./migration.sdd` (`m20261124_000002`) : le cycle de ce fichier
-/// n'est pas clos et ce scénario n'éprouve aucune migration, seulement la transaction.
+/// du `Must` « up pose » de `./migration.sdd` (`m20261124_000002`, forme amendée du
+/// 2026-11-26 : six colonnes dont `dedup_key`, index `ix_miryad_events_created_at` et index
+/// unique `uq_miryad_events_dedup_key`) : le cycle de ce fichier n'est pas clos et ce
+/// scénario n'éprouve aucune migration, seulement la transaction. `miryad_event_deliveries`
+/// n'est pas posée ici : `emit` n'écrit jamais que dans `miryad_events` (`Must not`).
 fn une_transaction_annulee_ne_laisse_aucun_evenement() {
     let Some(url) = pg_url() else {
         eprintln!(
@@ -437,7 +496,7 @@ fn une_transaction_annulee_ne_laisse_aucun_evenement() {
             "CREATE TABLE \"miryad_events\" (\"id\" bigserial NOT NULL, \
              \"kind\" varchar(128) NOT NULL, \"scope\" varchar(255) NOT NULL, \
              \"payload\" json NOT NULL, \"created_at\" timestamp with time zone NOT NULL, \
-             PRIMARY KEY (\"id\"))",
+             \"dedup_key\" varchar(255) NULL, PRIMARY KEY (\"id\"))",
         )
         .await
         .expect("le miroir du DDL de ./migration.sdd se pose");
@@ -446,6 +505,11 @@ fn une_transaction_annulee_ne_laisse_aucun_evenement() {
         )
         .await
         .expect("l'index de created_at se pose");
+        db.execute_unprepared(
+            "CREATE UNIQUE INDEX \"uq_miryad_events_dedup_key\" ON \"miryad_events\" (\"dedup_key\")",
+        )
+        .await
+        .expect("l'index unique de dedup_key se pose");
         let tx = db.begin().await.expect("la transaction de l'émetteur s'ouvre");
         let id = emit(&tx, event("feeds.entry.created", "feed/42", json!({"entry": 7})))
             .await

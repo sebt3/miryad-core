@@ -73,7 +73,12 @@ Tasks:
       Choix provisoire : ne pas y toucher ; les retirer à la validation du cycle de ./dispatch.sdd.
   [ ] Retouche du lot 1 (arbitrée le 2026-11-26), dans /tests/events_config.rs (modifiable pour cette case) : le scénario transactionnel PostgreSQL pose les tables par le `Migrator` public de la crate au lieu d'un DDL recopié. Il reste sauté
     avec trace quand `MIRYAD_TEST_PG_URL` est absente.
-  [ ] Lot correctif C1, case 11 (2026-11-26) : après la case 10. Tests d'abord, puis ./emit.rs ; le scénario neuf vit dans /tests/events_config.rs (modifiable pour cette case).
+  [x] Lot correctif C1, case 11 (2026-11-26) : après la case 10. Tests d'abord, puis ./emit.rs ; le scénario neuf vit dans /tests/events_config.rs (modifiable pour cette case).
+    Validé 2026-11-26 (synthèse validator PASS : @emit_once sur la voie @Insert/@OnConflict de sea-orm sans SQL nu, `RecordNotInserted` cartographié `false` comme en PG réel (relu au source sea-orm 2.0.4), clé bornée à 255 octets → @InvalidScope avant écriture, `emit` inchangé ; miroir DDL aligné sur la case 8 avec l'index unique ; journal asserté sur les deux énoncés ; fmt + tests + clippy `-D warnings` verts sur `events`, défaut, `--all-features`).
+      [?] Le validator : le rang de la validation de clé dans l'étape `004` (avant @validate_scope) n'est pas dicté par la spec — sans effet observable, même code rendu. Choix provisoire : clé d'abord, consigné en commentaire.
+      [?] Le validator : @MAX_DEDUP_KEY_BYTES dit « borne de la colonne » — @varchar(255) compte des caractères en PostgreSQL, la borne en octets est plus stricte (rejet conservateur, jamais d'acceptation fautive). Commentaire à reformuler au prochain passage, ou arbitrer une borne en caractères.
+      [?] Le validator : le `true`/`false` de @emit_once n'est prouvé contre PostgreSQL réel que par le banc — un rejeu sur la même clé dans la séquence PG serait l'éprouvage direct de FR-8 à brancher au banc de livraison.
+      [?] Le validator : le @pub use emit::emit_once de la surface plate manque encore dans /src/events/mod.rs (l'@Exposes de ./mod.sdd l'attend) — à boucler par la case 18 de ./mod.sdd, pas par un détour de cette case.
 
 Done when:
   Les `Scenario` sont verts sur `events` et `--all-features` ; la spec est relue et approuvée avant ./emit.rs.
