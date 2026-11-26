@@ -16,9 +16,6 @@ use sea_orm::entity::prelude::*;
 
 /// État `pending` du contrat `Exposes` de ./delivery.sdd : un essai a échoué ou la remise est
 /// différée — `next_attempt_at` dit quand la reprendre.
-// `dead_code` : constante du contrat `Exposes` amendé de ./delivery.sdd (2026-11-26), lue à
-// partir de la case 14 (suivi des essais) — la case 9 n'écrit que `delivered`.
-#[allow(dead_code)]
 pub(crate) const STATE_PENDING: &str = "pending";
 
 /// État `delivered` du contrat `Exposes` de ./delivery.sdd : remise réussie, ligne soldée,
@@ -27,9 +24,6 @@ pub(crate) const STATE_DELIVERED: &str = "delivered";
 
 /// État `abandoned` du contrat `Exposes` de ./delivery.sdd : remise abandonnée, ligne soldée,
 /// `settled_at` posé.
-// `dead_code` : constante du contrat `Exposes` amendé de ./delivery.sdd (2026-11-26), lue à
-// partir de la case 14 (suivi des essais) — la case 9 n'écrit que `delivered`.
-#[allow(dead_code)]
 pub(crate) const STATE_ABANDONED: &str = "abandoned";
 
 /// Ligne d'état de remise persistée — la table `miryad_event_deliveries` posée par

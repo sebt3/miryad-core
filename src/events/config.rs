@@ -311,8 +311,12 @@ mod tests {
             self.nom
         }
 
-        async fn handle(&self, _db: &sea_orm::DatabaseConnection, _event: &Model) -> Result<(), String> {
-            Ok(())
+        async fn handle(
+            &self,
+            _db: &sea_orm::DatabaseConnection,
+            _event: &Model,
+        ) -> Result<crate::events::dispatch::Delivery, String> {
+            Ok(crate::events::dispatch::Delivery::Done)
         }
     }
 

@@ -54,6 +54,7 @@ use miryad_core::events::config::EventKinds;
 use miryad_core::events::config::EventLimits;
 use miryad_core::events::config::EventsConfig;
 use miryad_core::events::config::configure;
+use miryad_core::events::dispatch::Delivery;
 use miryad_core::events::dispatch::EventConsumer;
 use miryad_core::events::emit::emit;
 use miryad_core::events::emit::emit_once;
@@ -81,8 +82,8 @@ impl EventConsumer for ConsommateurNomme {
         self.nom
     }
 
-    async fn handle(&self, _db: &DatabaseConnection, _event: &Model) -> Result<(), String> {
-        Ok(())
+    async fn handle(&self, _db: &DatabaseConnection, _event: &Model) -> Result<Delivery, String> {
+        Ok(Delivery::Done)
     }
 }
 

@@ -21,6 +21,7 @@ use super::entity;
 use super::error::TriggersError;
 use super::model::event_run_key;
 use super::model::event_vars;
+use crate::events::dispatch::Delivery;
 use crate::events::dispatch::EventConsumer;
 use crate::events::entity::Model as Event;
 use crate::users::user;
@@ -64,12 +65,16 @@ impl EventConsumer for TriggersConsumer {
     }
 
     /// `Exposes` (1) : sans configuration posée, `Err` à message fixe — la remise sera
-    /// retentée. Sinon, [`lancer_pour_evenement`] sous la configuration posée.
-    async fn handle(&self, db: &DatabaseConnection, event: &Event) -> Result<(), String> {
+    /// retentée. Sinon, [`lancer_pour_evenement`] sous la configuration posée : succès →
+    /// [`Delivery::Done`] (`../events/dispatch.sdd`, amendement 2026-11-26), échec retentable →
+    /// `Err` à message fixe.
+    async fn handle(&self, db: &DatabaseConnection, event: &Event) -> Result<Delivery, String> {
         let Ok(config) = current() else {
             return Err(ERREUR_SANS_CONFIGURATION.to_string());
         };
-        lancer_pour_evenement(db, config, event).await
+        lancer_pour_evenement(db, config, event)
+            .await
+            .map(|()| Delivery::Done)
     }
 }
 
