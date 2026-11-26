@@ -8,6 +8,7 @@
 //! crash n'exécute pas un second run (Restate répond `PreviouslyAccepted`, DSD `DEC-2`).
 
 use async_trait::async_trait;
+use sea_orm::ActiveValue::Set;
 use sea_orm::ColumnTrait;
 use sea_orm::DatabaseConnection;
 use sea_orm::EntityTrait;
@@ -19,8 +20,10 @@ use super::config::TriggersConfig;
 use super::config::current;
 use super::entity;
 use super::error::TriggersError;
+use super::firing;
 use super::model::event_run_key;
 use super::model::event_vars;
+use crate::events::config::EventsConfig;
 use crate::events::dispatch::Delivery;
 use crate::events::dispatch::EventConsumer;
 use crate::events::entity::Model as Event;
@@ -37,12 +40,23 @@ const ERREUR_SANS_CONFIGURATION: &str = "triggers not configured";
 /// réponse Restate ni la charge utile de l'événement (`./consumer.sdd`, `Exposes` (4)).
 const ERREUR_LANCEMENT: &str = "trigger run dispatch failed";
 
-/// L'issue du tir d'une liaison : exécuté (lancé ou rejeu), cassé (définitif — journalisé, ne
-/// fait pas échouer la remise), ou retentable (Restate injoignable/rejeté, `DbErr`).
+/// Message fixe rendu quand la lecture de l'audience échoue (`./consumer.sdd`, `Exposes` (1b),
+/// case 21) : la remise sera retentée, sans que le `DbErr` nu ni la charge utile transitent.
+const ERREUR_AUDIENCE: &str = "trigger audience query failed";
+
+/// Cadence appliquée aux liaisons sur `workflow.run.finished`, en secondes (`./consumer.sdd`,
+/// `Exposes` (5), DSD `miryad-core/triggers` `FR-8`) : deux tirs d'une même liaison à moins de
+/// dix secondes l'un de l'autre sont fusionnés en un report.
+pub(crate) const CADENCE_SECS: i64 = 10;
+
+/// L'issue du tir d'une liaison : exécuté (lancé, rejeu, ou déjà servi), cassé (définitif —
+/// journalisé, ne fait pas échouer la remise), retentable (Restate injoignable/rejeté, `DbErr`),
+/// ou reporté par la cadence jusqu'à l'échéance portée (`./consumer.sdd`, `Exposes` (5)).
 enum Tirage {
     Fait,
     Casse,
     Retentable,
+    Reporte(chrono::DateTime<chrono::Utc>),
 }
 
 /// Le consommateur `triggers` du journal (`./consumer.sdd`, `Exposes`) : sans état propre — la
@@ -65,34 +79,57 @@ impl EventConsumer for TriggersConsumer {
         "triggers"
     }
 
-    /// `Exposes` (1) : sans configuration posée, `Err` à message fixe — la remise sera
-    /// retentée. Sinon, [`lancer_pour_evenement`] sous la configuration posée : succès →
-    /// [`Delivery::Done`] (`../events/dispatch.sdd`, amendement 2026-11-26), échec retentable →
-    /// `Err` à message fixe.
+    /// `Exposes` (1) : sans configuration `triggers` posée, `Err` à message fixe — la remise
+    /// sera retentée. Sinon, [`lancer_pour_evenement`] sous les configurations posées (la
+    /// configuration d'`events` arrive en paramètre de la couture, la cellule du processus
+    /// n'étant lue qu'ici) : succès → [`Delivery::Done`] (`../events/dispatch.sdd`, amendement
+    /// 2026-11-26), cadence écoulée de peu → [`Delivery::Deferred`], échec retentable → `Err` à
+    /// message fixe.
     async fn handle(&self, db: &DatabaseConnection, event: &Event) -> Result<Delivery, String> {
         let Ok(config) = current() else {
             return Err(ERREUR_SANS_CONFIGURATION.to_string());
         };
-        lancer_pour_evenement(db, config, event)
-            .await
-            .map(|()| Delivery::Done)
+        lancer_pour_evenement(db, config, crate::events::config::current().ok(), event).await
     }
 }
 
-/// Le corps de `handle`, configuration en paramètre (couture interne, même patron que
-/// `tick_a_l_abri` de `/src/workflow/periodic.rs`) : `handle` n'est que `current()` suivi de cet
-/// appel — les `Scenario` avec configuration posée s'exercent ici, la cellule du processus de
-/// test ne pouvant être posée qu'une fois.
+/// Le corps de `handle`, configurations en paramètre (couture interne, même patron que
+/// `tick_a_l_abri` de `/src/workflow/periodic.rs`) : `handle` n'est que la lecture des cellules
+/// suivi de cet appel — les `Scenario` avec configuration posée s'exercent ici, chaque cellule du
+/// processus de test ne pouvant être posée qu'une fois.
 ///
-/// `Exposes` (2)(3)(4) : lire les liaisons `event` `enabled` du type de l'événement, `ORDER BY
-/// id`, puis **toutes** les tirer — une liaison en échec ne prive jamais les autres. `Ok(())` si
-/// aucune n'a échoué de façon retentable ; sinon `Err` à message fixe. Les échecs **permanents**
-/// (`010`, `011`) sont journalisés et ne font pas échouer la remise.
+/// `Exposes` (1b)(2)(3)(4)(5) : calculer **une fois** l'audience de l'événement (`audience_of`
+/// sous la configuration d'`events` passée en paramètre ; `None` vaut « aucune règle déclarée »,
+/// donc audience vide) — vide : `Ok(Done)` sans lecture de liaison ; `DbErr` : `Err` à message
+/// fixe. Lire sinon les liaisons `event` `enabled` du type de l'événement, `ORDER BY id`, filtrées
+/// SUR l'audience (`owner_id` membre), puis **toutes** les servir — une liaison en échec ne prive
+/// jamais les autres. Pour `workflow.run.finished` seulement, la cadence de [`CADENCE_SECS`]
+/// s'applique avant chaque tir ([`servir_liaison`]). Rendu, par ordre de priorité : `Deferred` à
+/// la plus proche échéance si au moins une liaison est reportée ; `Err` à message fixe si au
+/// moins une a échoué de façon retentable ; `Ok(Done)` sinon. Les échecs **permanents** (`010`,
+/// `011`) sont journalisés et ne font pas échouer la remise.
 pub(crate) async fn lancer_pour_evenement(
     db: &DatabaseConnection,
     config: &TriggersConfig,
+    events: Option<&EventsConfig>,
     event: &Event,
-) -> Result<(), String> {
+) -> Result<Delivery, String> {
+    // `Exposes` (1b) : l'audience est calculée UNE fois, avant toute lecture de liaison.
+    let audience = match events {
+        Some(configuration) => match crate::events::audience::audience_of(configuration, db, event).await {
+            Ok(membres) => membres,
+            Err(err) => {
+                tracing::error!(event_id = event.id, %err, "event audience query failed");
+                return Err(ERREUR_AUDIENCE.to_string());
+            }
+        },
+        // Pas de configuration d'`events` : aucune règle déclarée, donc personne pour audience.
+        None => Vec::new(),
+    };
+    if audience.is_empty() {
+        return Ok(Delivery::Done);
+    }
+    let cadence = event.kind == crate::events::run_finished::RUN_FINISHED_KIND;
     let liaisons = match entity::Entity::find()
         .filter(entity::Column::SourceKind.eq("event"))
         .filter(entity::Column::Enabled.eq(true))
@@ -108,6 +145,7 @@ pub(crate) async fn lancer_pour_evenement(
         }
     };
     let mut retentable = false;
+    let mut report: Option<chrono::DateTime<chrono::Utc>> = None;
     for liaison in liaisons {
         // Re-filtre défensif, identique au `WHERE` ci-dessus : une ligne rendue hors filtre
         // (base contournée, concurrence entre l'émission et la remise) ne tire pas.
@@ -124,15 +162,93 @@ pub(crate) async fn lancer_pour_evenement(
         {
             continue;
         }
-        match tirer_liaison(db, config, &liaison, event).await {
+        // `Exposes` (1b) : seules les liaisons dont le propriétaire est dans l'audience sont
+        // candidates — filtre en mémoire, comme le re-filtre défensif ratifié du `WHERE`.
+        if !audience.contains(&liaison.owner_id) {
+            continue;
+        }
+        match servir_liaison(db, config, &liaison, event, cadence).await {
             Tirage::Fait | Tirage::Casse => {}
             Tirage::Retentable => retentable = true,
+            Tirage::Reporte(echeance) => match report {
+                Some(deja) if deja <= echeance => {}
+                _ => report = Some(echeance),
+            },
         }
+    }
+    // `Exposes` (4) : un report prime sur un échec retentable — les échecs seront rejoués avec
+    // lui, sans essai compté.
+    if let Some(until) = report {
+        return Ok(Delivery::Deferred { until });
     }
     if retentable {
         return Err(ERREUR_LANCEMENT.to_string());
     }
-    Ok(())
+    Ok(Delivery::Done)
+}
+
+/// Le service d'une liaison candidate (`Exposes` (5)) : hors cadence, le tir direct ; sous
+/// cadence (`workflow.run.finished` seulement), une ligne `./firing.rs` (liaison, événement)
+/// existante veut dire « déjà servi » — liaison ignorée ; sinon, le dernier `fired_at` de la
+/// liaison plus récent que [`CADENCE_SECS`] la reporte à `fired_at + CADENCE_SECS` ; sinon tirer,
+/// et au succès (accepté ou rejoué) insérer la ligne de tir. Les autres types ne lisent ni
+/// n'écrivent cette table.
+async fn servir_liaison(
+    db: &DatabaseConnection,
+    config: &TriggersConfig,
+    liaison: &entity::Model,
+    event: &Event,
+    cadence: bool,
+) -> Tirage {
+    if !cadence {
+        return tirer_liaison(db, config, liaison, event).await;
+    }
+    match firing::Entity::find_by_id((liaison.id, event.id)).one(db).await {
+        Ok(Some(_)) => return Tirage::Fait,
+        Ok(None) => {}
+        Err(err) => {
+            tracing::error!(binding = liaison.id, %err, "trigger firing query failed");
+            return Tirage::Retentable;
+        }
+    }
+    match firing::Entity::find()
+        .filter(firing::Column::BindingId.eq(liaison.id))
+        .order_by_desc(firing::Column::FiredAt)
+        .one(db)
+        .await
+    {
+        Ok(Some(dernier_tir)) => {
+            let age = chrono::Utc::now()
+                .timestamp()
+                .checked_sub(dernier_tir.fired_at.timestamp());
+            let echeance = chrono::TimeDelta::try_seconds(CADENCE_SECS)
+                .and_then(|delta| dernier_tir.fired_at.checked_add_signed(delta));
+            match (age, echeance) {
+                (Some(age), Some(echeance)) if age < CADENCE_SECS => return Tirage::Reporte(echeance),
+                _ => {}
+            }
+        }
+        Ok(None) => {}
+        Err(err) => {
+            tracing::error!(binding = liaison.id, %err, "trigger firing query failed");
+            return Tirage::Retentable;
+        }
+    }
+    let tirage = tirer_liaison(db, config, liaison, event).await;
+    if matches!(tirage, Tirage::Fait) {
+        let ligne = firing::ActiveModel {
+            binding_id: Set(liaison.id),
+            event_id: Set(event.id),
+            fired_at: Set(chrono::Utc::now()),
+        };
+        if let Err(err) = firing::Entity::insert(ligne).exec(db).await {
+            // Le run est lancé ; rendre retentable fera rejouer la remise, la clé déterministe
+            // neutralisera le second envoi (`PreviouslyAccepted`) et l'insertion sera reprise.
+            tracing::error!(binding = liaison.id, %err, "trigger firing insert failed");
+            return Tirage::Retentable;
+        }
+    }
+    tirage
 }
 
 /// Le tir d'une liaison (`Exposes` (3)) : sujet du propriétaire (`011` si le compte a disparu),
@@ -216,6 +332,7 @@ mod tests {
     use super::ERREUR_SANS_CONFIGURATION;
     use super::TriggersConsumer;
     use super::lancer_pour_evenement;
+    use crate::events::dispatch::Delivery;
     use crate::events::dispatch::EventConsumer;
     use crate::triggers::config::TriggersConfig;
     use crate::triggers::entity;
@@ -308,6 +425,65 @@ mod tests {
             payload,
             created_at: instant_fixe(),
             dedup_key: None,
+        }
+    }
+
+    /// Règle d'audience factice rendant toujours la même liste, sans lire la base — patron de
+    /// `crate::events::audience::tests`. La cellule d'`events` du processus de test n'étant
+    /// jamais posée, c'est la couture paramétrée (`Exposes`, case 21) qui apporte cette
+    /// configuration à `audience_of`.
+    struct RegleFixe(Vec<i32>);
+
+    #[async_trait::async_trait]
+    impl crate::events::audience::Audience for RegleFixe {
+        async fn members(
+            &self,
+            _db: &DatabaseConnection,
+            _event: &crate::events::Event,
+        ) -> Result<Vec<i32>, sea_orm::DbErr> {
+            Ok(self.0.clone())
+        }
+    }
+
+    /// Règle d'audience toujours en échec — le cas « `DbErr` de l'audience → `Err` à message
+    /// fixe » de l'`Exposes` (1b).
+    struct RegleEnErreur;
+
+    #[async_trait::async_trait]
+    impl crate::events::audience::Audience for RegleEnErreur {
+        async fn members(
+            &self,
+            _db: &DatabaseConnection,
+            _event: &crate::events::Event,
+        ) -> Result<Vec<i32>, sea_orm::DbErr> {
+            Err(sea_orm::DbErr::Custom("règle d'audience en échec".to_string()))
+        }
+    }
+
+    /// Configuration d'`events` déclarant `kind` avec une règle rendant `audience`, la cellule
+    /// du processus restant vierge (la couture la reçoit en paramètre).
+    fn config_events_avec_audience(kind: &str, audience: Vec<i32>) -> crate::events::EventsConfig {
+        let mut kinds = crate::events::EventKinds::default();
+        kinds
+            .register_with_audience(
+                kind,
+                "…",
+                Arc::new(RegleFixe(audience)) as Arc<dyn crate::events::audience::Audience>,
+            )
+            .expect("le type de test est dans la grammaire de ./../events/model.sdd");
+        crate::events::EventsConfig::new(kinds)
+    }
+
+    /// Ligne de `miryad_trigger_firings` de fixture (./firing.rs, case 20).
+    fn tir(
+        binding_id: i32,
+        event_id: i64,
+        fired_at: chrono::DateTime<chrono::Utc>,
+    ) -> crate::triggers::firing::Model {
+        crate::triggers::firing::Model {
+            binding_id,
+            event_id,
+            fired_at,
         }
     }
 
@@ -554,10 +730,15 @@ mod tests {
         let rendu = lancer_pour_evenement(
             &db,
             &config_vers(&stub.url),
+            Some(&config_events_avec_audience("feeds.entry.created", vec![11])),
             &evenement(42, "feeds.entry.created", "feed/1", json!({"title": "n"})),
         )
         .await;
-        assert_eq!(rendu, Ok(()), "le tir sous le subject du propriétaire réussit");
+        assert_eq!(
+            rendu,
+            Ok(crate::events::dispatch::Delivery::Done),
+            "le tir sous le subject du propriétaire réussit"
+        );
         let requetes = stub.requetes();
         assert_eq!(requetes.len(), 1, "une seule requête : {requetes:?}");
         let Some((methode, uri, corps)) = requetes.first() else {
@@ -597,11 +778,12 @@ mod tests {
     async fn scenario_un_rejeu_ne_lance_pas_un_second_run() {
         let stub = StubIngress::spawn(vec![accepted(), previously_accepted()]);
         let config = config_vers(&stub.url);
+        let events = config_events_avec_audience("feeds.entry.created", vec![11]);
         let evenement = evenement(42, "feeds.entry.created", "feed/1", json!({"title": "n"}));
-        lancer_pour_evenement(&db_liaison_ana(), &config, &evenement)
+        lancer_pour_evenement(&db_liaison_ana(), &config, Some(&events), &evenement)
             .await
             .expect("la première émission réussit");
-        lancer_pour_evenement(&db_liaison_ana(), &config, &evenement)
+        lancer_pour_evenement(&db_liaison_ana(), &config, Some(&events), &evenement)
             .await
             .expect("un PreviouslyAccepted est un succès : le rejeu ne relance rien");
         let uris: Vec<String> = stub.requetes().into_iter().map(|(_, uri, _)| uri).collect();
@@ -639,6 +821,7 @@ mod tests {
         lancer_pour_evenement(
             &db,
             &config_vers(&stub.url),
+            Some(&config_events_avec_audience("feeds.entry.created", vec![11])),
             &evenement(42, "feeds.entry.created", "feed/1", json!({})),
         )
         .await
@@ -671,6 +854,7 @@ mod tests {
         lancer_pour_evenement(
             &db,
             &config_vers(&stub.url),
+            Some(&config_events_avec_audience("feeds.entry.created", vec![11])),
             &evenement(42, "feeds.entry.created", "feed/1", json!({})),
         )
         .await
@@ -701,6 +885,7 @@ mod tests {
         let rendu = lancer_pour_evenement(
             &db,
             &config_vers(&port_firme()),
+            Some(&config_events_avec_audience("feeds.entry.created", vec![11])),
             &evenement(42, "feeds.entry.created", "feed/1", json!({})),
         )
         .await;
@@ -725,6 +910,7 @@ mod tests {
         let rendu = lancer_pour_evenement(
             &db,
             &config_vers(&stub.url),
+            Some(&config_events_avec_audience("feeds.entry.created", vec![11])),
             &evenement(42, "feeds.entry.created", "feed/1", json!({"token": "secret"})),
         )
         .await;
@@ -754,6 +940,7 @@ mod tests {
         lancer_pour_evenement(
             &db,
             &config_vers(&stub.url),
+            Some(&config_events_avec_audience("feeds.entry.created", vec![11])),
             &evenement(42, "feeds.entry.created", "feed/1", json!({})),
         )
         .await
@@ -789,6 +976,178 @@ mod tests {
             rendu.err().as_deref(),
             Some(ERREUR_SANS_CONFIGURATION),
             "la cellule vierge de ce processus rend le message fixe de la spec"
+        );
+    }
+
+    /// Scenario « hors de l'audience, une liaison ne tire pas » (case 21) : deux liaisons du
+    /// même type, d'`ana` et de `ben`, une audience réduite à `ana` — un seul run part, pour la
+    /// liaison d'`ana` ; sur un type sans règle, audience vide — **aucune lecture de liaison**
+    /// et aucun run. Les deux rendent `Ok(Done)`.
+    #[tokio::test]
+    async fn scenario_hors_de_laudience_une_liaison_ne_tire_pas() {
+        let stub = StubIngress::spawn(vec![accepted()]);
+        let db = MockDatabase::new(DbBackend::Postgres)
+            .append_query_results(vec![vec![
+                liaison(1, "feeds.entry.created", 11),
+                liaison(2, "feeds.entry.created", 12),
+            ]])
+            .append_query_results(vec![vec![utilisateur(11, "s-ana")]])
+            .append_query_results(vec![vec![definition_ligne(5, 11)]])
+            .into_connection();
+        let rendu = lancer_pour_evenement(
+            &db,
+            &config_vers(&stub.url),
+            Some(&config_events_avec_audience("feeds.entry.created", vec![11])),
+            &evenement(42, "feeds.entry.created", "feed/1", json!({})),
+        )
+        .await;
+        assert_eq!(rendu, Ok(Delivery::Done), "le type avec audience rend `Done`");
+        let uris: Vec<String> = stub.requetes().into_iter().map(|(_, uri, _)| uri).collect();
+        assert_eq!(uris.len(), 1, "la liaison de `ben` ne tire pas : {uris:?}");
+        assert!(
+            uris.first().is_some_and(|uri| uri.contains("trg-e1-42")),
+            "seule la liaison d'`ana` (1) est lancée : {uris:?}"
+        );
+        // Le type sans règle : audience vide,Ok(Done) sans même lire les liaisons.
+        let db_vierge = MockDatabase::new(DbBackend::Postgres).into_connection();
+        let rendu = lancer_pour_evenement(
+            &db_vierge,
+            &config_vers(&stub.url),
+            Some(&crate::events::EventsConfig::new(
+                crate::events::EventKinds::default(),
+            )),
+            &evenement(43, "zeta.sans.regle", "feed/1", json!({})),
+        )
+        .await;
+        assert_eq!(rendu, Ok(Delivery::Done), "le type sans règle rend `Done`");
+        assert!(
+            db_vierge.into_transaction_log().is_empty(),
+            "audience vide : aucune lecture de liaison"
+        );
+        assert_eq!(stub.requetes().len(), 1, "aucun run de plus n'est lancé");
+    }
+
+    /// Scenario « la fin de run est cadencée sans rien perdre » (case 21) : une liaison sur
+    /// `workflow.run.finished` qui a tiré il y a 3 s rend `Deferred` à `fired_at + 10 s` sans
+    /// requête ; rappelée une fois la cadence écoulée — le « 8 s plus tard » est simulé par une
+    /// ligne de tir dont le `fired_at` a vieilli de 11 s, faute d'horloge injectable — elle tire
+    /// et insère sa ligne de tir, et rend `Ok(Done)`.
+    #[tokio::test]
+    async fn scenario_la_fin_de_run_est_cadencee_sans_rien_perdre() {
+        let stub = StubIngress::spawn(vec![accepted()]);
+        let config = config_vers(&stub.url);
+        let events = config_events_avec_audience(crate::events::RUN_FINISHED_KIND, vec![11]);
+        let evenement = evenement(42, crate::events::RUN_FINISHED_KIND, "run/1", json!({}));
+        // Premier appel : la liaison a tiré pour l'événement 41 il y a 3 s — report à fired_at + 10 s.
+        let fired_at = chrono::Utc::now() - chrono::TimeDelta::try_seconds(3).expect("3 s");
+        let db = MockDatabase::new(DbBackend::Postgres)
+            .append_query_results(vec![vec![liaison(3, crate::events::RUN_FINISHED_KIND, 11)]])
+            .append_query_results(vec![Vec::<crate::triggers::firing::Model>::new()])
+            .append_query_results(vec![vec![tir(3, 41, fired_at)]])
+            .into_connection();
+        let rendu = lancer_pour_evenement(&db, &config, Some(&events), &evenement).await;
+        let attendu = fired_at + chrono::TimeDelta::try_seconds(10).expect("10 s");
+        assert_eq!(
+            rendu,
+            Ok(Delivery::Deferred { until: attendu }),
+            "reporté à la plus proche échéance de cadence : {rendu:?}"
+        );
+        assert!(stub.requetes().is_empty(), "aucune requête pendant le report");
+        // Second appel « 8 s plus tard » : la dernière ligne de tir a 11 s, cadence écoulée —
+        // la liaison tire et insère sa ligne pour cet événement.
+        let aged = chrono::Utc::now() - chrono::TimeDelta::try_seconds(11).expect("11 s");
+        // L'`INSERT` de Postgres part avec `RETURNING` : sa ligne est rendue par la file des
+        // jeux de résultats, comme dans les tests de `../events/run_finished.rs`.
+        let db = MockDatabase::new(DbBackend::Postgres)
+            .append_query_results(vec![vec![liaison(3, crate::events::RUN_FINISHED_KIND, 11)]])
+            .append_query_results(vec![Vec::<crate::triggers::firing::Model>::new()])
+            .append_query_results(vec![vec![tir(3, 41, aged)]])
+            .append_query_results(vec![vec![utilisateur(11, "s-ana")]])
+            .append_query_results(vec![vec![definition_ligne(5, 11)]])
+            .append_query_results(vec![vec![tir(3, 42, chrono::Utc::now())]])
+            .into_connection();
+        let rendu = lancer_pour_evenement(&db, &config, Some(&events), &evenement).await;
+        assert_eq!(rendu, Ok(Delivery::Done), "la cadence écoulée, la liaison tire");
+        let uris: Vec<String> = stub.requetes().into_iter().map(|(_, uri, _)| uri).collect();
+        assert_eq!(uris.len(), 1, "un seul run part : {uris:?}");
+        assert!(
+            uris.first().is_some_and(|uri| uri.contains("trg-e3-42")),
+            "la clé est celle de (liaison 3, événement 42) : {uris:?}"
+        );
+        let enonces = enonces(db);
+        assert!(
+            enonces
+                .iter()
+                .any(|e| e.contains("miryad_trigger_firings") && e.contains("INSERT")),
+            "la ligne de tir est insérée au succès : {enonces:?}"
+        );
+    }
+
+    /// Scenario « une remise reprise ne consomme pas deux fois la cadence » (case 21) : deux
+    /// liaisons correspondantes dont une a déjà sa ligne de tir pour cet événement — seule
+    /// l'autre est tirée, et la cadence de la première n'est pas entamée.
+    #[tokio::test]
+    async fn scenario_une_remise_reprise_ne_consume_pas_deux_fois_la_cadence() {
+        let stub = StubIngress::spawn(vec![accepted()]);
+        let db = MockDatabase::new(DbBackend::Postgres)
+            .append_query_results(vec![vec![
+                liaison(1, crate::events::RUN_FINISHED_KIND, 11),
+                liaison(2, crate::events::RUN_FINISHED_KIND, 11),
+            ]])
+            .append_query_results(vec![vec![tir(1, 42, chrono::Utc::now())]])
+            .append_query_results(vec![Vec::<crate::triggers::firing::Model>::new()])
+            .append_query_results(vec![Vec::<crate::triggers::firing::Model>::new()])
+            .append_query_results(vec![vec![utilisateur(11, "s-ana")]])
+            .append_query_results(vec![vec![definition_ligne(5, 11)]])
+            .append_query_results(vec![vec![tir(2, 42, chrono::Utc::now())]])
+            .into_connection();
+        let rendu = lancer_pour_evenement(
+            &db,
+            &config_vers(&stub.url),
+            Some(&config_events_avec_audience(
+                crate::events::RUN_FINISHED_KIND,
+                vec![11],
+            )),
+            &evenement(42, crate::events::RUN_FINISHED_KIND, "run/1", json!({})),
+        )
+        .await;
+        assert_eq!(rendu, Ok(Delivery::Done), "la remise reprise rend `Done`");
+        let uris: Vec<String> = stub.requetes().into_iter().map(|(_, uri, _)| uri).collect();
+        assert_eq!(uris.len(), 1, "une seule liaison est tirée : {uris:?}");
+        assert!(
+            uris.first().is_some_and(|uri| uri.contains("trg-e2-42")),
+            "la liaison 1, déjà servie pour cet événement, est ignorée : {uris:?}"
+        );
+    }
+
+    /// `Exposes` (1b) — cas hors `Scenario` : un `DbErr` de la règle d'audience rend un `Err` à
+    /// message fixe, sans que la base soit lue davantage (la remise sera retentée).
+    #[tokio::test]
+    async fn une_audience_en_erreur_rend_le_message_fixe() {
+        let mut kinds = crate::events::EventKinds::default();
+        kinds
+            .register_with_audience(
+                "feeds.entry.created",
+                "…",
+                Arc::new(RegleEnErreur) as Arc<dyn crate::events::audience::Audience>,
+            )
+            .expect("le type de test est valide");
+        let db = MockDatabase::new(DbBackend::Postgres).into_connection();
+        let rendu = lancer_pour_evenement(
+            &db,
+            &config_vers(&port_firme()),
+            Some(&crate::events::EventsConfig::new(kinds)),
+            &evenement(42, "feeds.entry.created", "feed/1", json!({"token": "secret"})),
+        )
+        .await;
+        assert_eq!(
+            rendu.err().as_deref(),
+            Some("trigger audience query failed"),
+            "le.DbErr d'audience rend un message fixe, sans charge utile"
+        );
+        assert!(
+            db.into_transaction_log().is_empty(),
+            "la règle en échec n'a rien lu : la sélection des liaisons n'est pas émise"
         );
     }
 }

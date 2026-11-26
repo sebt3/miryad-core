@@ -34,7 +34,7 @@ pub trait Audience: Send + Sync + 'static {
 /// les droits courants (`./audience.sdd`, `Exposes`) — liste vide, **sans aucune requête**, si
 /// le type n'a pas de règle ou n'est pas déclaré ; sinon la liste rendue par la règle, telle
 /// quelle, `DbErr` propagé nu ; aucune audience implicite aux administrateurs.
-#[allow(dead_code)] // ./audience.sdd Exposes : audience_of déclaré avec la spec, appelants à venir (./../triggers/consumer.sdd, puis notifications).
+#[cfg_attr(not(feature = "triggers"), allow(dead_code))] // Retouche du lot 1 de ./mod.sdd : item mort sous une combinaison de /tooling.sdd seulement (appelant : ./../triggers/consumer.rs, feature `triggers`) — jamais un allow inconditionnel.
 pub(crate) async fn audience_of(
     config: &EventsConfig,
     db: &DatabaseConnection,
