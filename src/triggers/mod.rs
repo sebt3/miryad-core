@@ -13,6 +13,7 @@ pub mod config;
 pub mod consumer;
 pub mod entity;
 pub mod error;
+pub mod firing;
 pub(crate) mod migration;
 pub mod model;
 pub mod schedule;
