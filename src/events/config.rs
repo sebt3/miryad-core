@@ -13,6 +13,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::sync::OnceLock;
 
+use super::audience::Audience;
 use super::dispatch::EventConsumer;
 use super::error::EventsError;
 use super::model::validate_kind_name;
@@ -23,7 +24,7 @@ const MAX_DESCRIPTION_BYTES: usize = 200;
 /// Longueur maximale d'un nom de consommateur, en octets (`./config.sdd`).
 const MAX_CONSUMER_NAME_BYTES: usize = 64;
 
-/// Bornes du journal (DSD `miryad-core/events`, `FR-4`, `FR-5`, `OI-2`).
+/// Bornes du journal (DSD `miryad-core/events`, `FR-4`, `FR-5`, `DEC-3`, `OI-2`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EventLimits {
     /// Taille maximale d'une charge utile, en octets.
@@ -34,31 +35,55 @@ pub struct EventLimits {
     pub retention_secs: i64,
     /// Période du tick de dispatch, en secondes.
     pub tick_secs: u64,
+    /// Nombre d'essais de remise avant échec définitif (DSD `DEC-3`).
+    pub max_attempts: i32,
+    /// Base (en secondes) de la remise différée entre deux essais (DSD `DEC-3`).
+    pub retry_base_secs: i64,
+    /// Plafond (en secondes) de la remise différée entre deux essais (DSD `DEC-3`).
+    pub retry_max_secs: i64,
 }
 
 impl Default for EventLimits {
-    /// Les bornes du DSD (`FR-4`, `FR-5`) : 16 384 octets, 50 événements par cycle, rétention
-    /// de 7 jours (**ASSUMPTION** : DSD `OI-2` à confirmer), tick de 5 secondes.
+    /// Les bornes du DSD (`FR-4`, `FR-5`, `DEC-3`) : 16 384 octets, 50 événements par cycle,
+    /// rétention de 7 jours (**ASSUMPTION** : DSD `OI-2` à confirmer), tick de 5 secondes,
+    /// 48 essais, remise différée de 5 secondes plafonnée à 3 600 secondes.
     fn default() -> Self {
         Self {
             max_payload_bytes: 16_384,
             batch_size: 50,
             retention_secs: 604_800,
             tick_secs: 5,
+            max_attempts: 48,
+            retry_base_secs: 5,
+            retry_max_secs: 3_600,
         }
     }
 }
 
+/// Une entrée du registre des types : sa description et sa règle d'audience éventuelle
+/// (`./config.sdd`, amendement 2026-11-26).
+#[derive(Clone)]
+struct EntreeType {
+    /// Description bornée à 200 octets.
+    #[allow(dead_code)]
+    // ./config.sdd Exposes : description consignée ; appelant à venir (./dispatch.sdd).
+    description: String,
+    /// Règle d'audience déclarée avec le type (`./audience.sdd`) ; `None` pour un type sans
+    /// règle.
+    audience: Option<Arc<dyn Audience>>,
+}
+
 /// Le registre des types d'événement déclarés par l'hôte : noms valides (`./model.sdd`),
-/// une fois chacun, descriptions bornées.
-#[derive(Clone, Debug, Default)]
+/// une fois chacun, descriptions bornées, règle d'audience éventuelle par type.
+#[derive(Clone, Default)]
 pub struct EventKinds {
-    /// Description par nom de type ; `BTreeMap` : l'ordre de `names()` est alphabétique.
-    entries: BTreeMap<String, String>,
+    /// Entrée par nom de type ; `BTreeMap` : l'ordre de `names()` est alphabétique.
+    entries: BTreeMap<String, EntreeType>,
 }
 
 impl EventKinds {
-    /// Déclare le type `name` avec sa `description`.
+    /// Déclare le type `name` avec sa `description`, **sans** règle d'audience : son audience
+    /// est vide (`./audience.sdd`).
     ///
     /// # Errors
     ///
@@ -66,6 +91,33 @@ impl EventKinds {
     /// `validate_kind_name` (`./model.sdd`), si `name` est déjà enregistré, ou si
     /// `description` dépasse 200 octets.
     pub fn register(&mut self, name: &str, description: &str) -> Result<(), EventsError> {
+        self.insérer(name, description, None)
+    }
+
+    /// Déclare le type `name` avec sa `description` et sa règle d'audience (`./audience.sdd`,
+    /// DSD `FR-6`) : mêmes refus que [`register`](Self::register).
+    ///
+    /// # Errors
+    ///
+    /// [`EventsError::InvalidRegistration`] (`MRD-EVENTS-007`) si `name` viole la grammaire de
+    /// `validate_kind_name` (`./model.sdd`), si `name` est déjà enregistré, ou si
+    /// `description` dépasse 200 octets.
+    pub fn register_with_audience(
+        &mut self,
+        name: &str,
+        description: &str,
+        audience: Arc<dyn Audience>,
+    ) -> Result<(), EventsError> {
+        self.insérer(name, description, Some(audience))
+    }
+
+    /// Vérifie les mêmes bornes que `register` puis insère l'entrée.
+    fn insérer(
+        &mut self,
+        name: &str,
+        description: &str,
+        audience: Option<Arc<dyn Audience>>,
+    ) -> Result<(), EventsError> {
         validate_kind_name(name).map_err(|_| EventsError::InvalidRegistration)?;
         if description.len() > MAX_DESCRIPTION_BYTES {
             return Err(EventsError::InvalidRegistration);
@@ -73,8 +125,20 @@ impl EventKinds {
         if self.entries.contains_key(name) {
             return Err(EventsError::InvalidRegistration);
         }
-        self.entries.insert(name.to_string(), description.to_string());
+        self.entries.insert(
+            name.to_string(),
+            EntreeType {
+                description: description.to_string(),
+                audience,
+            },
+        );
         Ok(())
+    }
+
+    /// La règle d'audience déclarée pour le type `name`, `None` si le type n'en a pas ou n'est
+    /// pas déclaré (`./config.sdd`, amendement 2026-11-26).
+    pub(crate) fn audience(&self, name: &str) -> Option<&Arc<dyn Audience>> {
+        self.entries.get(name).and_then(|entree| entree.audience.as_ref())
     }
 
     /// Le type `name` est-il déclaré ?
@@ -87,6 +151,16 @@ impl EventKinds {
     #[must_use]
     pub fn names(&self) -> Vec<&str> {
         self.entries.keys().map(String::as_str).collect()
+    }
+}
+
+#[allow(clippy::missing_fields_in_debug)] // ./config.sdd Exposes amendé 2026-11-26 : Debug manuel d'EventKinds — noms seulement, jamais les descriptions ni les règles.
+impl fmt::Debug for EventKinds {
+    /// Noms des types déclarés seulement : ni les descriptions, ni les règles d'audience.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EventKinds")
+            .field("names", &self.names())
+            .finish()
     }
 }
 
@@ -183,7 +257,8 @@ static CONFIG: OnceLock<EventsConfig> = OnceLock::new();
 /// # Errors
 ///
 /// [`EventsError::InvalidRegistration`] (`MRD-EVENTS-007`) si les bornes sont invalides
-/// (`batch_size <= 0`, `retention_secs <= 0`, `tick_secs == 0` ou `max_payload_bytes == 0`) —
+/// (`batch_size <= 0`, `retention_secs <= 0`, `tick_secs == 0`, `max_payload_bytes == 0`,
+/// `max_attempts <= 0`, `retry_base_secs <= 0` ou `retry_max_secs < retry_base_secs`) —
 /// la cellule n'est alors pas posée ; [`EventsError::AlreadyConfigured`] (`MRD-EVENTS-006`) si
 /// une configuration a déjà été posée : un second appel ne change rien, la première
 /// configuration reste effective.
@@ -193,6 +268,9 @@ pub fn configure(config: EventsConfig) -> Result<(), EventsError> {
         || limits.batch_size <= 0
         || limits.retention_secs <= 0
         || limits.tick_secs == 0
+        || limits.max_attempts <= 0
+        || limits.retry_base_secs <= 0
+        || limits.retry_max_secs < limits.retry_base_secs
     {
         return Err(EventsError::InvalidRegistration);
     }
@@ -306,9 +384,10 @@ mod tests {
         assert_eq!(err.code(), "MRD-EVENTS-007");
     }
 
-    /// Scenario « les bornes par défaut sont celles du DSD » : `EventLimits::default()` porte
-    /// 16 384 octets, 50 par cycle, 604 800 secondes de rétention (7 jours, DSD `OI-2`), un
-    /// tick de 5 secondes.
+    /// Scenario « les bornes par défaut sont celles du DSD » (amendé 2026-11-26) :
+    /// `EventLimits::default()` porte 16 384 octets, 50 par cycle, 604 800 secondes de
+    /// rétention (7 jours, DSD `OI-2`), un tick de 5 secondes, 48 essais, une remise de 5 s
+    /// et un plafond de 3 600 s (DSD `DEC-3`).
     #[test]
     fn scenario_les_bornes_par_defaut_sont_celles_du_dsd() {
         let limits = EventLimits::default();
@@ -319,14 +398,28 @@ mod tests {
         assert_eq!(limits.batch_size, 50, "taille de lot par cycle : DSD FR-4");
         assert_eq!(limits.retention_secs, 604_800, "rétention de 7 jours : DSD OI-2");
         assert_eq!(limits.tick_secs, 5, "période du tick : DSD FR-5");
+        assert_eq!(
+            limits.max_attempts, 48,
+            "essais avant échec définitif : DSD DEC-3"
+        );
+        assert_eq!(
+            limits.retry_base_secs, 5,
+            "base de la remise différée : DSD DEC-3"
+        );
+        assert_eq!(
+            limits.retry_max_secs, 3_600,
+            "plafond de la remise différée : DSD DEC-3"
+        );
     }
 
-    /// Scenario « une borne invalide fait échouer `configure` » : `batch_size` à `0`, `tick_secs`
-    /// à `0` — et les deux autres cas du `Must` (`retention_secs` à `0`, `max_payload_bytes` à
-    /// `0`) — rendent chacun `InvalidRegistration` (`007`) ; dans ce processus de test de la
-    /// libraire aucune pose valide n'a jamais eu lieu : `current()` rend `NotConfigured`
-    /// (`005`), preuve que la cellule est restée vide (le « avant tout appel » du `Scenario`
-    /// « processus dédié » est verrouillé ici).
+    /// Scenario « une borne invalide fait échouer `configure` » (amendé 2026-11-26) :
+    /// `batch_size` à `0`, `tick_secs` à `0`, `retention_secs` à `0`, `max_payload_bytes` à
+    /// `0` — et les trois cas neufs du `Must` (`max_attempts` à `0`, `retry_base_secs` à `0`,
+    /// `retry_max_secs` inférieur à `retry_base_secs`) — rendent chacun
+    /// `InvalidRegistration` (`007`) ; dans ce processus de test de la libraire aucune pose
+    /// valide n'a jamais eu lieu : `current()` rend `NotConfigured` (`005`), preuve que la
+    /// cellule est restée vide (le « avant tout appel » du `Scenario` « processus dédié » est
+    /// verrouillé ici).
     #[test]
     fn scenario_une_borne_invalide_fait_echouer_configure() {
         let defaut = EventLimits::default();
@@ -345,6 +438,19 @@ mod tests {
             },
             EventLimits {
                 max_payload_bytes: 0,
+                ..defaut
+            },
+            EventLimits {
+                max_attempts: 0,
+                ..defaut
+            },
+            EventLimits {
+                retry_base_secs: 0,
+                ..defaut
+            },
+            EventLimits {
+                retry_max_secs: 1,
+                retry_base_secs: 60,
                 ..defaut
             },
         ];
@@ -392,6 +498,93 @@ mod tests {
         assert!(
             !rendered.contains("feeds.entry.created") && !rendered.contains("triggers"),
             "ni le registre ni les consommateurs ne transparaissent : {rendered}"
+        );
+    }
+
+    /// Règle d'audience factice sans comportement observable ici : seul son arc compte, la
+    /// consultation effective est prouvée dans les tests de ./audience.rs.
+    struct RegleFactice;
+
+    #[async_trait]
+    impl crate::events::audience::Audience for RegleFactice {
+        async fn members(
+            &self,
+            _db: &sea_orm::DatabaseConnection,
+            _event: &Model,
+        ) -> Result<Vec<i32>, sea_orm::DbErr> {
+            Ok(Vec::new())
+        }
+    }
+
+    /// `Exposes` amendé 2026-11-26 : `register_with_audience` refuse ce que `register` refuse
+    /// (nom hors grammaire, doublon — `007`) ; `audience()` rend la règle posée pour un type
+    /// déclaré avec règle, `None` pour un type sans règle et pour un type non déclaré.
+    #[test]
+    fn register_with_audience_refuse_comme_register_et_audience_rend_la_regre() {
+        let mut kinds = EventKinds::default();
+        let rule: Arc<dyn crate::events::audience::Audience> = Arc::new(RegleFactice);
+        kinds
+            .register_with_audience("feeds.entry.created", "…", Arc::clone(&rule))
+            .expect("le premier enregistrement d'un nom valide réussit");
+        let err = kinds
+            .register_with_audience("feeds.entry.created", "doublon", Arc::clone(&rule))
+            .expect_err("un nom déjà pris ne peut pas être enregistré deux fois");
+        assert_eq!(err, EventsError::InvalidRegistration, "{err}");
+        assert_eq!(err.code(), "MRD-EVENTS-007");
+        let err = kinds
+            .register_with_audience("Feeds", "", Arc::clone(&rule))
+            .expect_err("« Feeds » n'est pas dans la grammaire de ./model.sdd");
+        assert_eq!(err, EventsError::InvalidRegistration, "{err}");
+        assert_eq!(err.code(), "MRD-EVENTS-007");
+        let description_trop_longue = "x".repeat(201);
+        let err = kinds
+            .register_with_audience("zeta.deux", &description_trop_longue, Arc::clone(&rule))
+            .expect_err("une description de 201 octets dépasse la borne de 200");
+        assert_eq!(err, EventsError::InvalidRegistration, "{err}");
+        assert_eq!(err.code(), "MRD-EVENTS-007");
+        kinds
+            .register("zeta.deux", "sans règle")
+            .expect("le type sans règle s'enregistre normalement");
+        assert!(
+            Arc::ptr_eq(
+                kinds
+                    .audience("feeds.entry.created")
+                    .expect("la règle est rendue"),
+                &rule
+            ),
+            "audience rend l'arc posé avec le type"
+        );
+        assert!(
+            kinds.audience("zeta.deux").is_none(),
+            "un type déclaré sans règle n'a pas d'audience"
+        );
+        assert!(
+            kinds.audience("inexistant.type").is_none(),
+            "un type non déclaré n'a pas d'audience"
+        );
+    }
+
+    /// `Exposes` amendé 2026-11-26 : le `Debug` d'`EventKinds` est manuel et ne porte que les
+    /// noms — ni les descriptions, ni les règles d'audience.
+    #[test]
+    fn debug_event_kinds_ne_porte_que_les_noms() {
+        let mut kinds = EventKinds::default();
+        kinds
+            .register_with_audience(
+                "alpha.un",
+                "une description",
+                Arc::new(RegleFactice) as Arc<dyn crate::events::audience::Audience>,
+            )
+            .expect("le type avec règle est valide");
+        kinds
+            .register("zeta.deux", "une autre description")
+            .expect("le type sans règle est valide");
+        let rendered = format!("{kinds:?}");
+        assert!(rendered.contains("alpha.un"), "{rendered}");
+        assert!(rendered.contains("zeta.deux"), "{rendered}");
+        assert!(
+            !rendered.contains("description"),
+            "les descriptions ne transparaissent pas : {rendered}"
         );
     }
 }

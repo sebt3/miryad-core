@@ -115,6 +115,9 @@ fn une_configuration_se_pose_une_fois() {
             batch_size: 10,
             retention_secs: 60,
             tick_secs: 1,
+            max_attempts: 48,
+            retry_base_secs: 5,
+            retry_max_secs: 3_600,
         },
     ))
     .expect("première pose du processus : ne peut pas échouer");
@@ -125,6 +128,9 @@ fn une_configuration_se_pose_une_fois() {
             batch_size: 5,
             retention_secs: 3_600,
             tick_secs: 30,
+            max_attempts: 48,
+            retry_base_secs: 5,
+            retry_max_secs: 3_600,
         },
     ))
     .expect_err("une seconde pose dans le même processus doit être refusée");

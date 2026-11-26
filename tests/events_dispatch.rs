@@ -176,13 +176,17 @@ impl EventConsumer for Conso {
 // ——— Cellule et fixtures ———
 
 /// Les bornes posées par tous les scénarios de cette crate : lot de 10, rétention de 60 s
-/// (les événements « anciens » de la purge sont à 3 600 s), tick de 5 s.
+/// (les événements « anciens » de la purge sont à 3 600 s), tick de 5 s ; essais et remises
+/// différées aux valeurs par défaut du DSD `DEC-3`.
 fn limites() -> EventLimits {
     EventLimits {
         max_payload_bytes: 1_024,
         batch_size: 10,
         retention_secs: 60,
         tick_secs: 5,
+        max_attempts: 48,
+        retry_base_secs: 5,
+        retry_max_secs: 3_600,
     }
 }
 

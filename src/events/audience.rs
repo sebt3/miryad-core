@@ -12,6 +12,7 @@
 use async_trait::async_trait;
 use sea_orm::DatabaseConnection;
 
+use super::config::EventsConfig;
 use super::entity::Model as Event;
 
 /// La règle d'audience d'un type d'événement (`./audience.sdd`, DSD `miryad-core/events`,
@@ -29,17 +30,40 @@ pub trait Audience: Send + Sync + 'static {
     async fn members(&self, db: &DatabaseConnection, event: &Event) -> Result<Vec<i32>, sea_orm::DbErr>;
 }
 
+/// L'audience de `event` : la règle du type `event.kind` posée dans `config`, consultée sous
+/// les droits courants (`./audience.sdd`, `Exposes`) — liste vide, **sans aucune requête**, si
+/// le type n'a pas de règle ou n'est pas déclaré ; sinon la liste rendue par la règle, telle
+/// quelle, `DbErr` propagé nu ; aucune audience implicite aux administrateurs.
+#[allow(dead_code)] // ./audience.sdd Exposes : audience_of déclaré avec la spec, appelants à venir (./../triggers/consumer.sdd, puis notifications).
+pub(crate) async fn audience_of(
+    config: &EventsConfig,
+    db: &DatabaseConnection,
+    event: &Event,
+) -> Result<Vec<i32>, sea_orm::DbErr> {
+    match config.kinds().audience(&event.kind) {
+        None => Ok(Vec::new()),
+        Some(regle) => regle.members(db, event).await,
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::sync::Mutex;
+
     use super::Audience;
     use super::Event;
+    use super::audience_of;
+    use crate::events::config::EventKinds;
+    use crate::events::config::EventsConfig;
     use async_trait::async_trait;
     use sea_orm::DatabaseConnection;
     use sea_orm::DbBackend;
     use sea_orm::MockDatabase;
 
     /// Règle factice rendant une liste fixe, sans toucher la base — témoin d'appelabilité du
-    /// trait, la consultation effective via `audience_of` est la case 13 de ./audience.sdd.
+    /// trait ; la consultation effective via `audience_of` est prouvée par les deux `Scenario`
+    /// ci-dessous (case 13).
     struct RegleFactice(Vec<i32>);
 
     #[async_trait]
@@ -50,6 +74,21 @@ mod tests {
             _event: &Event,
         ) -> Result<Vec<i32>, sea_orm::DbErr> {
             Ok(self.0.clone())
+        }
+    }
+
+    /// Règle témoin : rend la liste donnée et mémorise le `kind` de l'événement reçu, preuve
+    /// que « la règle a reçu l'événement » (`Scenario` case 13).
+    struct RegleTemoin {
+        rend: Vec<i32>,
+        recu: Mutex<Option<String>>,
+    }
+
+    #[async_trait]
+    impl Audience for RegleTemoin {
+        async fn members(&self, _db: &DatabaseConnection, event: &Event) -> Result<Vec<i32>, sea_orm::DbErr> {
+            *self.recu.lock().expect("le mutex de test n'est pas empoigné") = Some(event.kind.clone());
+            Ok(self.rend.clone())
         }
     }
 
@@ -66,8 +105,7 @@ mod tests {
         }
     }
 
-    /// Témoin minimal (aucun `Scenario` de ./audience.sdd n'est mobilisable avant la
-    /// livraison d'`audience_of`, case 13) : le trait est objet-safe — nommable sous
+    /// Témoin minimal (livré par la case 12) : le trait est objet-safe — nommable sous
     /// `dyn Audience` via un `Box` — et sa méthode unique est appelable par un objet
     /// dynamiquement typé, rendant la liste de la règle telle quelle.
     #[tokio::test]
@@ -79,5 +117,58 @@ mod tests {
             .await
             .expect("la règle factice ne rend jamais d'erreur");
         assert_eq!(rendus, vec![3, 5], "la liste de la règle est rendue telle quelle");
+    }
+
+    /// Scenario « un type sans règle n'a personne pour audience » : un type déclaré par
+    /// `register` (sans règle), une `MockDatabase` à file vide — `audience_of` rend une liste
+    /// vide et le journal de la base reste vide, preuve qu'aucune requête n'a été faite
+    /// (`Must` de ./audience.sdd).
+    #[tokio::test]
+    async fn scenario_un_type_sans_regle_na_personne_pour_audience() {
+        let mut kinds = EventKinds::default();
+        kinds
+            .register("feeds.entry.created", "Une entrée de flux a été créée.")
+            .expect("le type de test est dans la grammaire de ./model.sdd");
+        let config = EventsConfig::new(kinds);
+        let db = MockDatabase::new(DbBackend::Postgres).into_connection();
+        let rendus = audience_of(&config, &db, &evenement())
+            .await
+            .expect("aucun.DbErr : le type sans règle ne consulte personne");
+        assert!(rendus.is_empty(), "un type sans règle n'a pour audience personne");
+        assert!(
+            db.into_transaction_log().is_empty(),
+            "aucune requête pour un type sans règle"
+        );
+    }
+
+    /// Scenario « la règle du type est consultée » : un type déclaré avec une règle factice
+    /// rendant `[3, 5]` — `audience_of` rend `[3, 5]` et la règle a reçu l'événement.
+    #[tokio::test]
+    async fn scenario_la_regle_du_type_est_consultee() {
+        let mut kinds = EventKinds::default();
+        let rule = Arc::new(RegleTemoin {
+            rend: vec![3, 5],
+            recu: Mutex::new(None),
+        });
+        kinds
+            .register_with_audience(
+                "feeds.entry.created",
+                "Une entrée de flux a été créée.",
+                Arc::clone(&rule) as Arc<dyn Audience>,
+            )
+            .expect("le type de test avec règle est valide");
+        let config = EventsConfig::new(kinds);
+        let db = MockDatabase::new(DbBackend::Postgres).into_connection();
+        let event = evenement();
+        let rendus = audience_of(&config, &db, &event)
+            .await
+            .expect("la règle factice ne rend jamais d'erreur");
+        assert_eq!(rendus, vec![3, 5], "la liste de la règle est rendue telle quelle");
+        let recu = rule.recu.lock().expect("le mutex de test n'est pas empoigné");
+        assert_eq!(
+            recu.as_deref(),
+            Some("feeds.entry.created"),
+            "la règle a reçu l'événement consulté"
+        );
     }
 }

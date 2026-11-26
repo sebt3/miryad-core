@@ -57,7 +57,9 @@ Tasks:
     truncée ou refusée. Choix provisoire : refus `InvalidRegistration` (`007`), comme le nom — cohérent avec
     « aucune valeur implicite » du module ; l'autre option (troncature silencieuse, patron `error.rs`) est
     recommandée seulement si une description longue doit survivre.
-  [ ] Lot correctif C1, case 13 (2026-11-26) : après la case 12. Tests d'abord, puis ./config.rs et `audience_of` avec ses deux `Scenario` dans /src/events/audience.rs ; `with_run_events` et `run_db` sont hors de cette case (case 15). Adapter les littéraux `EventLimits` des tests. /src/events/audience.rs et /tests/events_dispatch.rs modifiables pour cette case.
+  [x] Lot correctif C1, case 13 (2026-11-26) : après la case 12. Tests d'abord, puis ./config.rs et `audience_of` avec ses deux `Scenario` dans /src/events/audience.rs ; `with_run_events` et `run_db` sont hors de cette case (case 15). Adapter les littéraux `EventLimits` des tests. /src/events/audience.rs et /tests/events_dispatch.rs modifiables pour cette case.
+    Validé 2026-11-26 (synthèse validator PASS après un FAIL — un @#[allow(dead_code)] superflu retiré : bornes `max_attempts`/`retry_base_secs`/`retry_max_secs` au @Default et au refus de `configure`, @register_with_audience et @audience conformes, @Debug manuel noms seulement, @audience_of vide sans requête et @DbErr nu, les deux `Scenario` d'./audience.sdd assertés, @with_run_events absent comme prescrit ; fmt + tests + clippy `-D warnings` verts sur `events`, défaut, `--all-features`).
+      [?] Le validator : le champ `description` d'@EntreeType est consigné mais lu par aucun code et contracté par aucune spec (son @#[allow(dead_code)] cite un appelant que ./dispatch.sdd ne prévoit pas). Options : (a) le conserver en attente d'une destination contractuelle (retenu) ; (b) retirer le champ, `register` ne faisant que valider. Choix provisoire : (a), le commentaire de l'allow dit « lecteur à venir ».
 
 Done when:
   Les `Scenario` sont verts sur `events` et `--all-features` ; la spec est relue et approuvée avant ./config.rs.
