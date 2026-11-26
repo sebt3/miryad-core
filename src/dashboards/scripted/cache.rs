@@ -90,10 +90,17 @@ struct InFlight {
     token: CancelToken,
 }
 
+/// Entrée conservée : l'entrée publique et le `ttl_secs` de l'appel qui l'a calculée — son
+/// expiration est `computed_at` + cette durée (borne de mémoire, amendement 2026-11-26).
+struct Stored {
+    entry: Entry,
+    ttl_secs: u64,
+}
+
 /// État partagé de [`MemoryWidgetCache`] (le `Clone` du type partage cet `Arc`).
 struct Inner {
     clock: Clock,
-    entries: Mutex<HashMap<CacheKey, Entry>>,
+    entries: Mutex<HashMap<CacheKey, Stored>>,
     inflights: Mutex<HashMap<CacheKey, Arc<InFlight>>>,
 }
 
@@ -111,6 +118,78 @@ fn entry_is_fresh(entry: &Entry, now: DateTime<Utc>, ttl_secs: u64) -> bool {
     match ttl {
         Some(ttl) => now.signed_duration_since(entry.computed_at) < ttl,
         None => true,
+    }
+}
+
+/// L'entrée conservée est-elle servable à un appel de `ttl_secs` donné : non expirée par la
+/// durée de vie de l'appel qui l'a calculée (amendement 2026-11-26) **et** d'âge inférieur au
+/// `ttl_secs` de l'appel (`Must` d'origine).
+fn entry_is_servable(stored: &Stored, now: DateTime<Utc>, call_ttl_secs: u64) -> bool {
+    entry_is_fresh(&stored.entry, now, call_ttl_secs.min(stored.ttl_secs))
+}
+
+/// Purge à chaque insertion (borne de mémoire, amendement 2026-11-26) : retire les entrées
+/// expirées — expiration = `computed_at` + le `ttl_secs` de l'appel qui les a calculées — et
+/// toute entrée de même (sujet, contexte, tableau, widget) à une autre empreinte de script que
+/// celle insérée.
+fn purge_for_insert(entries: &mut HashMap<CacheKey, Stored>, now: DateTime<Utc>, key: &CacheKey) {
+    entries.retain(|existing, stored| {
+        let expired = !entry_is_fresh(&stored.entry, now, stored.ttl_secs);
+        let same_target = existing.subject == key.subject
+            && existing.context == key.context
+            && existing.dashboard == key.dashboard
+            && existing.widget == key.widget;
+        let superseded = same_target && existing.script_hash != key.script_hash;
+        !(expired || superseded)
+    });
+}
+
+/// Couture `cfg(test)` pour le Scenario « un appel arrivé à l'achèvement ne recalcule pas » :
+/// le prochain appel de `get_or_compute` portant la clé armée s'arrête entre la première lecture
+/// de l'entrée et la création de l'exécution, et attend la libération. Aucune production ne
+/// compile ce module ; l'armement est clé par clé pour n'intercepter que l'appel visé.
+#[cfg(test)]
+mod test_seam {
+    use std::sync::mpsc::Receiver;
+    use std::sync::{Mutex, OnceLock};
+
+    use super::CacheKey;
+    use super::lock_shared;
+    use tokio::sync::Notify;
+
+    /// Couture armée : clé visée, signal d'arrivée, channel de libération.
+    pub struct Armed {
+        pub key: CacheKey,
+        pub reached: std::sync::Arc<Notify>,
+        pub release: Receiver<()>,
+    }
+
+    fn armed() -> &'static Mutex<Option<Armed>> {
+        static ARMED: OnceLock<Mutex<Option<Armed>>> = OnceLock::new();
+        ARMED.get_or_init(|| Mutex::new(None))
+    }
+
+    /// Arme la couture : le prochain appel de `get_or_compute` sur `key` s'y arrêtera.
+    pub fn arm(key: CacheKey, reached: std::sync::Arc<Notify>, release: Receiver<()>) {
+        *lock_shared(armed()) = Some(Armed {
+            key,
+            reached,
+            release,
+        });
+    }
+
+    /// Déclenche la couture si l'appel courant porte la clé armée : signale l'arrivée, attend
+    /// la libération (le récepteur lâché — test interrompu — libère sans bloquer).
+    pub fn fire(key: &CacheKey) {
+        let taken = {
+            let mut guard = lock_shared(armed());
+            let matches = guard.as_ref().is_some_and(|a| &a.key == key);
+            if matches { guard.take() } else { None }
+        };
+        if let Some(seam) = taken {
+            seam.reached.notify_one();
+            let _ = seam.release.recv();
+        }
     }
 }
 
@@ -172,19 +251,25 @@ fn wait_for_outcome(
 /// tâche `tokio::spawn` (l'abandon d'un demandeur n'interrompt pas l'exécution partagée, et
 /// une panique y est captée en `JoinError`). À l'achèvement : si l'exécution est toujours la
 /// sienne (aucun abandon total ne l'a déposée), l'entrée est horodatée par la [`Clock`] puis
-/// conservée — jamais après annulation, jamais sur un échec —, et le résultat est diffusé.
+/// conservée — jamais après annulation, jamais sur un échec, jamais avec `ttl_secs` 0 — sous le
+/// même verrou qui la retire de la table des exécutions en cours, après purge des entrées
+/// expirées et périmées (amendement 2026-11-26) ; le résultat n'est diffusé qu'ensuite.
 async fn run_compute(
     inner: Arc<Inner>,
     key: CacheKey,
     inflight: Arc<InFlight>,
     token: CancelToken,
+    ttl_secs: u64,
     compute: ComputeFn,
 ) {
     let outcome: Outcome = match tokio::spawn(compute(token)).await {
-        Ok(result) => result.map(|mut computed| {
-            computed.computed_at = (inner.clock)();
-            computed
-        }),
+        Ok(result) => {
+            let now = (inner.clock)();
+            result.map(|mut computed| {
+                computed.computed_at = now;
+                computed
+            })
+        }
         Err(join_err) => {
             // Panique (ou abandon de tâche) : Internal (024) pour tous les demandeurs,
             // sans resume_unwind ni entrée (`./cache.sdd`, Raises).
@@ -196,21 +281,31 @@ async fn run_compute(
             Err(DashboardsError::Internal)
         }
     };
-    let ours = {
+    {
+        // La table des exécutions en cours est verrouillée pendant toute l'insertion : un
+        // appel qui cherche à créer une exécution sous ce verrou voit l'entrée dès qu'il n'y a
+        // plus d'exécution — la fenêtre de double calcul est fermée (amendement 2026-11-26).
         let mut inflights = lock_shared(&inner.inflights);
         let ours = inflights
             .get(&key)
             .is_some_and(|current| Arc::ptr_eq(current, &inflight));
         if ours {
+            if let Ok(computed) = &outcome
+                && ttl_secs != 0
+                && !inflight.token.is_cancelled()
+            {
+                let mut entries = lock_shared(&inner.entries);
+                purge_for_insert(&mut entries, computed.computed_at, &key);
+                entries.insert(
+                    key.clone(),
+                    Stored {
+                        entry: computed.clone(),
+                        ttl_secs,
+                    },
+                );
+            }
             inflights.remove(&key);
         }
-        ours
-    };
-    if ours
-        && !inflight.token.is_cancelled()
-        && let Ok(computed) = &outcome
-    {
-        lock_shared(&inner.entries).insert(key.clone(), computed.clone());
     }
     let _ = inflight.tx.send(Some(outcome));
 }
@@ -219,6 +314,15 @@ async fn run_compute(
 #[derive(Clone)]
 pub struct MemoryWidgetCache {
     inner: Arc<Inner>,
+}
+
+/// Couture `cfg(test)` d'introspection : Snapshot des clés présentes en cache, pour les
+/// Scenarios qui prouvent que le cache ne retient rien d'expiré ou de périmé.
+#[cfg(test)]
+impl MemoryWidgetCache {
+    fn test_entries(&self) -> Vec<CacheKey> {
+        lock_shared(&self.inner.entries).keys().cloned().collect()
+    }
 }
 
 impl MemoryWidgetCache {
@@ -243,26 +347,29 @@ impl WidgetCache for MemoryWidgetCache {
         refresh: bool,
         compute: ComputeFn,
     ) -> BoxFuture<'_, Result<Fetched, DashboardsError>> {
-        // Service du cache : une entrée plus jeune que `ttl_secs`, jamais avec `refresh`
-        // vrai ni avec `ttl_secs` 0 (le cache est désactivé à l'appel).
+        // Service du cache (première lecture) : une entrée plus jeune que `ttl_secs`, jamais
+        // avec `refresh` vrai ni avec `ttl_secs` 0 (le cache est désactivé à l'appel).
         let now = (self.inner.clock)();
         if ttl_secs != 0 && !refresh {
             let entries = lock_shared(&self.inner.entries);
-            if let Some(entry) = entries
+            if let Some(stored) = entries
                 .get(&key)
-                .filter(|entry| entry_is_fresh(entry, now, ttl_secs))
+                .filter(|stored| entry_is_servable(stored, now, ttl_secs))
             {
                 let fetched = Fetched {
-                    entry: entry.clone(),
+                    entry: stored.entry.clone(),
                     cached: true,
                 };
                 return Box::pin(std::future::ready(Ok(fetched)));
             }
         }
-        // Partage ou déclenchement de l'exécution : deux appels concurrents ne créent
-        // jamais deux exécutions pour la même clé (la reprise est rejouée sous le second
-        // verrou si un créateur a gagné la course entre les deux).
-        let inflights = lock_shared(&self.inner.inflights);
+        #[cfg(test)]
+        test_seam::fire(&key);
+        // Partage ou déclenchement de l'exécution : la table des exécutions en cours est
+        // verrouillée de la recherche à l'insertion, et l'entrée est revérifiée sous ce verrou
+        // (sauf `refresh` ou `ttl_secs` 0) — un appel arrivé à l'achèvement d'une exécution
+        // trouve son entrée au lieu d'en déclencher une seconde (amendement 2026-11-26).
+        let mut inflights = lock_shared(&self.inner.inflights);
         if let Some(inflight) = inflights.get(&key) {
             inflight.waiters.fetch_add(1, Ordering::AcqRel);
             let rx = inflight.tx.subscribe();
@@ -273,7 +380,19 @@ impl WidgetCache for MemoryWidgetCache {
             };
             return wait_for_outcome(rx, guard);
         }
-        drop(inflights);
+        if ttl_secs != 0 && !refresh {
+            let entries = lock_shared(&self.inner.entries);
+            if let Some(stored) = entries
+                .get(&key)
+                .filter(|stored| entry_is_servable(stored, now, ttl_secs))
+            {
+                let fetched = Fetched {
+                    entry: stored.entry.clone(),
+                    cached: true,
+                };
+                return Box::pin(std::future::ready(Ok(fetched)));
+            }
+        }
         // Le calcul court dans une tâche du runtime ; hors runtime, aucune panique de
         // `tokio::spawn` : le contrat rend Internal (024).
         let Ok(handle) = tokio::runtime::Handle::try_current() else {
@@ -286,19 +405,6 @@ impl WidgetCache for MemoryWidgetCache {
             waiters: AtomicUsize::new(1),
             token: token.clone(),
         });
-        let mut inflights = lock_shared(&self.inner.inflights);
-        if let Some(existing) = inflights.get(&key) {
-            // Course gagnée entre le drop du verrou et la reprise : on rejoint l'exécution
-            // créée entre-temps, `compute` n'est pas appelé.
-            existing.waiters.fetch_add(1, Ordering::AcqRel);
-            let rx = existing.tx.subscribe();
-            let guard = InFlightGuard {
-                inner: Arc::clone(&self.inner),
-                key,
-                inflight: Arc::clone(existing),
-            };
-            return wait_for_outcome(rx, guard);
-        }
         inflights.insert(key.clone(), Arc::clone(&inflight));
         drop(inflights);
         handle.spawn(run_compute(
@@ -306,6 +412,7 @@ impl WidgetCache for MemoryWidgetCache {
             key.clone(),
             Arc::clone(&inflight),
             token,
+            ttl_secs,
             compute,
         ));
         let guard = InFlightGuard {
@@ -699,5 +806,117 @@ mod tests {
             "l'échec répété rend de nouveau l'erreur : {second:?}"
         );
         assert_eq!(count.load(Ordering::SeqCst), 2, "un échec n'est pas conservé");
+    }
+
+    /// Scenario « les entrées expirées ou périmées ne s'accumulent pas » : une entrée à
+    /// `ttl_secs` 10, l'horloge avancée de 11 s, puis deux scripts successifs d'un même widget ;
+    /// chaque insertion purge les entrées expirées et toute entrée de même (sujet, contexte,
+    /// tableau, widget) à une autre empreinte. Sans attente réelle : horloge réglable.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn scenario_les_entrees_expirees_ou_perimees_ne_s_accumulent_pas() {
+        let (clock, offset) = test_clock();
+        let cache = MemoryWidgetCache::new(clock);
+        let count = Arc::new(AtomicUsize::new(0));
+        // Entrées à `ttl_secs` 10 : une pour ana (le widget visé), une pour ben (prouve que la
+        // purge des expirées est globale à l'insertion).
+        cache
+            .get_or_compute(key("ana", 1), 10, false, compute(Arc::clone(&count), 1))
+            .await
+            .expect("le calcul initial d'ana réussit");
+        cache
+            .get_or_compute(key("ben", 1), 10, false, compute(Arc::clone(&count), 1))
+            .await
+            .expect("le calcul initial de ben réussit");
+        assert_eq!(count.load(Ordering::SeqCst), 2);
+        // Horloge avancée de 11 s : les deux entrées sont expirées (expiration = computed_at
+        // + le ttl de l'appel qui les a calculées).
+        offset.store(11, Ordering::SeqCst);
+        // Deux scripts successifs d'un même widget (même sujet, même contexte, même tableau,
+        // même widget, empreintes 2 puis 3).
+        let second = cache
+            .get_or_compute(key("ana", 2), 10, false, compute(Arc::clone(&count), 2))
+            .await
+            .expect("le second script réussit");
+        assert!(!second.cached, "expirée, l'entrée d'empreinte 1 n'est pas servie");
+        let third = cache
+            .get_or_compute(key("ana", 3), 10, false, compute(Arc::clone(&count), 3))
+            .await
+            .expect("le troisième script réussit");
+        assert!(
+            !third.cached,
+            "l'entrée d'empreinte 2 a été périmée par l'empreinte 3"
+        );
+        assert_eq!(count.load(Ordering::SeqCst), 4, "les quatre calculs ont eu lieu");
+        assert_eq!(
+            cache.test_entries(),
+            vec![key("ana", 3)],
+            "le cache ne garde que les entrées non expirées, une seule par \
+             (sujet, contexte, tableau, widget)"
+        );
+    }
+
+    /// Scenario « un appel arrivé à l'achèvement ne recalcule pas » : une exécution s'achève
+    /// pendant qu'un second appel de même clé, sans `refresh`, cherche à en créer une ; la
+    /// couture `cfg(test)` l'arrête entre la première lecture et la création. `compute` n'est
+    /// appelé qu'une fois. Sans attente réelle : interclassement piloté par la couture.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn scenario_un_appel_arrive_a_l_achevement_ne_recalcule_pas() {
+        use std::sync::mpsc::channel;
+        let (clock, _offset) = test_clock();
+        let cache = MemoryWidgetCache::new(clock);
+        let count = Arc::new(AtomicUsize::new(0));
+        // Clé dédiée : l'armement de la couture est clé par clé, les autres tests du binaire ne
+        // sont jamais interceptés.
+        let k = CacheKey {
+            subject: "zoe".to_string(),
+            context: "ctx".to_string(),
+            dashboard: 99,
+            widget: "ws".to_string(),
+            script_hash: 77,
+        };
+        // Appel A : exécution lente qui attend que le test ouvre la barrière.
+        let (gate_tx, gate_rx) = oneshot::channel::<()>();
+        let slow = {
+            let count = Arc::clone(&count);
+            Box::new(move |_token: CancelToken| {
+                count.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async move {
+                    gate_rx.await.expect("la barrière du calcul A est ouverte");
+                    Ok(entry(1))
+                }) as futures::future::BoxFuture<'static, Result<Entry, DashboardsError>>
+            }) as ComputeFn
+        };
+        let first = cache.get_or_compute(k.clone(), 3600, false, slow);
+        // Appel B : la couture armée l'arrête après sa première lecture (ratée), avant toute
+        // création d'exécution.
+        let reached = Arc::new(Notify::new());
+        let (release_tx, release_rx) = channel::<()>();
+        super::test_seam::arm(k.clone(), Arc::clone(&reached), release_rx);
+        let cache_b = cache.clone();
+        let count_b = Arc::clone(&count);
+        let k_b = k.clone();
+        let handle_b = tokio::spawn(async move {
+            cache_b
+                .get_or_compute(k_b, 3600, false, compute(count_b, 2))
+                .await
+        });
+        reached.notified().await;
+        // L'exécution de A s'achève (entrée insérée, exécution retirée de la table) pendant que
+        // B est à la couture ; B est libéré ensuite.
+        gate_tx.send(()).expect("la barrière de A est ouverte");
+        let a = first.await.expect("l'appel A réussit");
+        assert!(!a.cached, "A calcule, aucune entrée ne précédait");
+        release_tx.send(()).expect("B est libéré de la couture");
+        let b = handle_b
+            .await
+            .expect("la tâche de B s'est achevée")
+            .expect("l'appel B réussit");
+        assert_eq!(
+            count.load(Ordering::SeqCst),
+            1,
+            "compute n'est appelé qu'une fois : B trouve l'entrée insérée à l'achèvement de A"
+        );
+        assert!(b.cached, "B est servi depuis le cache, pas par un second calcul");
+        assert_eq!(b.entry.output.config, json!({ "v": 1 }));
     }
 }
