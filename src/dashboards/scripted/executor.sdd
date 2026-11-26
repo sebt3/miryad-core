@@ -41,7 +41,8 @@ Depends on:
   /src/lymaille/script_runner.sdd (`ScriptRunner`, `ScriptLimits`), /src/lymaille/error.sdd (`LymailleError`), ../error.sdd, @async_trait, @vynil_core, @tracing.
 
 Tasks:
-  [ ] Tests d'abord (un par `Scenario` ; le scénario d'identité s'appuie sur une base réelle, `real_db`, et un `ScriptRunner` réel : réalisé en identité seulement, comme dans `vanyline`), puis ./executor.rs.
+  [x] Tests d'abord (un par `Scenario` ; le scénario d'identité s'appuie sur une base réelle, `real_db`, et un `ScriptRunner` réel : réalisé en identité seulement, comme dans `vanyline`), puis ./executor.rs.
+    Close par la case 7 du lot correctif C1 (2026-11-26) : la clause « case non cochée tant que la fixture manque » est satisfaite — la fixture de droits existe et le `Scenario` est prouvé dans sa globalité (constat validator de la case 7).
     Arbitré 2026-11-26 (développeur principal), construite par la case ci-dessous : Fixture de type de contexte accordant un toolset et un serveur MCP : absente de la crate. Le scénario « deux sujets de droits différents » ne vérifie que l'identité (`ana` obtient son résultat, `ben` sans compte
     est refusé) tant qu'elle n'existe pas ; case non cochée tant que la fixture manque (même limite que `vanyline`).
     État 2026-11-25 : la fixture manque toujours. Le scénario est réalisé en identité seulement sur base réelle et `ScriptRunner` réel — un
@@ -51,9 +52,12 @@ Tasks:
       u64::MAX` dans le module `#[cfg(test)]` (commenté, référencé à la `Must`) pour que seule l'annulation borne le test. La `Must` vise la
       production ; le validateur juge l'écart acceptable en esprit. Tolérer le plafond en test, ou l'injecter depuis une constante hors
       fichier ? Choix provisoire : toléré en test.
-  [ ] Lot correctif C1, case 7 (2026-11-26) : fixture de droits et preuve du `Scenario` des deux sujets de droits différents : un type de contexte dont `script_grants` accorde un toolset du catalogue, un sujet qui en a le droit et un sujet qui ne l'a pas, sur `real_db` et un `ScriptRunner` réel.
+  [x] Lot correctif C1, case 7 (2026-11-26) : fixture de droits et preuve du `Scenario` des deux sujets de droits différents : un type de contexte dont `script_grants` accorde un toolset du catalogue, un sujet qui en a le droit et un sujet qui ne l'a pas, sur `real_db` et un `ScriptRunner` réel.
     Reprendre les fixtures des tests de /src/lymaille/script_runner.rs (`toolset`, `inserer_toolset_actif`, insertion de type) ; les déplacer dans un module `cfg(test)` partagé est permis (/src/lymaille/script_runner.rs et /src/lymaille/store/test_support.rs
     modifiables pour cette case, aucun code de production). Lire d'abord /src/lymaille/script_runner.sdd pour le mécanisme qui distingue deux sujets ; s'il ne permet pas la différence que le `Scenario` décrit : `[!]` et arrêt.
+    Validé 2026-11-26 (synthèse validator PASS : hunks strictement confinés `cfg(test)` sur les trois fichiers, production intacte ; fixture de droits réelle — type à `script_grants`, toolset actif, serveur montés — le `Scenario` assert les deux issues, ana par le rôle monté et ben en @MRD-DASHBOARDS-022 ; rouge d'abord attesté « Module not found » ; la variante avec compte hors `allowed_groups` est déjà prouvée dans ./../lymaille/script_runner.rs ; fmt + tests + clippy `-D warnings` verts sur défaut, `lymaille`, `dashboards,lymaille`, `--all-features`).
+      [?] L'implementer et le validator : le `Scenario` dit « sujet sans compte » (→ @UnknownSubject traduit en `022`) là où la ligne de tâche dit « sujet qui n'a pas le droit ». La lettre du `Scenario` est servie ; la variante avec compte hors `allowed_groups` vit dans ./../lymaille/script_runner.rs. Choix provisoire : lettre du `Scenario` retenue, rien de plus ici.
+      [?] Le validator : la case nommait /src/lymaille/store/test_support.rs qui n'existe pas — le module `test_support` vit inline dans /src/lymaille/store/mod.rs ; les hunks y sont confinés `cfg(test)`. Cible autorisée dans l'esprit de la case ; nommer le fichier exact dans la spec à la prochaine retouche.
 
 Done when:
   Les `Scenario` sont verts sur `dashboards,lymaille` et `--all-features` ; aucune valeur de plafond n'est écrite dans ce fichier ; la spec est relue et approuvée avant ./executor.rs.

@@ -91,25 +91,26 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use sea_orm::ConnectionTrait;
     use sea_orm::DatabaseConnection;
-    use sea_orm::sea_query::{Alias, Expr, Query};
     use serde_json::{Value as JsonValue, json};
-    use vynil_core::Semver;
     use vynil_core::cancel::CancelToken;
     use zeroize::Zeroizing;
 
-    use ::lymaille::{ContextLevel, ContextType, SystemClock, ToolsetContext};
+    use ::lymaille::SystemClock;
 
     use super::{CrateExecutor, ScriptExecutor, translate};
     use crate::dashboards::error::DashboardsError;
     use crate::lymaille::error::LymailleError;
     use crate::lymaille::host_module::HostModules;
-    use crate::lymaille::mcp_mount::RmcpConnectorFactory;
+    use crate::lymaille::mcp_mount::{
+        DynMcpAuth, DynMcpConnector, McpConnectorFactory, RmcpConnectorFactory,
+    };
     use crate::lymaille::resource_module::ResourceRegistry;
     use crate::lymaille::script_runner::{ScriptDeps, ScriptLimits, ScriptRunner};
     use crate::lymaille::secret::SecretResolver;
-    use crate::lymaille::store::test_support::test_db;
+    use crate::lymaille::store::test_support::{
+        grants, inserer_contexte, inserer_serveur, inserer_toolset_actif, inserer_type, test_db, toolset,
+    };
     use crate::users::resolve_user;
 
     // ── Capture des traces (fixture de `src/auth/oidc.rs`, même contrat) ────
@@ -194,94 +195,104 @@ mod tests {
         }
     }
 
-    /// Valeur de `script_grants` contractuelle : objet à exactement `toolsets` et `modules`.
-    fn grants(toolsets: &[&str], modules: &[&str]) -> JsonValue {
-        json!({"toolsets": toolsets, "modules": modules})
+    /// Fabrique MCP espionne (motif des tests de `/src/lymaille/script_runner.rs`) : le rôle monté
+    /// d'un toolset accordé est listable et appelable sans réseau.
+    struct SpyFactory;
+
+    impl McpConnectorFactory for SpyFactory {
+        fn make(
+            &self,
+            _url: &str,
+            _request_timeout: Duration,
+            _connect_timeout: Duration,
+            _auth: Option<Arc<dyn DynMcpAuth>>,
+        ) -> Arc<dyn DynMcpConnector> {
+            Arc::new(SpyConnector)
+        }
     }
 
-    /// Ligne de type de contexte au catalogue, version active posée.
-    async fn inserer_type(db: &DatabaseConnection, name: &str, script_grants: JsonValue, active: bool) {
-        let context_type = ContextType::new(
-            name.to_owned(),
-            Semver::parse("1.0.0").expect("la version de fixture se parse"),
-            json!({}),
-        )
-        .expect("le type de fixture se construit");
-        let active_value = if active {
-            serde_json::to_value(context_type).expect("l'actif se serialise")
-        } else {
-            JsonValue::Null
-        };
-        let active_expr = if active {
-            Expr::val(active_value)
-        } else {
-            Expr::null()
-        };
-        let mut insert = Query::insert();
-        insert
-            .into_table(Alias::new("miryad_lymaille_catalog_context_types"))
-            .columns([
-                Alias::new("name"),
-                Alias::new("version"),
-                Alias::new("allowed_agents"),
-                Alias::new("script_grants"),
-                Alias::new("active"),
-                Alias::new("draft"),
-                Alias::new("created_at"),
-            ])
-            .values(vec![
-                Expr::val(name),
-                Expr::val("1.0.0"),
-                Expr::val(json!([])),
-                Expr::val(script_grants),
-                active_expr,
-                Expr::null(),
-                Expr::val(chrono::Utc::now()),
-            ])
-            .expect("les colonnes et valeurs de fixture correspondent");
-        db.execute(&insert).await.expect("ligne de type insérée");
+    /// Connecteur espion : un outil unique `ping`, tout appel rend `{"pong": true}` (motif des
+    /// tests de `/src/lymaille/script_runner.rs`, sous sa forme minimale sans journal).
+    struct SpyConnector;
+
+    impl DynMcpConnector for SpyConnector {
+        fn list_dyn(
+            &self,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<Output = Result<Vec<::lymaille::McpTool>, ::lymaille::McpError>>
+                    + Send
+                    + '_,
+            >,
+        > {
+            Box::pin(async {
+                Ok(vec![::lymaille::McpTool::new(
+                    "ping",
+                    "le ping",
+                    json!({"type": "object"}),
+                )])
+            })
+        }
+
+        fn call_dyn(
+            &self,
+            _name: &str,
+            _arguments: &JsonValue,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<JsonValue, ::lymaille::McpError>> + Send + '_>,
+        > {
+            Box::pin(async { Ok(json!({"pong": true})) })
+        }
+
+        fn reconnect_dyn(&self) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+            Box::pin(std::future::ready(()))
+        }
     }
 
-    /// Ligne de contexte du catalogue (`miryad_lymaille_catalog_contexts`), référence de type
-    /// optionnelle.
-    async fn inserer_contexte(db: &DatabaseConnection, name: &str, type_ref: Option<&str>) {
-        let context = ToolsetContext::new(name.to_owned(), ContextLevel::Shared)
-            .expect("le contexte de fixture se construit");
-        let value = serde_json::to_value(context).expect("le contexte se serialise");
-        let type_expr = match type_ref {
-            Some(reference) => Expr::val(reference.to_owned()),
-            None => Expr::null(),
-        };
-        let mut insert = Query::insert();
-        insert
-            .into_table(Alias::new("miryad_lymaille_catalog_contexts"))
-            .columns([
-                Alias::new("name"),
-                Alias::new("context"),
-                Alias::new("context_type"),
-                Alias::new("created_at"),
-            ])
-            .values(vec![
-                Expr::val(name),
-                Expr::val(value),
-                type_expr,
-                Expr::val(chrono::Utc::now()),
-            ])
-            .expect("les colonnes et valeurs de fixture correspondent");
-        db.execute(&insert).await.expect("ligne de contexte insérée");
+    /// Dépendances d'un `ScriptRunner` réel avec la fabrique espionne : les rôles MCP montés
+    /// n'appellent aucun serveur.
+    fn deps_with_spy(db: DatabaseConnection) -> ScriptDeps {
+        ScriptDeps {
+            mcp: Arc::new(SpyFactory),
+            ..deps(db)
+        }
     }
 
     /// Base réelle avec un type de contexte aux droits vides et son contexte `G_dash` ;
-    /// `ana` y a un compte local, `ben` n'en a aucun. La fixture de type accordant un toolset
-    /// et un serveur MCP reste absente de la crate (`./executor.sdd`, `[?]`) : le scenario
-    /// d'identité est réalisé en identité seulement, comme dans `vanyline`.
+    /// `ana` y a un compte local, `ben` n'en a aucun. Sert aux scénarios sans toolset monté.
     async fn base_avec_contexte() -> DatabaseConnection {
         let db = test_db().await;
         resolve_user(&db, "ana", None)
             .await
             .expect("le compte local d'ana est créé");
         inserer_type(&db, "G_t_dash", grants(&[], &[]), true).await;
-        inserer_contexte(&db, "G_dash", Some("G_t_dash")).await;
+        inserer_contexte(&db, "G_dash", Some("G_t_dash"), &[]).await;
+        db
+    }
+
+    /// Base réelle du Scenario des deux sujets de droits différents (`./executor.sdd`, lot
+    /// correctif C1 case 7) : un type de contexte dont `script_grants` accorde le toolset `G_ops`
+    /// du catalogue (version active, rôle requis `grafana`), un contexte `G_dash` le liant au
+    /// serveur `grafana_srv` ouvert à `all`, `ana` y a un compte local, `ben` n'en a aucun.
+    /// Fixtures partagées avec les tests de `/src/lymaille/script_runner.rs`
+    /// (`../store/test_support.rs` de `store/mod.rs`).
+    async fn base_aux_droits_accordes() -> DatabaseConnection {
+        let db = test_db().await;
+        resolve_user(&db, "ana", None)
+            .await
+            .expect("le compte local d'ana est créé");
+        inserer_serveur(
+            &db,
+            "grafana_srv",
+            "http://espion.invalid/grafana",
+            "none",
+            None,
+            json!(["all"]),
+        )
+        .await;
+        inserer_toolset_actif(&db, &toolset("G_ops", &[("grafana", true)])).await;
+        inserer_type(&db, "G_t_dash", grants(&["G_ops"], &[]), true).await;
+        inserer_contexte(&db, "G_dash", Some("G_t_dash"), &[("grafana", "grafana_srv")]).await;
         db
     }
 
@@ -338,25 +349,28 @@ mod tests {
     }
 
     /// Scenario « un script s'exécute sous le sujet donné, dans le contexte donné » :
-    /// `ScriptRunner` réel sur base réelle — `ana` obtient son résultat, `ben` sans compte est
-    /// refusé en `022`. Réalisé en identité seulement (fixture de toolset absente, `[?]`).
+    /// `ScriptRunner` réel sur base réelle — le type du contexte accorde le toolset `G_ops` à
+    /// `ana`, qui obtient son résultat par le rôle MCP monté ; `ben`, sans compte, n'a aucun
+    /// droit et est refusé en `022` (`UnknownSubject` traduit, `./executor.sdd` `Raises`).
+    /// Croisement droits du type × sujet : la fixture de droits est celle du `Scenario` des deux
+    /// sujets, case 7 du lot correctif C1.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn scenario_un_script_sexecute_sous_le_sujet_donne_dans_le_contexte_donne() {
-        let db = base_avec_contexte().await;
+        let db = base_aux_droits_accordes().await;
         let executor = CrateExecutor::new(
-            Arc::new(ScriptRunner::new(deps(db.clone()))),
+            Arc::new(ScriptRunner::new(deps_with_spy(db.clone()))),
             ScriptLimits::default(),
         );
         let token = CancelToken::new();
         let rendu = executor
-            .execute("G_dash", "ana", "42", &token)
+            .execute("G_dash", "ana", "grafana::ping(#{})", &token)
             .await
-            .expect("ana obtient le résultat de son script");
-        assert_eq!(rendu, json!(42));
+            .expect("ana obtient le résultat du toolset accordé par le type du contexte");
+        assert_eq!(rendu, json!({"pong": true}));
         let refus = executor
-            .execute("G_dash", "ben", "42", &token)
+            .execute("G_dash", "ben", "grafana::ping(#{})", &token)
             .await
-            .expect_err("ben n'a aucun compte local");
+            .expect_err("ben n'a aucun compte local, donc aucun droit");
         assert_eq!(
             refus.code(),
             "MRD-DASHBOARDS-022",

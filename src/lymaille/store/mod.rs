@@ -202,8 +202,15 @@ pub(crate) fn db_text(error: &DbErr) -> String {
 /// module `lymaille`, dont le store n'exerce les règles que sur une base migrée).
 #[cfg(test)]
 pub(crate) mod test_support {
-    use sea_orm::{ConnectOptions, ConnectionTrait, Database, DatabaseConnection};
+    use sea_orm::ActiveValue::{NotSet, Set};
+    use sea_orm::sea_query::{Alias, Expr, Query};
+    use sea_orm::{ActiveModelTrait, ConnectOptions, ConnectionTrait, Database, DatabaseConnection};
     use sea_orm_migration::MigratorTrait as _;
+
+    use ::lymaille::{ContextLevel, ContextType, RoleDecl, Toolset, ToolsetContext};
+    use vynil_core::Semver;
+
+    use crate::lymaille::definitions::mcp_server;
 
     /// Variable d'environnement qui porte l'URL PostgreSQL de test (jamais affichée).
     const PG_URL_VAR: &str = "MIRYAD_TEST_PG_URL";
@@ -260,6 +267,170 @@ pub(crate) mod test_support {
         Database::connect(opts)
             .await
             .unwrap_or_else(|err| panic!("{}", scrub("pool sur le schéma de test impossible", err)))
+    }
+
+    // ── Fixtures du catalogue (motif des tests de `../script_runner.rs`) ────
+    // Déplacées ici par la case 7 du lot correctif C1 (`../../dashboards/scripted/executor.sdd`)
+    // pour que le scénario des deux sujets de droits différents croise les droits du type avec un
+    // ScriptRunner réel sans dupliquer la fixture.
+
+    /// Valeur de `script_grants` contractuelle : objet à exactement `toolsets` et `modules`.
+    pub(crate) fn grants(toolsets: &[&str], modules: &[&str]) -> serde_json::Value {
+        serde_json::json!({"toolsets": toolsets, "modules": modules})
+    }
+
+    /// Ligne de type de contexte au catalogue. `active` : la version active est posée (sinon la
+    /// ligne n'en porte aucune — le type est là mais sans droits activables).
+    pub(crate) async fn inserer_type(
+        db: &DatabaseConnection,
+        name: &str,
+        script_grants: serde_json::Value,
+        active: bool,
+    ) {
+        let context_type = ContextType::new(
+            name.to_owned(),
+            Semver::parse("1.0.0").expect("la version de fixture se parse"),
+            serde_json::json!({}),
+        )
+        .expect("le type de fixture se construit");
+        let active_value = if active {
+            serde_json::to_value(context_type).expect("l'actif se serialise")
+        } else {
+            serde_json::Value::Null
+        };
+        let active_expr = if active {
+            Expr::val(active_value)
+        } else {
+            Expr::null()
+        };
+        let mut insert = Query::insert();
+        insert
+            .into_table(Alias::new("miryad_lymaille_catalog_context_types"))
+            .columns([
+                Alias::new("name"),
+                Alias::new("version"),
+                Alias::new("allowed_agents"),
+                Alias::new("script_grants"),
+                Alias::new("active"),
+                Alias::new("draft"),
+                Alias::new("created_at"),
+            ])
+            .values(vec![
+                Expr::val(name),
+                Expr::val("1.0.0"),
+                Expr::val(serde_json::json!([])),
+                Expr::val(script_grants),
+                active_expr,
+                Expr::null(),
+                Expr::val(chrono::Utc::now()),
+            ])
+            .expect("les colonnes et valeurs de fixture correspondent");
+        db.execute(&insert).await.expect("ligne de type insérée");
+    }
+
+    /// Ligne de contexte du catalogue (`miryad_lymaille_catalog_contexts`), référence de type
+    /// optionnelle et liaisons rôle → serveur.
+    pub(crate) async fn inserer_contexte(
+        db: &DatabaseConnection,
+        name: &str,
+        type_ref: Option<&str>,
+        roles: &[(&str, &str)],
+    ) {
+        let mut context = ToolsetContext::new(name.to_owned(), ContextLevel::Shared)
+            .expect("le contexte de fixture se construit");
+        for (role, server) in roles {
+            context = context
+                .with_role((*role).to_owned(), (*server).to_owned())
+                .expect("la liaison de fixture est acceptée");
+        }
+        let value = serde_json::to_value(context).expect("le contexte se serialise");
+        let type_expr = match type_ref {
+            Some(reference) => Expr::val(reference.to_owned()),
+            None => Expr::null(),
+        };
+        let mut insert = Query::insert();
+        insert
+            .into_table(Alias::new("miryad_lymaille_catalog_contexts"))
+            .columns([
+                Alias::new("name"),
+                Alias::new("context"),
+                Alias::new("context_type"),
+                Alias::new("created_at"),
+            ])
+            .values(vec![
+                Expr::val(name),
+                Expr::val(value),
+                type_expr,
+                Expr::val(chrono::Utc::now()),
+            ])
+            .expect("les colonnes et valeurs de fixture correspondent");
+        db.execute(&insert).await.expect("ligne de contexte insérée");
+    }
+
+    /// Toolset actif au catalogue, avec ses rôles déclarés (nom, requis).
+    pub(crate) fn toolset(name: &str, roles: &[(&str, bool)]) -> Toolset {
+        let mut toolset = Toolset::new(
+            name.to_owned(),
+            format!("le toolset {name}"),
+            Semver::parse("1.0.0").expect("la version de fixture se parse"),
+            "fn noop() { 1 }".to_owned(),
+        )
+        .expect("le toolset de fixture se construit");
+        for (role, required) in roles {
+            toolset = toolset
+                .with_role(RoleDecl::new((*role).to_owned(), *required))
+                .expect("le role de fixture est accepte");
+        }
+        toolset
+    }
+
+    /// Écrit la version **active** d'un toolset (et jamais un brouillon).
+    pub(crate) async fn inserer_toolset_actif(db: &DatabaseConnection, toolset: &Toolset) {
+        let active = serde_json::to_value(toolset).expect("l'actif se serialise");
+        let mut insert = Query::insert();
+        insert
+            .into_table(Alias::new("miryad_lymaille_catalog_toolsets"))
+            .columns([
+                Alias::new("toolset_id"),
+                Alias::new("version"),
+                Alias::new("active"),
+                Alias::new("draft"),
+                Alias::new("created_at"),
+            ])
+            .values(vec![
+                Expr::val(toolset.name()),
+                Expr::val(toolset.version().to_string()),
+                Expr::val(active),
+                Expr::null(),
+                Expr::val(chrono::Utc::now()),
+            ])
+            .expect("les colonnes et valeurs de fixture correspondent");
+        db.execute(&insert)
+            .await
+            .expect("ligne active de toolset insérée");
+    }
+
+    /// Ligne de `miryad_lymaille_mcp_servers`.
+    pub(crate) async fn inserer_serveur(
+        db: &DatabaseConnection,
+        name: &str,
+        url: &str,
+        auth_mode: &str,
+        auth_ref: Option<&str>,
+        groupes: serde_json::Value,
+    ) {
+        let actif = mcp_server::ActiveModel {
+            id: NotSet,
+            name: Set(name.to_owned()),
+            url: Set(url.to_owned()),
+            request_timeout_secs: Set(30),
+            connect_timeout_secs: Set(5),
+            auth_mode: Set(auth_mode.to_owned()),
+            auth_ref: Set(auth_ref.map(str::to_owned)),
+            allowed_groups: Set(groupes),
+            created_at: Set(chrono::Utc::now()),
+        };
+        actif.insert(db).await.expect("ligne mcp_servers de test");
     }
 }
 
