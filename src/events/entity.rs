@@ -14,7 +14,8 @@ use serde::Deserialize;
 use serde::Serialize;
 
 /// Ligne du journal persistée — la table `miryad_events` posée par `m20261124_000002`
-/// (`./migration.sdd`), cinq colonnes du contrat `Exposes` de ./entity.sdd.
+/// (`./migration.sdd`), six colonnes du contrat `Exposes` de ./entity.sdd amendé
+/// (2026-11-26).
 #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Serialize, Deserialize)]
 #[sea_orm(table_name = "miryad_events")]
 pub struct Model {
@@ -33,6 +34,11 @@ pub struct Model {
     /// Horodatage de l'écriture, posé par ./emit.sdd à l'instant courant (aucun défaut
     /// serveur, `Must` de ./migration.sdd).
     pub created_at: DateTimeUtc,
+    /// Clé de déduplication (DSD `events#FR-8`, amendement 2026-11-26) : nullable, unique
+    /// via `uq_miryad_events_dedup_key` (`./migration.sdd`) ; absente de la sérialisation —
+    /// elle n'est pas une donnée publique de l'événement.
+    #[serde(skip)]
+    pub dedup_key: Option<String>,
 }
 
 /// Aucune relation (`Must not` de ./entity.sdd) : pas de clé étrangère vers d'autres tables,
@@ -48,16 +54,16 @@ mod tests {
     use sea_orm::Iden as _;
     use sea_orm::Iterable as _;
 
-    /// Scenario « le modèle mappe les cinq colonnes » : les colonnes de `Entity` sont
-    /// exactement `id`, `kind`, `scope`, `payload`, `created_at` (dans cet ordre de
-    /// déclaration), et la table est `miryad_events`.
+    /// Scenario « le modèle mappe les six colonnes » (amendement 2026-11-26) : les colonnes
+    /// de `Entity` sont exactement `id`, `kind`, `scope`, `payload`, `created_at`,
+    /// `dedup_key` (dans cet ordre de déclaration), et la table est `miryad_events`.
     #[test]
-    fn scenario_le_modele_mappe_les_cinq_colonnes() {
+    fn scenario_le_modele_mappe_les_six_colonnes() {
         let names: Vec<String> = super::Column::iter().map(|column| column.to_string()).collect();
         assert_eq!(
             names,
-            vec!["id", "kind", "scope", "payload", "created_at"],
-            "les colonnes sont exactement celles du `Exposes` de ./entity.sdd"
+            vec!["id", "kind", "scope", "payload", "created_at", "dedup_key"],
+            "les colonnes sont exactement celles du `Exposes` de ./entity.sdd amendé"
         );
         assert_eq!(
             super::Entity.table_name(),
@@ -66,8 +72,9 @@ mod tests {
         );
     }
 
-    /// Scenario « aller-retour d'un événement » : un `Model` complet sérialisé puis
-    /// désérialisé rend une valeur identique.
+    /// Scenario « aller-retour d'un événement » (amendement 2026-11-26) : un `Model` complet,
+    /// porteur d'un `dedup_key`, sérialisé puis désérialisé rend une valeur identique à
+    /// `dedup_key` près — absent de la sérialisation (`#[serde(skip)]`), il revient `None`.
     #[test]
     fn scenario_aller_retour_d_un_evenement() {
         let evenement = super::Model {
@@ -78,10 +85,18 @@ mod tests {
             created_at: chrono::DateTime::parse_from_rfc3339("2026-11-24T12:00:00Z")
                 .expect("fixture RFC 3339 valide")
                 .with_timezone(&chrono::Utc),
+            dedup_key: Some("feed/42:entry/7".to_string()),
         };
         let texte = serde_json::to_string(&evenement).expect("un Model complet se sérialise");
+        assert!(
+            !texte.contains("dedup_key"),
+            "`dedup_key` est absent de la sérialisation : {texte}"
+        );
         let relu: super::Model = serde_json::from_str(&texte).expect("la forme sérialisée s'ourdit en Model");
-        assert_eq!(relu, evenement, "l'aller-retour est identique");
+        assert_eq!(relu.dedup_key, None, "à la relecture, `dedup_key` revient `None`");
+        let mut attendu = evenement;
+        attendu.dedup_key = None;
+        assert_eq!(relu, attendu, "l'aller-retour est identique à `dedup_key` près");
     }
 
     /// Scenario « l'entité n'est pas une ressource applicative » : aucun `impl

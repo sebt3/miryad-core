@@ -298,6 +298,7 @@ mod tests {
             scope: scope.to_string(),
             payload,
             created_at: instant_fixe(),
+            dedup_key: None,
         }
     }
 

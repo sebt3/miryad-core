@@ -215,6 +215,7 @@ fn ev_au(id: i64, created_at: chrono::DateTime<chrono::Utc>) -> entity::Model {
         scope: format!("feed/{id}"),
         payload: serde_json::json!({}),
         created_at,
+        dedup_key: None,
     }
 }
 

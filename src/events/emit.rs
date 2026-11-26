@@ -56,6 +56,9 @@ pub async fn emit<C: ConnectionTrait>(db: &C, event: NewEvent) -> Result<i64, Ev
         scope: ActiveValue::Set(event.scope),
         payload: ActiveValue::Set(event.payload),
         created_at: ActiveValue::Set(chrono::Utc::now()),
+        // `dedup_key` nulle (Exposes de ./emit.sdd) ; le portage de la clé par l'API
+        // d'émission est la case 11 — colonne omise de l'`INSERT`, défaut `NULL`.
+        dedup_key: NotSet,
     };
     let saved = line.insert(db).await?;
     Ok(saved.id)

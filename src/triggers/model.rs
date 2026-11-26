@@ -400,6 +400,7 @@ mod tests {
             scope: scope.to_string(),
             payload,
             created_at: chrono::DateTime::from_timestamp(0, 0).unwrap_or_default(),
+            dedup_key: None,
         }
     }
 }

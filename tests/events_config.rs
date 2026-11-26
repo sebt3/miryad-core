@@ -262,6 +262,7 @@ fn un_evenement_declare_secrit() {
         scope: "feed/42".to_string(),
         payload: json!({"entry": 7}),
         created_at: chrono::Utc::now(),
+        dedup_key: None,
     };
     let db = MockDatabase::new(DbBackend::Postgres)
         .append_query_results([[ligne]])
