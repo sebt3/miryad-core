@@ -38,7 +38,9 @@ pub enum RestError {
     Application(HookError),
     /// Enveloppe une erreur d'un autre sous-système (ex. `auth::AuthError` dans
     /// `rest::tokens`) dont seule une variante est réellement atteignable depuis un handler REST
-    /// — pas de `From` générique qui laisserait croire à une conversion sans perte.
+    /// — pas de `From` générique qui laisserait croire à une conversion sans perte
+    /// (`From<HookError>` est manuelle depuis l'amendement 2026-11-26 de `error.sdd` : elle
+    /// branche sur `into_database_error`, ce n'est pas une correspondance sans perte).
     #[error("MRD-REST-004: internal error: {0}")]
     Internal(String),
     /// `MRD-REST-005` — entrée invalide signalée par la crate (message contrôlé, jamais un
@@ -68,6 +70,19 @@ pub enum RestError {
     /// corps).
     #[error("MRD-REST-008: invalid query: {0}")]
     InvalidQuery(String),
+}
+
+/// Conversion manuelle (amendement 2026-11-26 de `error.sdd`) : `into_database_error` décide la
+/// variante — la panne de base rencontrée par un hook devient `Database` (`500` générique), le
+/// rejet applicatif reste `Application` (`422`, code et message verbatim). Ce n'est pas une
+/// correspondance sans perte : d'où l'absence de `#[from]`, et `From<AuthError>` reste proscrit.
+impl From<HookError> for RestError {
+    fn from(err: HookError) -> Self {
+        match err.into_database_error() {
+            Ok(db_err) => Self::Database(db_err),
+            Err(hook) => Self::Application(hook),
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -268,6 +283,70 @@ mod tests {
                 .expect("source is the DbErr")
                 .to_string(),
             "Custom Error: connection lost"
+        );
+    }
+
+    /// `Scenario` : « la panne de base d'un hook rend un `500` générique » — la conversion
+    /// manuelle `From<HookError>` (amendement 2026-11-26, `error.sdd` `Must`) branche sur
+    /// `into_database_error` : une panne de base devient `Database` (corps `500` générique,
+    /// sans le détail du `DbErr` sur le fil), un rejet applicatif reste `Application`
+    /// (`422` JSON, code et message verbatim).
+    #[tokio::test]
+    async fn hook_database_failure_becomes_500_rejection_stays_422() {
+        let from_db: RestError = HookError::from(sea_orm::DbErr::Custom("boom".to_string())).into();
+        assert!(
+            matches!(from_db, RestError::Database(_)),
+            "la panne de base d'un hook devient Database : {from_db:?}"
+        );
+        let (status, content_type, body) = render(from_db).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(content_type, TEXT_PLAIN);
+        assert_eq!(&body[..], b"MRD-REST-003: database error");
+        assert!(
+            !std::str::from_utf8(&body).expect("utf-8 body").contains("boom"),
+            "le détail du DbErr ne doit jamais passer sur le fil"
+        );
+
+        let rejection: RestError = HookError::with_code("W-1", "refusé").into();
+        let (status, content_type, body) = render(rejection).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(content_type, APPLICATION_JSON);
+        let value: serde_json::Value = serde_json::from_slice(&body).expect("valid JSON body");
+        let object = value.as_object().expect("JSON object body");
+        assert_eq!(object["code"], "W-1", "le code du hook sort verbatim");
+        assert_eq!(object["message"], "refusé", "le message du hook sort verbatim");
+    }
+
+    /// Volet MCP du `Scenario` « la panne de base d'un hook rend un `500` générique » — la
+    /// conversion `From<RestError> for McpError` (src/mcp/error.rs, lecture seule ici) rend
+    /// l'erreur de base : `Database` devient `McpError::Database` dont `Error::source` est le
+    /// `DbErr`, le rejet devient `McpError::Application` dont `data` porte le code du hook.
+    /// Sous `#[cfg(feature = "mcp")]` comme les tests de parité de ./core.rs (précédent).
+    #[cfg(feature = "mcp")]
+    #[test]
+    fn hook_database_failure_survit_cote_mcp() {
+        use crate::mcp::McpError;
+
+        let database: McpError =
+            RestError::from(HookError::from(sea_orm::DbErr::Custom("boom".to_string()))).into();
+        assert!(matches!(database, McpError::Database(_)), "{database:?}");
+        let source = database
+            .source()
+            .expect("l'erreur de base est conservée côté MCP");
+        assert_eq!(
+            source
+                .downcast_ref::<sea_orm::DbErr>()
+                .expect("la source est le DbErr")
+                .to_string(),
+            "Custom Error: boom"
+        );
+
+        let rejection: McpError = RestError::from(HookError::with_code("W-1", "refusé")).into();
+        assert!(matches!(rejection, McpError::Application(_)), "{rejection:?}");
+        assert_eq!(
+            rejection.data(),
+            Some(serde_json::json!({ "code": "W-1" })),
+            "le code du hook passe dans data, parité du 422"
         );
     }
 

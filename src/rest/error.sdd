@@ -312,7 +312,11 @@ Tasks:
     à 18 atteint) ; compteur `error_source_is_some_only_for_database` porté à 9 valeurs (le trou `UniqueViolation` de #77 est soldé au passage) ; compteurs de prose et matrice `Example` complétés par spec-dd
     (récapitulatif des arbitrages 2026-11-13, rien de re-décidé).
   [x] Incident isolé `--features mcp` non reproduit (8 runs verts avant/après, nom du test non capturé, 2026-11-14) : sans mécanisme plausible, aucune action ; la batterie complète est verte depuis. À rouvrir si l'incident se reproduit (consigner alors le nom du test).
-  [ ] Lot correctif C1, case 3 (2026-11-26) : après la case 2. Tests d'abord (le `Scenario` neuf), puis ./error.rs.
+  [x] Lot correctif C1, case 3 (2026-11-26) : après la case 2. Tests d'abord (le `Scenario` neuf), puis ./error.rs.
+    Validé 2026-11-26 (synthèse validator PASS : conversion manuelle `From<HookError>` branchée sur `into_database_error`, `From<DbErr>` seule dérivée, `@to_rest_error` intact ; deux tests nommés verrouillant le `Scenario` neuf, volet MCP sous `cfg` suivant le précédent `parite_mcp_*` de ./core.rs ; fmt + tests + clippy `-D warnings` verts sur défaut, `db`, `--all-features`).
+      [?] Le validator : le `Done when` dit « les 18 `Scenario` » — le compteur est à 19 depuis l'ajout du `Scenario` « la panne de base d'un hook rend un 500 générique ». Précédent #77/#78 : compteur tenu. À mettre à jour par le développeur principal (hors cycle).
+      [?] Le validator : le `Must not` « @RestError::Application est sa seule issue » n'a pas été amendé et se contredit littéralement avec l'amendement du `Must` qui ouvre l'issue @RestError::Database au `HookError` porteur d'un `DbErr`. Le code suit l'amendement (correct). Choix provisoire : l'amendement récent prime ; précision d'une ligne à poser par le développeur principal (« hors panne de base restituée par @into_database_error »).
+      [?] Le validator : le `Must` « aucun `#[cfg(feature = ...)]` dans le fichier » — le test MCP de la case le frictionne de fait ; la jurisprudence (trois `parite_mcp_*` sous cfg dans ./core.rs, même `Must` ailleurs) lit cette interdiction comme visant le code de production, pas les harnais de test. Faut-il l'amender « hors `mod tests` » ? Choix provisoire : jurisprudence conservée, rien d'écrit.
 
 Done when:
   Les 18 `Scenario` (le dix-septième et le dix-huitième ajoutés le 2026-11-13, issues #77 et #78) ont chacun au moins un test nommé distinct et vert dans ./error.rs, sur features
