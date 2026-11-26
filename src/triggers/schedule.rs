@@ -17,22 +17,28 @@ use sea_orm::EntityTrait;
 use sea_orm::Order;
 use sea_orm::QueryFilter;
 use sea_orm::QueryOrder;
+use sea_orm::sea_query::Expr;
+use sea_orm::sea_query::ExprTrait as _;
+use sea_orm::sea_query::Query;
 
 use super::config::TriggersConfig;
 use super::config::current;
 use super::entity;
 use super::error::TriggersError;
 use super::error::TriggersFailure;
+use super::firing;
 use super::model::internal_run_key;
 use super::model::schedule_run_key;
 use super::model::schedule_vars;
 use super::model::slot_of;
+use crate::events::entity as events_entity;
 use crate::users::user;
 use crate::users::user::SYSTEM_SUBJECT;
 use crate::workflow::client::WorkflowConfig;
 use crate::workflow::client::trigger_run_keyed;
 use crate::workflow::client::workflow_name_or_none;
 use crate::workflow::definition;
+use crate::workflow::error::WorkflowError;
 use crate::workflow::periodic::JobUnavailable;
 use crate::workflow::periodic::PeriodicJob;
 use crate::workflow::periodic::start_periodic;
@@ -75,12 +81,6 @@ fn forme_cle(cle: &str) -> Forme<'_> {
     Forme::Autre
 }
 
-/// L'instant courant en millisecondes UTC — lu par le tick, hors du contexte Restate de
-/// `/src/workflow/periodic.rs` (le tick est extérieur à `ctx.run`, comme le purge d'`events`).
-fn maintenant_ms() -> i64 {
-    chrono::Utc::now().timestamp_millis()
-}
-
 /// La tâche `triggers` de l'horloge (`./schedule.sdd`, `Exposes`).
 pub struct TriggersJob {
     db: DatabaseConnection,
@@ -102,12 +102,11 @@ impl PeriodicJob for TriggersJob {
     }
 
     async fn interval(&self, key: &str) -> Result<Option<Duration>, JobUnavailable> {
-        Ok(interval_avec(current().ok(), &self.db, key).await)
+        interval_avec(current().ok(), &self.db, key).await
     }
 
-    async fn tick(&self, key: &str, _due_ms: i64) -> Result<(), JobUnavailable> {
-        tick_avec(current().ok(), &self.db, key).await;
-        Ok(())
+    async fn tick(&self, key: &str, due_ms: i64) -> Result<(), JobUnavailable> {
+        tick_avec(current().ok(), &self.db, key, due_ms).await
     }
 }
 
@@ -115,13 +114,15 @@ impl PeriodicJob for TriggersJob {
 /// `lancer_pour_evenement` de ./consumer.rs) : `sync` → la période posée ; `internal-{nom}` →
 /// l'intervalle de la liaison interne si elle existe ; `{id}` → la ligne `schedule` `enabled`,
 /// sinon `None` — la chaîne s'arrête (liaison supprimée ou désactivée). Les branches sans forme
-/// reconnue ne consultent jamais la base.
+/// reconnue ne consultent jamais la base. Ces réponses sont `Ok` ; un `DbErr` **passager** rend
+/// `Err(JobUnavailable)` — **jamais** `None`, qui romprait la chaîne sur un simple incident de
+/// base (amendement 2026-11-26, `Exposes`).
 pub(crate) async fn interval_avec(
     config: Option<&TriggersConfig>,
     db: &DatabaseConnection,
     key: &str,
-) -> Option<Duration> {
-    match forme_cle(key) {
+) -> Result<Option<Duration>, JobUnavailable> {
+    Ok(match forme_cle(key) {
         Forme::Sync => config.map(|c| Duration::from_secs(c.sync_interval_secs())),
         Forme::Interne(nom) => config
             .and_then(|c| c.internal_named(nom))
@@ -135,46 +136,64 @@ pub(crate) async fn interval_avec(
             Ok(_) => None,
             Err(err) => {
                 tracing::error!(key, %err, "triggers interval query failed");
-                None
+                return Err(JobUnavailable);
             }
         },
         Forme::Autre => None,
-    }
+    })
 }
 
 /// Le corps de `tick`, configuration en paramètre (couture interne) : sans configuration,
-/// journalise `004` et rend — un tick ne rompt jamais la chaîne (`Must`). Sinon, dispatch par
-/// forme de clé.
-pub(crate) async fn tick_avec(config: Option<&TriggersConfig>, db: &DatabaseConnection, key: &str) {
+/// journalise `004` et rend `Ok` — un tick ne rompt jamais la chaîne (`Must`). Sinon, dispatch
+/// par forme de clé ; `due_ms` (l'échéance servie par l'horloge) détermine le créneau, jamais
+/// l'horloge courante (amendement 2026-11-26).
+pub(crate) async fn tick_avec(
+    config: Option<&TriggersConfig>,
+    db: &DatabaseConnection,
+    key: &str,
+    due_ms: i64,
+) -> Result<(), JobUnavailable> {
     let Some(config) = config else {
         tracing::error!(
             key,
             code = TriggersError::NotConfigured.code(),
             "triggers periodic tick without configuration"
         );
-        return;
+        return Ok(());
     };
     match forme_cle(key) {
-        Forme::Sync => match sync_chains_avec(config, db).await {
-            Ok(count) => tracing::debug!(key, chains = count, "triggers sync cycle"),
-            Err(err) => tracing::error!(key, %err, "triggers sync cycle failed"),
-        },
-        Forme::Interne(nom) => tick_interne(config, key, nom).await,
-        Forme::Donnees(id) => tick_donnees(config, db, key, id).await,
-        Forme::Autre => {}
+        // Le tick `sync` rend **toujours** `Ok` : le cycle suivant réessaie (`Must`).
+        Forme::Sync => {
+            match sync_chains_avec(config, db).await {
+                Ok(count) => tracing::debug!(key, chains = count, "triggers sync cycle"),
+                Err(err) => tracing::error!(key, %err, "triggers sync cycle failed"),
+            }
+            Ok(())
+        }
+        Forme::Interne(nom) => tick_interne(config, key, nom, due_ms).await,
+        Forme::Donnees(id) => tick_donnees(config, db, key, id, due_ms).await,
+        Forme::Autre => Ok(()),
     }
 }
 
 /// Le tir d'une liaison interne : toujours sous `SYSTEM_SUBJECT`, clé `internal_run_key(nom,
-/// créneau)` — deux ticks du même créneau rendent `PreviouslyAccepted`, jamais un second run.
-async fn tick_interne(config: &TriggersConfig, key: &str, nom: &str) {
+/// créneau de l'échéance)` — deux ticks de la même échéance rendent la même clé, donc
+/// `PreviouslyAccepted`, jamais un second run. Un échec de lancement **passager** (ingress
+/// injoignable, rejet Restate) journalise clé et code `009` et rend `Err(JobUnavailable)` ; les
+/// autres rendent `Ok` après journal (`Must`).
+async fn tick_interne(
+    config: &TriggersConfig,
+    key: &str,
+    nom: &str,
+    due_ms: i64,
+) -> Result<(), JobUnavailable> {
     let Some(liaison) = config.internal_named(nom) else {
         tracing::warn!(key, "triggers internal binding no longer declared");
-        return;
+        return Ok(());
     };
-    let creneau = slot_of(maintenant_ms(), liaison.interval_secs());
+    let creneau = slot_of(due_ms, liaison.interval_secs());
     let cle = internal_run_key(nom, creneau);
-    if trigger_run_keyed(
+    match trigger_run_keyed(
         config.workflow(),
         config.http(),
         liaison.dag(),
@@ -186,28 +205,45 @@ async fn tick_interne(config: &TriggersConfig, key: &str, nom: &str) {
         None,
     )
     .await
-    .is_err()
     {
-        // Jamais le `Display` de l'erreur : `RestateRejected` porte le corps de la réponse
-        // (`Must` de ./schedule.sdd). Clé et code seulement.
-        tracing::error!(
-            key,
-            code = TriggersError::RunRejected.code(),
-            "triggers internal tick launch failed"
-        );
+        Ok(_) => Ok(()),
+        Err(err) => {
+            // Jamais le `Display` de l'erreur : `RestateRejected` porte le corps de la réponse
+            // (`Must` de ./schedule.sdd). Clé et code seulement.
+            tracing::error!(
+                key,
+                code = TriggersError::RunRejected.code(),
+                "triggers internal tick launch failed"
+            );
+            rejouer_si_passager(&err)
+        }
     }
 }
 
 /// Le tir d'une liaison de données : relire la ligne (une liaison désactivée ou supprimée
-/// entre-temps ne tire pas), le `subject` du propriétaire (`011` sinon), la définition **du
-/// propriétaire** (`010` sinon), puis lancer sous ce `subject` avec `schedule_run_key(id,
-/// créneau)` et `schedule_vars`.
-async fn tick_donnees(config: &TriggersConfig, db: &DatabaseConnection, key: &str, id: i32) {
-    let Ok(Some(liaison)) = entity::Entity::find_by_id(id).one(db).await else {
-        return; // ligne absente ou erreur de base : rien à tirer, la chaîne est reprise par sync.
+/// entre-temps ne tire pas et rend `Ok` — relue à chaque reprise), le `subject` du propriétaire
+/// (`011` définitif, `Ok` sinon lu), la définition **du propriétaire** (`010` définitif — dont
+/// la lecture `DbErr::Json`/`Type`/`TryIntoErr` —, `Ok` sinon), puis lancer avec
+/// `schedule_run_key(id, créneau de l'échéance)` et `schedule_vars`. Une erreur de base de
+/// connexion ou de requête est **passagère** : `Err(JobUnavailable)`, l'échéance est rejouée
+/// (`Must`, amendement 2026-11-26).
+async fn tick_donnees(
+    config: &TriggersConfig,
+    db: &DatabaseConnection,
+    key: &str,
+    id: i32,
+    due_ms: i64,
+) -> Result<(), JobUnavailable> {
+    let liaison = match entity::Entity::find_by_id(id).one(db).await {
+        Ok(Some(liaison)) => liaison,
+        Ok(None) => return Ok(()), // ligne supprimée : rien à tirer, la synchronisation réarmera.
+        Err(err) => {
+            tracing::error!(key, %err, "triggers tick binding query failed");
+            return Err(JobUnavailable);
+        }
     };
     if !est_liaison_horaire_active(&liaison) {
-        return;
+        return Ok(());
     }
     let proprietaire = match user::Entity::find_by_id(liaison.owner_id).one(db).await {
         Ok(Some(utilisateur)) => utilisateur,
@@ -217,11 +253,11 @@ async fn tick_donnees(config: &TriggersConfig, db: &DatabaseConnection, key: &st
                 code = TriggersError::UnknownOwner.code(),
                 "triggers binding owner has no user account"
             );
-            return;
+            return Ok(());
         }
         Err(err) => {
             tracing::error!(key, %err, "triggers tick owner query failed");
-            return;
+            return Err(JobUnavailable);
         }
     };
     let lecture = definition::Entity::find()
@@ -237,17 +273,26 @@ async fn tick_donnees(config: &TriggersConfig, db: &DatabaseConnection, key: &st
                 code = TriggersError::DefinitionUnavailable.code(),
                 "triggers binding workflow definition is unavailable"
             );
-            return;
+            return Ok(());
+        }
+        Err(err) if definition_illisible(&err) => {
+            // Définition illisible : échec **définitif** (`010`) — rejouer ne lira rien de mieux.
+            tracing::error!(
+                key,
+                code = TriggersError::DefinitionUnavailable.code(),
+                "triggers binding workflow definition is unreadable"
+            );
+            return Ok(());
         }
         Err(err) => {
             tracing::error!(key, %err, "triggers binding definition query failed");
-            return;
+            return Err(JobUnavailable);
         }
     };
-    let creneau = slot_of(maintenant_ms(), liaison.interval_secs.unwrap_or(0));
+    let creneau = slot_of(due_ms, liaison.interval_secs.unwrap_or(0));
     let cle = schedule_run_key(id, creneau);
     let vars = schedule_vars(&liaison.vars, id, creneau);
-    if trigger_run_keyed(
+    match trigger_run_keyed(
         config.workflow(),
         config.http(),
         &definition_lue.steps,
@@ -260,25 +305,58 @@ async fn tick_donnees(config: &TriggersConfig, db: &DatabaseConnection, key: &st
         workflow_name_or_none(&liaison.workflow_name),
     )
     .await
-    .is_err()
     {
-        tracing::error!(
-            key,
-            code = TriggersError::RunRejected.code(),
-            "triggers schedule tick launch failed"
-        );
+        Ok(_) => Ok(()),
+        Err(err) => {
+            tracing::error!(
+                key,
+                code = TriggersError::RunRejected.code(),
+                "triggers schedule tick launch failed"
+            );
+            rejouer_si_passager(&err)
+        }
     }
 }
 
+/// Statuer sur le refus rendu par `trigger_run_keyed` : **passager** — ingress injoignable
+/// (`001`) ou rejet HTTP (`002`, porté `RunRejected` `009` par la trace de l'appelant) — rend
+/// `Err(JobUnavailable)`, l'horloge rejoue le tick ; les autres (`InvalidConfig`,
+/// `Serialization` : rejets déterministes, hors des deux listes du `Must`) rendent `Ok` après
+/// journal de l'appelant, sans rafale de reprise.
+fn rejouer_si_passager(err: &WorkflowError) -> Result<(), JobUnavailable> {
+    match err {
+        WorkflowError::RestateUnreachable(_) | WorkflowError::RestateRejected { .. } => Err(JobUnavailable),
+        _ => Ok(()),
+    }
+}
+
+/// L'erreur de lecture d'une définition est-elle une **ill lisibilité** définitive — `DbErr::Json`,
+/// `DbErr::Type`, `DbErr::TryIntoErr` (`Must`, amendement 2026-11-26) — plutôt qu'un incident de
+/// connexion ou de requête ?
+#[must_use]
+fn definition_illisible(err: &sea_orm::DbErr) -> bool {
+    matches!(
+        err,
+        sea_orm::DbErr::Json(_) | sea_orm::DbErr::Type(_) | sea_orm::DbErr::TryIntoErr { .. }
+    )
+}
+
 /// Démarre de façon idempotente la chaîne de chaque liaison interne et de chaque liaison de
-/// données `schedule` `enabled` (`Exposes`, DSD `DEC-6`/`OI-1`) : un échec de démarrage est
-/// journalisé et **n'interrompt pas** les autres ; seul un `DbErr` de la sélection remonte.
+/// données `schedule` `enabled` (`Exposes`, DSD `DEC-6`/`OI-1`) : `start_periodic` est appelé
+/// pour chaque chaîne attendue **y compris vivante** — c'est `periodic` qui applique un
+/// intervalle modifié via `plan_start` (DSD `FR-6`). Un échec de démarrage est journalisé et
+/// **n'interrompt pas** les autres ; seul un `DbErr` de la sélection ou de la purge remonte.
 /// Rend le nombre de chaînes démarrées (ou confirmées).
+///
+/// Supprime ensuite les lignes de ./firing.rs dont l'`event_id` n'existe plus dans
+/// `miryad_events` (`Must`, amendement 2026-11-26) : un `DELETE … NOT IN` targeting la seule
+/// table des tirs, jamais une écriture ailleurs (`Must not`).
 ///
 /// # Errors
 ///
-/// [`TriggersFailure::Db`] : un `DbErr` nu de la sélection des liaisons horaires. Les échecs de
-/// démarrage individuels ne remontent pas — ils sont journalisés (`Raises` de ./schedule.sdd).
+/// [`TriggersFailure::Db`] : un `DbErr` nu de la sélection des liaisons horaires ou de la purge
+/// des tirs orphelins. Les échecs de démarrage individuels ne remontent pas — ils sont
+/// journalisés (`Raises` de ./schedule.sdd).
 pub async fn sync_chains(db: &DatabaseConnection) -> Result<u32, TriggersFailure> {
     let Ok(config) = current() else {
         tracing::error!(
@@ -320,7 +398,24 @@ pub(crate) async fn sync_chains_avec(
             chainees = chainees.saturating_add(1);
         }
     }
+    purger_tirs_orphelins(db).await?;
     Ok(chainees)
+}
+
+/// Supprime les lignes de ./firing.rs dont l'`event_id` n'existe plus dans `miryad_events`
+/// (`DELETE … WHERE event_id NOT IN (SELECT id FROM miryad_events)`) : la table des tirs est la
+/// seule écrite (`Must not` de ./schedule.sdd) ; sous les features de cette fonction, `triggers`
+/// implique `events`, donc `miryad_events` existe.
+async fn purger_tirs_orphelins(db: &DatabaseConnection) -> Result<(), sea_orm::DbErr> {
+    let evenements_vivants = Query::select()
+        .column(events_entity::Column::Id)
+        .from(events_entity::Entity)
+        .to_owned();
+    firing::Entity::delete_many()
+        .filter(Expr::col(firing::Column::EventId).not_in_subquery(evenements_vivants))
+        .exec(db)
+        .await
+        .map(|_| ())
 }
 
 /// Un `start_periodic` avec la trace d'échec du `Must` : la clé et le code `009`, jamais le
@@ -376,10 +471,14 @@ mod tests {
     use crate::workflow::definition;
     use crate::workflow::definition::DagSteps;
     use crate::workflow::definition::StepDefinition;
+    use crate::workflow::periodic::JobUnavailable;
     use crate::workflow::periodic::PeriodicJob as _;
     use sea_orm::DatabaseConnection;
     use sea_orm::DbBackend;
+    use sea_orm::DbErr;
     use sea_orm::MockDatabase;
+    use sea_orm::MockExecResult;
+    use sea_orm::RuntimeErr;
     use serde_json::json;
     use std::collections::VecDeque;
     use std::io::Read as _;
@@ -628,6 +727,27 @@ mod tests {
         MockDatabase::new(DbBackend::Postgres).into_connection()
     }
 
+    /// Base de fixture pour un tick `triggers:7` : la liaison `7` (60 s, propriétaire `11`),
+    /// l'utilisateur `s-ana` et la définition `rapport` du propriétaire — les trois lectures
+    /// dans l'ordre du tick.
+    fn db_liaison_7() -> DatabaseConnection {
+        MockDatabase::new(DbBackend::Postgres)
+            .append_query_results(vec![vec![liaison_schedule(7, 60)]])
+            .append_query_results(vec![vec![utilisateur(11, "s-ana")]])
+            .append_query_results(vec![vec![definition_ligne(5, 11)]])
+            .into_connection()
+    }
+
+    /// Une panne de base (connexion/requête) injectable — la forme « erreur passager » du
+    /// `Must` amendé 2026-11-26.
+    fn panne_base() -> DbErr {
+        DbErr::Query(RuntimeErr::Internal("simulated triggers DB outage".to_string()))
+    }
+
+    /// Échéance explicite des tests de créneau : l'instant fixe de la fixture en millisecondes.
+    /// Le créneau attendu en découle — jamais lu de l'horloge courante (`Exposes` amendé).
+    const DUE_FIXE_MS: i64 = 1_763_942_400_000;
+
     // ── Capture des traces (patron de ./consumer.rs) ──
 
     #[derive(Clone, Default)]
@@ -687,29 +807,33 @@ mod tests {
         (garde, captured)
     }
 
-    /// La clé est-elle `prefixe-{slot}` avec le slot attendu (ou le suivant : un test peut
-    /// chevaucher la frontière de créneau) ?
-    fn cle_sur_le_creneau(cle_extraite: &str, prefixe: &str, interval_secs: i64) -> bool {
-        let maintenant = chrono::Utc::now().timestamp_millis();
-        let slot = crate::triggers::model::slot_of(maintenant, interval_secs);
-        let attendue: Vec<String> = vec![format!("{prefixe}-{slot}"), format!("{prefixe}-{}", slot + 1)];
-        attendue.iter().any(|attendue| cle_extraite == attendue)
+    /// La clé est-elle exactement `prefixe-{slot_of(due_ms, intervalle)}` ? L'échéance étant une
+    /// variable du test (le tick la reçoit et ne lit plus l'horloge), aucune tolérance de
+    /// frontière n'est nécessaire : la détermination est prouvée sans marge.
+    fn cle_de_l_echeance(cle_extraite: &str, prefixe: &str, interval_secs: i64, due_ms: i64) -> bool {
+        let slot = crate::triggers::model::slot_of(due_ms, interval_secs);
+        cle_extraite == format!("{prefixe}-{slot}")
     }
 
     // ── Scénarios ──
 
     /// Scenario « les intervalles suivent le type de clé » : `sync` → 30 s ; `internal-feeds-poll`
-    /// → 300 s ; `7` actif → 60 s ; `8` désactivé, `9` absent, `autre` → `None`.
+    /// → 300 s ; `7` actif → 60 s ; `8` désactivé, `9` absent, `autre` → `Ok(None)` — ces réponses
+    /// de forme sont `Ok` (`Exposes` amendé 2026-11-26).
     #[tokio::test]
     async fn scenario_les_intervalles_suivent_le_type_de_cle() {
         let config = config_interne("http://127.0.0.1:1");
         assert_eq!(
-            interval_avec(Some(&config), &db_vierge(), "triggers:sync").await,
+            interval_avec(Some(&config), &db_vierge(), "triggers:sync")
+                .await
+                .expect("sync répond Ok"),
             Some(Duration::from_secs(30)),
             "sync suit sync_interval_secs"
         );
         assert_eq!(
-            interval_avec(Some(&config), &db_vierge(), "triggers:internal-feeds-poll").await,
+            interval_avec(Some(&config), &db_vierge(), "triggers:internal-feeds-poll")
+                .await
+                .expect("internal répond Ok"),
             Some(Duration::from_secs(300)),
             "internal suit l'intervalle de la liaison déclarée"
         );
@@ -717,7 +841,9 @@ mod tests {
             .append_query_results(vec![vec![liaison_schedule(7, 60)]])
             .into_connection();
         assert_eq!(
-            interval_avec(Some(&config), &db, "triggers:7").await,
+            interval_avec(Some(&config), &db, "triggers:7")
+                .await
+                .expect("liaison de données répond Ok"),
             Some(Duration::from_secs(60)),
             "liaison de données active : son intervalle"
         );
@@ -727,7 +853,9 @@ mod tests {
             .append_query_results(vec![vec![inactive]])
             .into_connection();
         assert_eq!(
-            interval_avec(Some(&config), &db, "triggers:8").await,
+            interval_avec(Some(&config), &db, "triggers:8")
+                .await
+                .expect("liaison désactivée répond Ok"),
             None,
             "liaison désactivée : la chaîne s'arrête"
         );
@@ -735,40 +863,59 @@ mod tests {
             .append_query_results(vec![Vec::<entity::Model>::new()])
             .into_connection();
         assert_eq!(
-            interval_avec(Some(&config), &db, "triggers:9").await,
+            interval_avec(Some(&config), &db, "triggers:9")
+                .await
+                .expect("liaison absente répond Ok"),
             None,
             "liaison supprimée : la chaîne s'arrête"
         );
         assert_eq!(
-            interval_avec(Some(&config), &db_vierge(), "triggers:autre").await,
+            interval_avec(Some(&config), &db_vierge(), "triggers:autre")
+                .await
+                .expect("forme inconnue répond Ok"),
             None,
             "forme inconnue : None, et la base n'est pas consultée (file vide)"
         );
     }
 
     /// Scenario « une liaison interne tire sous le subject système, une clé par créneau » :
-    /// deux ticks du même créneau → deux requêtes, **même clé** `trg-i-feeds-poll-{slot}` et
-    /// `trigger` `miryad:system` (`SYSTEM_SUBJECT`, DSD `DEC-3`). Aucune base consultée.
+    /// deux ticks du même créneau (même échéance reçue) → deux requêtes, **même clé**
+    /// `trg-i-feeds-poll-{slot}` — le créneau de l'échéance — et `trigger` `miryad:system`
+    /// (`SYSTEM_SUBJECT`, DSD `DEC-3`). Aucune base consultée.
     #[tokio::test]
     async fn scenario_une_liaison_interne_tire_sous_le_subject_systeme_une_cle_par_creneau() {
         let stub = StubIngress::spawn(vec![accepted(), accepted()]);
         let config = config_interne(&stub.url);
-        tick_avec(Some(&config), &db_vierge(), "triggers:internal-feeds-poll").await;
-        tick_avec(Some(&config), &db_vierge(), "triggers:internal-feeds-poll").await;
+        tick_avec(
+            Some(&config),
+            &db_vierge(),
+            "triggers:internal-feeds-poll",
+            DUE_FIXE_MS,
+        )
+        .await
+        .expect("le premier tick lance");
+        tick_avec(
+            Some(&config),
+            &db_vierge(),
+            "triggers:internal-feeds-poll",
+            DUE_FIXE_MS,
+        )
+        .await
+        .expect("le second tick du même créneau aussi");
         let requetes = stub.requetes();
         assert_eq!(requetes.len(), 2, "deux requêtes envoyées");
         let uris: Vec<&str> = requetes.iter().map(|(_, uri, _)| uri.as_str()).collect();
         assert_eq!(
             uris[0], uris[1],
-            "deux ticks du même créneau : la même clé : {uris:?}"
+            "deux ticks de la même échéance : la même clé : {uris:?}"
         );
         let extraite = uris[0]
             .strip_prefix("/DagInterpreter/trg-i-")
             .and_then(|reste| reste.strip_suffix("/run/send"))
             .unwrap_or(uris[0]);
         assert!(
-            extraite.starts_with("feeds-poll-") && cle_sur_le_creneau(extraite, "feeds-poll", 300),
-            "la clé est trg-i-feeds-poll-{{slot}} : {}",
+            cle_de_l_echeance(extraite, "feeds-poll", 300, DUE_FIXE_MS),
+            "la clé est trg-i-feeds-poll-{{slot_of(due)}} : {}",
             uris[0]
         );
         for (_, _, corps) in &requetes {
@@ -781,16 +928,19 @@ mod tests {
     }
 
     /// Scenario « une liaison de données tire sous le subject du propriétaire » : requête avec
-    /// `trg-s7-{slot}`, `trigger` `s-ana`, `vars.schedule.binding = 7`.
+    /// `trg-s7-{slot}` — le créneau de l'échéance reçue —, `trigger` `s-ana`,
+    /// `vars.schedule.binding = 7`.
     #[tokio::test]
     async fn scenario_une_liaison_de_donnees_tire_sous_le_subject_du_proprietaire() {
         let stub = StubIngress::spawn(vec![accepted()]);
-        let db = MockDatabase::new(DbBackend::Postgres)
-            .append_query_results(vec![vec![liaison_schedule(7, 60)]])
-            .append_query_results(vec![vec![utilisateur(11, "s-ana")]])
-            .append_query_results(vec![vec![definition_ligne(5, 11)]])
-            .into_connection();
-        tick_avec(Some(&config_seche(&stub.url)), &db, "triggers:7").await;
+        tick_avec(
+            Some(&config_seche(&stub.url)),
+            &db_liaison_7(),
+            "triggers:7",
+            DUE_FIXE_MS,
+        )
+        .await
+        .expect("le tick lance sous le subject du propriétaire");
         let requetes = stub.requetes();
         assert_eq!(requetes.len(), 1, "une requête envoyée");
         let Some((_, uri, corps)) = requetes.first() else {
@@ -801,8 +951,8 @@ mod tests {
             .and_then(|reste| reste.strip_suffix("/run/send"))
             .unwrap_or(uri.as_str());
         assert!(
-            extraite.starts_with("7-") && cle_sur_le_creneau(extraite, "7", 60),
-            "la clé est trg-s7-{{slot}} : {uri}"
+            cle_de_l_echeance(extraite, "7", 60, DUE_FIXE_MS),
+            "la clé est trg-s7-{{slot_of(due)}} : {uri}"
         );
         assert_eq!(
             corps.get("trigger"),
@@ -816,8 +966,9 @@ mod tests {
         );
     }
 
-    /// Scenario « une liaison désactivée ou supprimée entre-temps ne tire pas » : la relance du
-    /// tick relit la ligne — désactivée, aucune requête ne part.
+    /// Scenario « une liaison désactivée ou supprimée entre-temps ne tire pas » : le tick relit la
+    /// ligne — désactivée, aucune requête ne part et le rendu est `Ok` (définitif : la ligne est
+    /// relue à chaque reprise, pas de reprise demandée).
     #[tokio::test]
     async fn scenario_une_liaison_desactivee_entre_temps_ne_tire_pas() {
         let stub = StubIngress::spawn(vec![accepted()]);
@@ -826,18 +977,106 @@ mod tests {
         let db = MockDatabase::new(DbBackend::Postgres)
             .append_query_results(vec![vec![inactive]])
             .into_connection();
-        tick_avec(Some(&config_seche(&stub.url)), &db, "triggers:7").await;
+        tick_avec(Some(&config_seche(&stub.url)), &db, "triggers:7", DUE_FIXE_MS)
+            .await
+            .expect("liaison désactivée : Ok sans tir");
         assert!(stub.requetes().is_empty(), "aucune requête ne part");
     }
 
-    /// Scenario « un échec ne rompt pas la chaîne » : ingress injoignable — le tick rend sans
-    /// panique et journalise clé et code `009`, sans corps Restate (il n'y en a pas ; le
-    /// `Display` de l'erreur, qui le porterait, n'est pas journalisé).
+    /// Scenario « un échec passager demande la reprise, sans perdre l'échéance » : ingress
+    /// injoignable, puis erreur de base à la lecture de la ligne — les deux rendent
+    /// `Err(JobUnavailable)` ; levée la panne, le même tick (même échéance) lance sous le créneau
+    /// de **l'échéance**, jamais de l'horloge courante. Rien du corps Restate n'est journalisé.
     #[tokio::test]
-    async fn scenario_un_echec_ne_rompt_pas_la_chaine() {
+    async fn scenario_un_echec_passager_demande_la_reprise_sans_perdre_l_echeance() {
+        let (_garde, traces) = capturer_traces();
+        // 1) base saine, ingress injoignable (port referme) : passager → reprise demandee.
+        let config_coupe = config_seche(&port_firme());
+        let rendu = tick_avec(Some(&config_coupe), &db_liaison_7(), "triggers:7", DUE_FIXE_MS).await;
+        assert_eq!(
+            rendu,
+            Err(JobUnavailable),
+            "ingress injoignable : le tick demande la reprise"
+        );
+        assert!(
+            traces
+                .lignes()
+                .iter()
+                .any(|(niveau, ligne)| *niveau == tracing::Level::ERROR
+                    && ligne.contains("MRD-TRIGGERS-009")
+                    && ligne.contains("triggers:7")),
+            "l'échec est journalisé en 009 avec la clé : {:?}",
+            traces.lignes()
+        );
+        // 2) erreur de base à la lecture de la ligne : passager → reprise demandee, rien lancé.
+        let stub = StubIngress::spawn(vec![accepted()]);
+        let config = config_seche(&stub.url);
+        let db_en_pan = MockDatabase::new(DbBackend::Postgres)
+            .append_query_errors([panne_base()])
+            .into_connection();
+        let rendu = tick_avec(Some(&config), &db_en_pan, "triggers:7", DUE_FIXE_MS).await;
+        assert_eq!(
+            rendu,
+            Err(JobUnavailable),
+            "erreur de base à la lecture : le tick demande la reprise"
+        );
+        assert!(stub.requetes().is_empty(), "rien n'est lancé pendant la panne");
+        // 3) panne levée, même échéance : le run part sous le créneau de l'échéance.
+        let rendu = tick_avec(Some(&config), &db_liaison_7(), "triggers:7", DUE_FIXE_MS).await;
+        assert_eq!(rendu, Ok(()), "panne levée : le tick aboutit");
+        let uris: Vec<String> = stub.requetes().into_iter().map(|(_, uri, _)| uri).collect();
+        assert_eq!(uris.len(), 1, "un seul run part : {uris:?}");
+        let creneau = crate::triggers::model::slot_of(DUE_FIXE_MS, 60);
+        assert!(
+            uris.first()
+                .is_some_and(|uri| uri.contains(&format!("trg-s7-{creneau}"))),
+            "la clé est le créneau de l'échéance {DUE_FIXE_MS} (slot {creneau}) : {uris:?}"
+        );
+        assert!(
+            traces
+                .lignes()
+                .iter()
+                .all(|(_, ligne)| !ligne.contains("corps-restate")),
+            "rien du corps Restate n'est journalisé : {:?}",
+            traces.lignes()
+        );
+    }
+
+    /// Scenario « une erreur de base n'arrête pas la chaîne » : un `DbErr` passager à la lecture
+    /// de la ligne rend `Err(JobUnavailable)` — **jamais** `Ok(None)` qui romprait la chaîne ; la
+    /// synchronisation ne peut pas compter sur le cycle suivant pour une réponse inconnue.
+    #[tokio::test]
+    async fn scenario_une_erreur_de_base_n_arrete_pas_la_chaine() {
+        let config = config_seche("http://127.0.0.1:1");
+        let db = MockDatabase::new(DbBackend::Postgres)
+            .append_query_errors([panne_base()])
+            .into_connection();
+        let rendu = interval_avec(Some(&config), &db, "triggers:7").await;
+        assert_eq!(
+            rendu,
+            Err(JobUnavailable),
+            "un DbErr passager rend Err(JobUnavailable), jamais Ok(None)"
+        );
+    }
+
+    /// Témoin de la branche `internal` du `Must` passager (case 22) : ingress injoignable au tir
+    /// d'une liaison interne → `Err(JobUnavailable)` et journal clé + code `009`, sans corps.
+    #[tokio::test]
+    async fn temoin_tick_interne_injoignable_demande_la_reprise() {
         let config = config_interne(&port_firme());
         let (_garde, traces) = capturer_traces();
-        tick_avec(Some(&config), &db_vierge(), "triggers:internal-feeds-poll").await;
+        let rendu = tick_avec(
+            Some(&config),
+            &db_vierge(),
+            "triggers:internal-feeds-poll",
+            DUE_FIXE_MS,
+        )
+        .await;
+        assert_eq!(
+            rendu,
+            Err(JobUnavailable),
+            "ingress injoignable : reprise demandée"
+        );
         assert!(
             traces
                 .lignes()
@@ -849,14 +1088,81 @@ mod tests {
         );
     }
 
+    /// Scenario « les tirs orphelins sont purgés » (case 22) : une ligne de tir d'un événement
+    /// présent et une d'un événement disparu — `sync_chains` ne supprime que la seconde. Base
+    /// SQLite en mémoire montée par le `Migrator` de la crate (précédent `./entity.rs`) : les
+    /// deux tables (`miryad_events`, `miryad_trigger_firings`) existent sous `triggers`, qui
+    /// implique `events`. Aucun démarrage de chaîne ici : configuration sèche, aucune liaison
+    /// `schedule`.
+    #[tokio::test]
+    async fn scenario_les_tirs_orphelins_sont_purges() {
+        use crate::events::entity as event;
+        use crate::migration::Migrator;
+        use sea_orm::ActiveModelTrait as _;
+        use sea_orm::ActiveValue::Set;
+        use sea_orm::Database;
+        use sea_orm::EntityTrait as _;
+        use sea_orm_migration::MigratorTrait as _;
+
+        let db = Database::connect("sqlite::memory:")
+            .await
+            .expect("SQLite en mémoire disponible");
+        Migrator::up(&db, None)
+            .await
+            .expect("les migrations de la crate montent la base de test");
+        event::ActiveModel {
+            id: Set(10),
+            kind: Set("workflow.run.finished".to_string()),
+            scope: Set("run/1".to_string()),
+            payload: Set(json!({})),
+            created_at: Set(instant_fixe()),
+            dedup_key: Set(None),
+        }
+        .insert(&db)
+        .await
+        .expect("l'événement de fixture s'insère");
+        for event_id in [10i64, 11i64] {
+            crate::triggers::firing::ActiveModel {
+                binding_id: Set(5),
+                event_id: Set(event_id),
+                fired_at: Set(instant_fixe()),
+            }
+            .insert(&db)
+            .await
+            .expect("la ligne de tir de fixture s'insère");
+        }
+        let rendu = sync_chains_avec(&config_seche("http://127.0.0.1:1"), &db)
+            .await
+            .expect("la synchronisation purge la table des tirs");
+        assert_eq!(rendu, 0, "aucune chaîne attendue dans cette fixture");
+        let tirs: Vec<i64> = crate::triggers::firing::Entity::find()
+            .all(&db)
+            .await
+            .expect("la relecture des tirs réussit")
+            .into_iter()
+            .map(|tir| tir.event_id)
+            .collect();
+        assert_eq!(
+            tirs,
+            vec![10],
+            "seule la ligne de l'événement disparu (11) est supprimée"
+        );
+    }
+
     /// Scenario « la synchronisation démarre chaque chaîne, un échec n'arrête pas les autres » :
     /// deux liaisons de données activées et une interne, l'ingress refuse le premier démarrage —
     /// les trois démarrages sont tentés, le compte rendu est de deux, l'échec est journalisé.
+    /// La purge des tirs orphelins suit (`Must` case 22) : le journal porte le `DELETE …
+    /// NOT IN (SELECT … FROM miryad_events)` unique, sans écriture ailleurs.
     #[tokio::test]
     async fn scenario_la_synchronisation_demarre_chaque_chaine_un_echec_n_arrete_pas_les_autres() {
         let stub = StubIngress::spawn(vec![refuse(), accepted(), accepted()]);
         let db = MockDatabase::new(DbBackend::Postgres)
             .append_query_results(vec![vec![liaison_schedule(7, 60), liaison_schedule(8, 120)]])
+            .append_exec_results([MockExecResult {
+                last_insert_id: 0,
+                rows_affected: 0,
+            }])
             .into_connection();
         let (_garde, traces) = capturer_traces();
         let rendu = sync_chains_avec(&config_interne(&stub.url), &db).await;
@@ -886,6 +1192,20 @@ mod tests {
             "l'échec de démarrage est journalisé, jamais le corps : {:?}",
             traces.lignes()
         );
+        let enonces: Vec<String> = db
+            .into_transaction_log()
+            .iter()
+            .flat_map(sea_orm::Transaction::statements)
+            .map(ToString::to_string)
+            .collect();
+        assert!(
+            enonces
+                .iter()
+                .any(|enonce| enonce.contains("DELETE FROM \"miryad_trigger_firings\"")
+                    && enonce.contains("NOT IN")
+                    && enonce.contains("miryad_events")),
+            "la purge des tirs orphelins suit les démarrages : {enonces:?}"
+        );
     }
 
     /// Scenario « une liaison d'événement n'a pas de chaîne » : `sync` ne démarre rien pour elle.
@@ -894,6 +1214,10 @@ mod tests {
         let stub = StubIngress::spawn(vec![accepted()]);
         let db = MockDatabase::new(DbBackend::Postgres)
             .append_query_results(vec![vec![liaison_event(9)]])
+            .append_exec_results([MockExecResult {
+                last_insert_id: 0,
+                rows_affected: 0,
+            }])
             .into_connection();
         let rendu = sync_chains_avec(&config_seche(&stub.url), &db).await;
         assert_eq!(
@@ -928,15 +1252,19 @@ mod tests {
         let stub = StubIngress::spawn(vec![accepted()]);
         let tache = TriggersJob::new(db_vierge());
         assert_eq!(tache.prefix(), "triggers");
-        assert!(
+        assert_eq!(
             tache
                 .interval("triggers:sync")
                 .await
-                .expect("l'interval ne rend jamais Err ici")
-                .is_none(),
+                .expect("l'interval ne rend jamais Err ici"),
+            None,
             "sans config, sync n'a pas d'intervalle"
         );
-        tick_avec(None, &db_vierge(), "triggers:internal-feeds-poll").await;
+        assert_eq!(
+            tick_avec(None, &db_vierge(), "triggers:internal-feeds-poll", DUE_FIXE_MS).await,
+            Ok(()),
+            "sans configuration, le tick journalise 004 et rend Ok"
+        );
         assert_eq!(
             sync_chains(&db_vierge()).await.ok(),
             Some(0),
