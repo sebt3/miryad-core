@@ -14,7 +14,9 @@ References:
   ./config.sdd — `current()` (types déclarés, bornes) ; ./model.sdd — `NewEvent`, validations ; ./entity.sdd — la table ; ./error.sdd — `EventsFailure`
 
 Exposes:
-  `emit<C: ConnectionTrait>(db: &C, event: NewEvent) -> Result<i64, EventsFailure>` — rend l'identifiant de l'événement inséré.
+  `emit<C: ConnectionTrait>(db: &C, event: NewEvent) -> Result<i64, EventsFailure>` — rend l'identifiant de l'événement inséré ; `dedup_key` nulle.
+  `emit_once<C: ConnectionTrait>(db: &C, event: NewEvent, dedup_key: &str) -> Result<bool, EventsFailure>` (amendement 2026-11-26, DSD `FR-8`) — mêmes validations ; insère avec `ON CONFLICT (dedup_key) DO NOTHING` : `true` si la ligne est écrite, `false` si la clé existait
+    (`DbErr::RecordNotInserted` vaut `false`). `dedup_key` vide ou de plus de 255 octets : `InvalidScope` (`004`) avant écriture. La transaction de l'appelant reste utilisable après un conflit.
 
 Must:
   Valider dans l'ordre, un seul code rendu : (1) configuration posée (`NotConfigured` `005`) ; (2) `kind` déclaré dans `EventKinds` (`UnknownKind` `001`) ; (3) `validate_scope` (`004`) ; (4) `validate_payload(payload, max_payload_bytes)` (`003`) ;
@@ -71,6 +73,7 @@ Tasks:
       Choix provisoire : ne pas y toucher ; les retirer à la validation du cycle de ./dispatch.sdd.
   [ ] Retouche du lot 1 (arbitrée le 2026-11-26), dans /tests/events_config.rs (modifiable pour cette case) : le scénario transactionnel PostgreSQL pose les tables par le `Migrator` public de la crate au lieu d'un DDL recopié. Il reste sauté
     avec trace quand `MIRYAD_TEST_PG_URL` est absente.
+  [ ] Lot correctif C1, case 11 (2026-11-26) : après la case 10. Tests d'abord, puis ./emit.rs ; le scénario neuf vit dans /tests/events_config.rs (modifiable pour cette case).
 
 Done when:
   Les `Scenario` sont verts sur `events` et `--all-features` ; la spec est relue et approuvée avant ./emit.rs.
@@ -104,3 +107,8 @@ Scenario: avant configuration l'erreur est typée
   Given un processus où ./config.sdd n'est pas posée
   When `emit` est appelée
   Then `NotConfigured` (`005`)
+
+Scenario: une clé de déduplication rejouée n'écrit qu'une fois
+  Given le type déclaré et la clé `run-finished:k1`
+  When `emit_once` est appelée deux fois
+  Then `true` puis `false`, et l'énoncé porte la clause de conflit sur `dedup_key`

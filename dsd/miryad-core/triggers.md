@@ -89,7 +89,7 @@ Lancer un run de workflow sur un horaire ou sur un événement, par des liaisons
     - **Context:** l'enchaînement de workflows et la boucle voulue (relancer jusqu'au succès, traitement continu) sont des usages légitimes. La boucle accidentelle reste possible, surtout à deux liaisons sur le même événement, dont les runs doublent à chaque tour dans un dispatcher partagé.
     - **Decision:** aucune garde de profondeur ni d'appartenance. La cadence de `FR-8` vise les seules liaisons sur `workflow.run.finished`, unique source de boucle de la crate ; les autres événements ne sont pas bridés.
     - **Alternatives:** refuser ces liaisons ; interdire qu'une liaison tire deux fois dans une lignée ; une profondeur maximale par liaison ; ignorer les tirs en trop (garantie de `FR-3` rompue) ; cadencer tous les types (un flux bavard serait ralenti).
-    - **Consequences:** une boucle qui double accumule un retard jusqu'à la désactivation de la liaison, qui solde les remises en attente. L'attente n'est pas un essai (`miryad-core/events#FR-7`). **TBD, en spec :** où vit l'heure du dernier tir ; une colonne de `miryad_workflow_triggers` demanderait de modifier en place `m20261124_000003`, donc une exception à consigner.
+    - **Consequences:** une boucle qui double accumule un retard jusqu'à la désactivation de la liaison, qui solde les remises en attente. L'attente n'est pas un essai (`miryad-core/events#FR-7`). Les tirs sont tracés dans une table à part, `miryad_trigger_firings`, posée par une migration neuve : aucune exception de migration, et une remise reprise ne consomme pas deux fois la cadence.
     - **Source:** user instruction, 2026-11-26
 
 ## Acceptance Criteria
@@ -105,7 +105,7 @@ Lancer un run de workflow sur un horaire ou sur un événement, par des liaisons
 
 ## Open Issues
 
-- **OI-1:** **Politique d'essais à prouver.** Arbitrée par `DEC-6` ; la politique par défaut mesurée est de 70 tentatives puis `Pause`. **TBD, au banc avant livraison :** plafond éventuel imposé par le serveur Restate au nombre d'essais, et reprise d'une chaîne après une coupure plus longue que la politique par défaut.
+- **OI-1:** **Politique d'essais à prouver.** Arbitrée par `DEC-6` ; la politique par défaut mesurée est de 70 tentatives puis `Pause`. **TBD, au banc avant livraison :** plafond éventuel imposé par le serveur Restate au nombre d'essais, et reprise d'une chaîne après une coupure plus longue que la politique par défaut ; accumulation des `start` en file pendant qu'une chaîne rejoue un tick (un par cycle de synchronisation).
 - **OI-3:** **Mappage de la charge utile vers `vars`** : copie brute dans une variable `event`, ou gabarit par liaison. **TBD.**
 - **OI-4:** **Rattrapage des échéances manquées** après un arrêt long. Mesuré : la chaîne `send_after` ne rattrape pas (reprise sans rafale), ce qui est un « intervalle » et non des « créneaux cron ». **TBD :** une liaison cron (créneaux) veut-elle un rattrapage ; expression cron calculée par le tick lui-même.
 - **OI-5:** **`on_failure` (#26) et échecs de run déclenché** : un run déclenché qui échoue émet-il un événement `workflow.run.failed` ? Lien avec `miryad-core/workflow#OI-5`. **TBD.**

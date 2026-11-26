@@ -111,6 +111,10 @@ Must:
         citer des valeurs) l'accompagne ; les steps frères de la couche ne sont ni attendus de façon particulière ni interrompus. Un `Err` d'un step `fail` suit l'étape d inchangée.
       e. Chaque `result` en @Ok : `results.insert(id, valeur)`, `completed.insert(id)`.
     3. `Ok(Json(results))` une fois `completed.len() == dag.0.len()`.
+    4. (amendement 2026-11-26, DSD `events` `FR-8`, sous `cfg(feature = "events")`) Pour un run de premier niveau (`depth == 0`) seulement, à son **issue terminale** — succès (étape 3) ou @TerminalError (étapes 1 et 2, annulation comprise) — appeler
+      `events::run_finished::emit_run_finished(ctx.key(), workflow, succeeded, trigger)` dans **un** `ctx.run` ; son échec est retentable (la perte n'est pas admise, le doublon est écarté par la clé). Le résultat ou l'erreur du run est ensuite rendu **inchangé**.
+      Une erreur non terminale n'émet rien (Restate rejoue). Un sous-workflow (`depth > 0`) n'émet rien. Un run tué (`kill`) n'émet rien.
+  (Amendement 2026-11-26) `RunInput` gagne `workflow: Option<String>` (`#[serde(default, skip_serializing_if = "Option::is_none")]`) : le nom de la définition lancée, destiné à la seule portée de l'événement ; jamais lu par un step.
   `ready_steps<'a>(dag: &'a [StepDefinition], completed: &HashSet<String>) -> Vec<&'a StepDefinition>`,
     `pub(crate)`, fonction pure sans effet de bord, sans `ctx` : steps dont l'`id` n'est pas dans
     `completed` et dont chaque entrée de `depends_on` y est — ordre de sortie = ordre de `dag`, pour
@@ -153,7 +157,7 @@ Must not:
   Utiliser `futures::future::join_all` ou tout combinateur hors `DurableFuturesUnordered`/`select!`
     pour attendre plusieurs `ctx.request(...).call()` de la même couche : cause vérifiée d'un blocage
     de plusieurs dizaines de secondes par couche (`Purpose`, spike 2026-09-22).
-  Appeler `ctx.run()` dans ./interpreter.rs, sous quelque forme que ce soit : toute durabilité de step
+  Appeler `ctx.run()` dans ./interpreter.rs autour d'un **step**, sous quelque forme que ce soit (seule exception, amendement 2026-11-26 : l'émission de fin de run de l'étape 4) : toute durabilité de step
     individuel est la responsabilité de ./dispatcher.rs (un `ctx.run()` par step, déjà là) — un
     `ctx.run()` ici dupliquerait la mémoïsation ou la casserait selon son placement.
   Réimplémenter une détection de cycle ou de dépendance pendante dans ./interpreter.rs : la seule
@@ -310,6 +314,9 @@ Tasks:
 
   [ ] Politique d'échec `on_failure` (issue #26, arbitré le 2026-11-23, DSD `workflow` `FR-22`, `DEC-16`) : `failure_output`, `settle` et l'étape d' de `run` ; **complète les littéraux `StepDefinition { … }`** de ./interpreter.rs (tests inclus) et de ../../tests/workflow_restate.rs (`on_failure: OnFailure::default()`, mécanique) ; tests d'abord (les `Scenario` « on_failure… » ci-dessous, unitaires, rouges avant le code), puis ./interpreter.rs. Après ./definition.sdd (champ) et ./client.sdd (littéraux), même branche `feat/on-failure`, un seul commit vert à la fin. Fichiers : ./interpreter.rs, ../../tests/workflow_restate.rs (littéraux seulement).
   [ ] Intégration AC-18 (arbitré le 2026-11-23) : dans `../../tests/workflow_restate.rs`, deux tests `#[ignore]` contre un vrai `restate-server` (même banc que AC-16) : (1) DAG `A → B`, `A → C` où `A` est un kind de fixture qui échoue (`StepError` non retryable) avec `on_failure: continue`, `B` portant `when: {step: A, path: "/error", op: exists}` et `C` `when: {step: A, path: "/v", op: eq, value: "ok"}` → run en succès, table de sortie `{A: {error: {message}}, B: …}` sans `C` ; (2) même DAG où `A` est un `subworkflow` dont l'enfant échoue (kind de fixture en échec) → mêmes assertions, `error.message` portant le texte de l'échec de l'enfant ; puis un `A` qui rend `{"v": "ok"}` : `C` s'exécute, `B` est ignoré ; et le même DAG sans `on_failure` sur `A` échoue le run (régression). À rejouer sur le banc podman ; la case reste `[ ]` jusqu'à une exécution réelle. Après la tâche précédente. Périmètre : `../../tests/workflow_restate.rs`.
+  [ ] Lot correctif C1, case 16 (2026-11-26) : après la case 15. Tests d'abord (fonction pure de décision, désérialisation de `RunInput` ; le banc dans /tests/workflow_restate.rs en `#[ignore]`), puis ./interpreter.rs ; ajouter `workflow: None` aux constructions de `RunInput` de ./client.rs et ./durable.rs
+    (modifiables pour cette case). La `Must` de l'étape 4 se compile sans la feature `events`.
+
 Done when:
   Les `Scenario` ont chacun un test nommé distinct et vert, sur la feature `workflow` — périmètre
     borné par le tranchage de Sébastien (2026-09-23, `Tasks`) : les cinq décidables sans
@@ -481,3 +488,18 @@ Scenario: la sortie d'erreur se lit par when (#26)
   Given `results` portant `{"A": {"error": {"message": "boom"}}}` et un `when` `{step: A, path: "/error", op: exists}`
   When `decide` est appelé
   Then `Run` ; et avec `results` portant `{"A": {"v": "ok"}}` il rend `Skip(When)`
+
+Scenario: le nom du workflow est facultatif dans l'entrée du run
+  Given un corps sans `workflow`, puis un corps avec `"workflow": "deploy"`
+  When chacun est désérialisé puis resérialisé
+  Then `None` sans clé écrite, puis `Some("deploy")` conservé
+
+Scenario: l'émission ne concerne que l'issue terminale d'un run de premier niveau
+  Given la fonction pure de décision (profondeur, issue terminale ou non)
+  When les cas profondeur 0 en succès, 0 en échec terminal, 0 en erreur non terminale, 1 en succès sont évalués
+  Then émission, émission, rien, rien
+
+Scenario: la fin de run s'émet une fois (banc Restate)
+  Given un run réussi et un run en échec, les événements de run configurés
+  When ils s'achèvent, puis le service est redémarré
+  Then un événement par run, de la bonne portée

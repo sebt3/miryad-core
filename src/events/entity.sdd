@@ -16,7 +16,7 @@ References:
 
 Exposes:
   `Model` — `pub struct`, `DeriveEntityModel`, `#[sea_orm(table_name = "miryad_events")]`, `Clone`, `Debug`, `PartialEq`, `Serialize`, `Deserialize` : `id: i64` (`primary_key`, auto-incrément) ; `kind: String` ; `scope: String` ;
-    `payload: serde_json::Value` (colonne JSON) ; `created_at: DateTimeUtc`.
+    `payload: serde_json::Value` (colonne JSON) ; `created_at: DateTimeUtc` ; `dedup_key: Option<String>` (amendement 2026-11-26, absent de la sérialisation : `#[serde(skip)]`).
   `Entity`, `Column`, `PrimaryKey`, `Relation` (vide), `ActiveModel` : générés par SeaORM.
 
 Must:
@@ -43,19 +43,20 @@ Tasks:
       surface applicative » de ./mod.sdd, tâche non close à ce jour. Choix provisoire : preuve locale par sonde de
       résolution de méthode (inhérente sous bound `MiryadResource`, repli par défaut), avec témoin de soundesse sur
       `workflow::definition::Entity` ; ne remplace pas le Scenario de ./mod.sdd, qui reste dû par sa propre tâche.
+  [ ] Lot correctif C1, case 10 (2026-11-26) : après la case 8. Tests d'abord, puis ./entity.rs ; adapter **au minimum** les littéraux de /src/events/emit.rs et des tests qui construisent un `Model` (modifiables pour cette case).
 
 Done when:
   Les `Scenario` sont verts sur `events` et `--all-features` ; la spec est relue et approuvée avant ./entity.rs.
 
-Scenario: le modèle mappe les cinq colonnes
+Scenario: le modèle mappe les six colonnes
   Given `Entity`
   When ses colonnes sont listées
-  Then elles sont exactement `id`, `kind`, `scope`, `payload`, `created_at`, et la table est `miryad_events`
+  Then elles sont exactement `id`, `kind`, `scope`, `payload`, `created_at`, `dedup_key`, et la table est `miryad_events`
 
 Scenario: aller-retour d'un événement
   Given un `Model` complet
   When il est sérialisé puis désérialisé
-  Then la valeur est identique
+  Then la valeur est identique à `dedup_key` près, qui revient `None`
 
 Scenario: l'entité n'est pas une ressource applicative
   Given le graphe de la crate

@@ -164,7 +164,7 @@ Raises:
   `MRD-WORKFLOW-007` — @WorkflowError::InvalidConfig : rendu par les validateurs d'entrée du module, avant
     toute requête — @WorkflowConfig::validate (./client.rs), appelée en tête de @client::register_deployment et de
     @client::trigger_run, sur `admin_url` ou `ingress_url` vide, non parsable ou de schéma hors
-    `http`/`https` ; la grammaire d'une `run_key` fournie (./client.rs) ; le préfixe refusé par `register` et la
+    `http`/`https` ; la grammaire d'une `run_key` fournie et d'un nom de workflow fourni (./client.rs) ; le préfixe refusé par `register` et la
     clé refusée par `start_periodic` (./periodic.rs) — construction directe, aucun @reqwest::Error impliqué
     (arbitré 2026-09-29, élargi 2026-11-26).
   `MRD-WORKFLOW-009` — @WorkflowError::ScriptTimeout : rendu exclusivement par ./rhai_step.rs (`RhaiStep::run`) quand

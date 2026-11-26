@@ -1,0 +1,63 @@
+Spec: run_finished — l'événement de fin de run de workflow
+
+Platform: Rust/miryad-core/lib — SeaORM ; feature `events`
+
+Purpose:
+  L'émetteur `workflow.run.finished` de la crate (DSD `miryad-core/events`, `FR-8`) : à la fin d'un run de premier niveau, en succès ou en échec, un événement **unique par run**, destiné à la seule personne qui l'a déclenché. Appelé par
+    `/src/workflow/interpreter.sdd` dans un `ctx.run`. Fichier neuf.
+
+Owns:
+  ./run_finished.rs
+
+References:
+  /dsd/miryad-core/events.md — `FR-4`, `FR-6`, `FR-8` ; ./emit.sdd — `emit_once` ; ./config.sdd — `with_run_events`, `run_db` ; ./audience.sdd ; /src/users/user.sdd — `SYSTEM_SUBJECT`, `subject`
+
+Exposes:
+  `RUN_FINISHED_KIND` — `pub const &str = "workflow.run.finished"`.
+  `pub(crate) struct RunAudience` — implémente `Audience`.
+  `pub(crate) async fn emit_run_finished(run_key: &str, workflow: Option<&str>, succeeded: bool, trigger: Option<&str>) -> Result<(), EventsFailure>`.
+  Couture `pub(crate)` prenant la configuration en paramètre (`Option<&EventsConfig>`), même protocole de test que les autres modules à cellule.
+
+Must:
+  Sans configuration posée, ou sans `with_run_events` : `Ok(())` sans écriture, trace `debug`.
+  Émettre par `emit_once` avec la clé `run-finished:{run_key}`, le type `RUN_FINISHED_KIND`, la portée `workflow/{nom}/{succeeded|failed}` (`{nom}` = `workflow`, ou `-` quand il est absent) et la charge utile
+    `{"run_key": …, "workflow": <nom|null>, "outcome": "succeeded"|"failed", "trigger": <subject|null>}` : aucune sortie, aucune variable, aucun message d'erreur du run.
+  `RunAudience` : l'utilisateur dont le `subject` vaut le `trigger` de la charge utile ; personne si `trigger` est absent, nul, vaut `SYSTEM_SUBJECT` ou ne désigne aucun compte.
+
+Must not:
+  Créer un utilisateur. Journaliser la charge utile.
+
+Returns:
+  `Ok(())` quand l'événement est écrit, déjà écrit, ou l'émission désactivée.
+
+Raises:
+  Les erreurs d'`emit_once` (`EventsFailure`).
+
+Depends on:
+  ./config.sdd, ./emit.sdd, ./audience.sdd, /src/users/user.sdd, @sea_orm, @serde_json.
+
+Tasks:
+  [ ] Lot correctif C1, case 15 (2026-11-26) : après les cases 11 à 13. Tests d'abord (`MockDatabase`, couture à configuration en paramètre), puis ./run_finished.rs ; livrer aussi `with_run_events` et `run_db` dans /src/events/config.rs avec le `Scenario` « les événements de run se déclarent avec leur audience » de ./config.sdd ; déclarer le module dans /src/events/mod.rs. Ces deux fichiers sont modifiables pour cette case.
+
+Done when:
+  Les `Scenario` sont verts sur `events` et `--all-features` ; la spec est relue et approuvée avant ./run_finished.rs.
+
+Scenario: un run nommé en échec s'émet avec sa portée
+  Given la configuration à événements de run, le run `k1` du workflow `deploy`, déclenché par `s-ana`, en échec
+  When l'émission est demandée
+  Then une ligne `workflow.run.finished` de portée `workflow/deploy/failed`, de clé `run-finished:k1`, à la charge utile exacte du `Must`
+
+Scenario: un run sans nom garde une portée
+  Given un run réussi sans nom
+  When l'émission est demandée
+  Then la portée vaut `workflow/-/succeeded`
+
+Scenario: sans événements de run, rien ne s'écrit
+  Given une configuration sans `with_run_events`
+  When l'émission est demandée
+  Then `Ok` et le journal de la base est vide
+
+Scenario: seul le déclencheur est dans l'audience
+  Given les comptes `ana` et `ben`, et des charges utiles de `trigger` `s-ana`, `null`, `miryad:system` et `s-inconnu`
+  When `RunAudience::members` est appelée sur chacune
+  Then `[id d'ana]`, puis trois listes vides, et aucun compte n'est créé

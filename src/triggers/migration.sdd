@@ -1,4 +1,4 @@
-Spec: migration — table `miryad_workflow_triggers` (`m20261124_000003_create_triggers`)
+Spec: migration — tables des déclencheurs (`m20261124_000003_create_triggers`, `m20261127_000001_create_trigger_firings`)
 
 Platform: Rust/miryad-core/lib — sea-orm-migration ; feature `triggers`
 
@@ -13,7 +13,9 @@ References:
   /dsd/miryad-core/triggers.md — `FR-1`, `FR-2` ; ../dashboards/migration.sdd, ../events/migration.sdd — précédents de forme ; /src/migration/mod.sdd — assemblage ; ./entity.sdd — l'entité qui mappe ces colonnes
 
 Must:
-  `migrations()` rend exactement une entrée, `m20261124_000003_create_triggers`.
+  `migrations()` rend exactement deux entrées, dans l'ordre : `m20261124_000003_create_triggers` (inchangée), puis `m20261127_000001_create_trigger_firings` (amendement 2026-11-26, DSD `DEC-7`).
+  La seconde : `up` pose, `if_not_exists`, `miryad_trigger_firings` : `binding_id` entier `not_null`, `event_id` `big_integer` `not_null`, `fired_at` `timestamp_with_time_zone` `not_null`, clé primaire composite (`binding_id`, `event_id`), puis l'index
+    `ix_miryad_trigger_firings_binding` sur (`binding_id`, `fired_at`) ; `down` : un seul `DROP TABLE`, sans `IF EXISTS`.
   `up` pose, `if_not_exists`, `miryad_workflow_triggers` : `id` entier `not_null` `auto_increment` clé primaire ; `owner_id` entier `not_null` ; `name` chaîne de 128 `not_null` ; `enabled` booléen `not_null` ; `source_kind` chaîne de 16 `not_null` ; `interval_secs` `big_integer`
     nullable ; `event_kind` chaîne de 128 nullable ; `scope_prefix` chaîne de 255 nullable ; `workflow_name` chaîne de 128 `not_null` ; `vars` `json` (`ColumnDef::json()`) `not_null` ; `created_at` et `updated_at` `timestamp_with_time_zone` `not_null`.
   `up` pose ensuite deux index `if_not_exists` : `uq_miryad_workflow_triggers_owner_name` UNIQUE sur (`owner_id`, `name`) ; `ix_miryad_workflow_triggers_source` sur (`source_kind`, `event_kind`) (sert la recherche des liaisons d'un type d'événement).
@@ -24,7 +26,7 @@ Must not:
   Poser une clé étrangère (`owner_id` ne référence pas `miryad_users`, comme `miryad_workflow_definitions.owner_id`). Utiliser `jsonb`. Modifier une autre table.
 
 Returns:
-  `migrations()` : un `Vec` d'une entrée.
+  `migrations()` : un `Vec` de deux entrées.
 
 Depends on:
   @sea_orm_migration, ./entity.sdd (relue seulement).
@@ -48,6 +50,7 @@ Tasks:
           est hors du périmètre de `./migration.sdd` — tâche à part de `/src/migration/mod.sdd`,
           comme pour `events` et `dashboards` ; le `#[allow(dead_code)]` de `migrations()` le
           porte, commentaire à la ligne, même forme que `../events/migration.rs`.
+  [ ] Lot correctif C1, case 19 (2026-11-26) : tests d'abord, puis ./migration.rs ; adapter les verrous d'énumération des tests de /src/migration/mod.rs et de /src/migration/m20260930_000001_index_api_tokens_subject.rs (tests seuls, ratifié dans `/AGENTS.md`), modifiables pour cette case.
 
 Done when:
   Les `Scenario` sont verts sur `triggers` et `--all-features` (ceux qui exigent PostgreSQL passent sous `MIRYAD_TEST_PG_URL`) ; la spec est relue et approuvée avant ./migration.rs.
@@ -71,3 +74,8 @@ Scenario: up est rejouable
   Given la table posée
   When `up` est exécutée de nouveau
   Then elle réussit sans modification
+
+Scenario: la table des tirs est posée et défaite
+  Given la première migration appliquée
+  When la seconde exécute `up` puis `down`
+  Then `miryad_trigger_firings` apparaît avec ses trois colonnes et sa clé composite, puis disparaît sans toucher `miryad_workflow_triggers`

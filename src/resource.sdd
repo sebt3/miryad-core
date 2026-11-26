@@ -142,6 +142,7 @@ Must not:
     @rest::core::update/@rest::core::delete, partagé par REST et MCP (@read_policy, @write_policy,
     @owner_column, @filter_column, @label_column, @before_create restent lus à l'identique par
     les deux surfaces).
+  Recopier le texte d'un @sea_orm::DbErr dans @message : un hook qui rencontre une panne de base la propage par `?`.
   Construire @HookError depuis le runtime de miryad-core pour une panne qui ne vient pas d'un hook
     applicatif : une erreur interne de la crate porte son propre code `MRD-*` dans son module.
   Introduire de l'IO ou de l'état partageable dans les déclarations du contrat : les accesseurs restent des fonctions totales sans effet de bord ;
@@ -164,10 +165,10 @@ Depends on:
 
 Exposes:
   @HookError — structure publique, erreur applicative de l'app consommatrice, hors taxonomie
-    `MRD-*` ; deux champs publics seulement, @code (`Option<String>`, code applicatif libre) et
-    @message (`String`) ; constructeurs @HookError::new(message: impl Into<String>) avec @code à
-    `None` et @HookError::with_code(code, message) avec @code à `Some` ; derives @Debug et @Clone
-    seulement.
+    `MRD-*` ; deux champs publics, @code (`Option<String>`, code applicatif libre) et
+    @message (`String`), plus un champ **privé** `database: Option<sea_orm::DbErr>` (amendement 2026-11-26) ; constructeurs @HookError::new(message: impl Into<String>) avec @code à
+    `None` et @HookError::with_code(code, message) avec @code à `Some`, tous deux sans erreur de base ; `impl From<sea_orm::DbErr> for HookError` (@code `None`, @message `database error`, erreur conservée) ;
+    `pub fn into_database_error(self) -> Result<sea_orm::DbErr, HookError>` (`Err(self)` pour un rejet applicatif) ; derives @Debug et @Clone seulement. La construction par littéral n'est plus possible hors de la crate (rupture assumée de la 0.5.0).
   @AccessPolicy — énumération publique @Copy, @Clone, @PartialEq, @Eq, @Serialize sans attribut :
     @AccessPolicy::Public — tout utilisateur authentifié (JWT ou token API valide) ;
     @AccessPolicy::OwnerOnly — l'utilisateur référencé par @MiryadResource::owner_column, membres
@@ -343,6 +344,7 @@ Tasks:
     Validé 2026-11-14 (batterie complète verte par le primary : 16 combinaisons tests et clippy, fmt ; validation statique inline) : deux méthodes à défaut selon l'amendement, doc de la trait tenant,
     `filter_column()` intact ; deux tests nommés dans ../tests/resource.rs (fixture `document` à quatre colonnes), assertions `matches!` (Column ne dérive pas @PartialEq sous @DeriveColumn — patron déjà en usage dans
     le fichier). La fusion `filter_column` + `filterable_columns` est déportée aux surfaces aval, comme cadré.
+  [ ] Lot correctif C1, case 2 (2026-11-26) : tests d'abord (le `Scenario` neuf), puis ./resource.rs. Aucun autre fichier.
 
 Done when:
   [Amendement 2026-11-11 : quatre `Scenario` s'ajoutent, soit vingt-huit au total, chacun vérifié par au moins un test nommé distinct.]
@@ -570,3 +572,8 @@ Scenario: une entité déclare trois colonnes filtrables et deux triables
   Given une entité de test qui surdéclare `filterable_columns` avec `project_id`, `kind`, `scope` et `sortable_columns` avec `created_at`, `kind`
   When les deux méthodes sont appelées
   Then les colonnes déclarées, dans l'ordre déclaré ; la liste REST et la liste MCP (./rest/core.sdd) lisent ces mêmes déclarations
+
+Scenario: une panne de base d'un hook n'est pas un rejet applicatif
+  Given un `HookError` obtenu d'un `DbErr` portant le texte `boom`, et un autre construit par `HookError::new`
+  When `into_database_error` est appelée sur chacun et que le premier est lu
+  Then le premier rend `Ok` du `DbErr`, le second `Err` du `HookError` intact ; le message du premier vaut `database error` et ne contient pas `boom`

@@ -1,0 +1,34 @@
+Spec: firing — entité `miryad_trigger_firings`
+
+Platform: Rust/miryad-core/lib — SeaORM ; feature `triggers`
+
+Purpose:
+  La trace des tirs soumis à cadence (DSD `miryad-core/triggers`, `FR-8`, `DEC-7`) : une ligne `(binding_id, event_id)` dit qu'une liaison a tiré pour un événement, et quand. Elle sert la cadence de 10 s et évite qu'une remise reprise ne compte deux fois.
+    Pas de `MiryadResource`. Fichier neuf.
+
+Owns:
+  ./firing.rs
+
+References:
+  ./migration.sdd — le DDL ; ./consumer.sdd — écrit et lit ; ./schedule.sdd — purge les orphelines
+
+Exposes:
+  `Model` — `pub struct`, `DeriveEntityModel`, `#[sea_orm(table_name = "miryad_trigger_firings")]`, `Clone`, `Debug`, `PartialEq` : `binding_id: i32` et `event_id: i64`, clé primaire composite ; `fired_at: DateTimeUtc`.
+  `Entity`, `Column`, `PrimaryKey`, `Relation` (vide), `ActiveModel`.
+
+Must not:
+  Poser une relation ou une clé étrangère. Contenir de logique. Être exposée à REST ou MCP.
+
+Depends on:
+  ./migration.sdd, @sea_orm.
+
+Tasks:
+  [ ] Lot correctif C1, case 20 (2026-11-26) : après la case 19. Tests d'abord, puis ./firing.rs ; déclarer `pub mod firing;` dans /src/triggers/mod.rs, sans ré-export plat (modifiable pour cette case).
+
+Done when:
+  Le `Scenario` est vert sur `triggers` et `--all-features`.
+
+Scenario: le modèle mappe la table des tirs
+  Given `Entity`
+  When ses colonnes et sa clé sont listées
+  Then `binding_id`, `event_id`, `fired_at`, clé (`binding_id`, `event_id`), table `miryad_trigger_firings`

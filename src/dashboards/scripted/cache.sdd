@@ -33,6 +33,9 @@ Must:
   Partager une exécution en cours pour la même clé : deux appels concurrents n'appellent `compute` qu'une fois et reçoivent le même résultat (y compris avec `refresh` vrai). `compute` s'exécute dans une tâche
     `tokio::spawn` pour que l'abandon d'un demandeur n'interrompe pas l'exécution partagée.
   Ne mettre en cache que les succès : un échec n'est jamais conservé, l'appel suivant relance.
+  Borner la mémoire (amendement 2026-11-26) : l'entrée n'est pas conservée si `ttl_secs == 0` ; chaque insertion retire les entrées expirées (expiration = `computed_at` + le `ttl_secs` de l'appel qui l'a calculée) et toute entrée de même (sujet, contexte, tableau, widget)
+    à une autre empreinte de script.
+  Fermer la fenêtre de double calcul : l'entrée est insérée **avant** que l'exécution quitte la table des exécutions en cours, sous le même verrou ; la création d'une exécution revérifie l'entrée sous ce verrou (sauf `refresh` ou `ttl_secs == 0`).
   Annuler le jeton de l'exécution quand **tous** les demandeurs ont abandonné, jamais avant ; l'exécution qui s'achève ensuite ne laisse aucune entrée (aucun résultat partiel, DSD `FR-7`).
   Un `compute` qui panique rend `DashboardsError::Internal` (`024`) à tous les demandeurs, sans `resume_unwind`, sans entrée ; l'appel suivant recalcule.
 
@@ -67,6 +70,7 @@ Tasks:
     la dixième arrivée avant de rendre. Contrat et production inchangés ; instabilité
     close par 160 exécutions sans échec (dont 100 sous charge CPU) sur les deux
     graphes nominés.
+  [ ] Lot correctif C1, case 6 (2026-11-26) : tests d'abord (les deux `Scenario` neufs, sans attente réelle ; une couture `cfg(test)` pour l'interclassement), puis ./cache.rs.
 
 Done when:
   Les `Scenario` sont verts sur `dashboards,lymaille` et `--all-features`, sans attente réelle ; la spec est relue et approuvée avant ./cache.rs.
@@ -116,4 +120,12 @@ Scenario: un échec n'est pas conservé
   When l'appel est répété
   Then `compute` est appelé de nouveau
 
+Scenario: les entrées expirées ou périmées ne s'accumulent pas
+  Given une entrée à `ttl_secs` 10, puis l'horloge avancée de 11 s, puis deux scripts successifs d'un même widget
+  When chaque nouvelle entrée est insérée
+  Then le cache ne garde que les entrées non expirées et une seule par (sujet, contexte, tableau, widget)
 
+Scenario: un appel arrivé à l'achèvement ne recalcule pas
+  Given une exécution qui s'achève pendant qu'un second appel de même clé, sans `refresh`, cherche à en créer une
+  When les deux se terminent
+  Then `compute` n'a été appelé qu'une fois (prouvé par une couture de test placée entre la première lecture et la création)

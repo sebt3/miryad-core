@@ -103,9 +103,8 @@ Must:
     embarqué — `#[from]` vaut `#[source]`, vérifié dans le source de thiserror-impl 2.0.20 ; les
     quatre autres valent @None, @RestError::Application compris dont le @HookError n'est pas
     déclaré source
-  @From<@sea_orm::DbErr> générée par `#[from]` est la seule conversion dérivée vers cet enum : ni
-    @From<@HookError> ni @From<@String> n'existent, @RestError::Application et @RestError::Internal
-    sont construits explicitement par leurs appelants
+  @From<@sea_orm::DbErr> générée par `#[from]` est la seule conversion dérivée vers cet enum ; (amendement 2026-11-26) une conversion **manuelle** `From<HookError>` rend @RestError::Database quand `into_database_error` rend `Ok`,
+    @RestError::Application sinon. Pas de @From<@String> ; @RestError::Internal est construit explicitement par ses appelants.
   Rendu sans défaillance ni repli : @into_response consomme `self` par valeur et retourne un
     @axum::response::Response ; la sérialisation d'un @Option<&str> et d'un @&str ne peut pas
     échouer, donc le repli @Json d'axum (`500` texte en cas d'échec serde, vérifié dans le source
@@ -156,7 +155,7 @@ Must not:
   Conférer un codage `MRD-REST-*` à un @HookError, ni le mapper en @RestError::NotFound,
     @RestError::Forbidden ou @RestError::Internal — @RestError::Application est sa seule issue
     (règle transverse `.specdd/bootstrap.project.md` et `Must not` de `./miryad-core.sdd`)
-  Introduire un @From<@HookError> ou un @From<@AuthError> vers @RestError : @to_rest_error
+  Introduire un @From<@AuthError> vers @RestError : @to_rest_error
     (./tokens.rs) et le @map_err de ./core.rs existent précisément pour refuser une conversion
     générique faisant croire à une correspondance sans perte — le commentaire de
     @RestError::Internal dans ce fichier l'interdit explicitement
@@ -313,6 +312,7 @@ Tasks:
     à 18 atteint) ; compteur `error_source_is_some_only_for_database` porté à 9 valeurs (le trou `UniqueViolation` de #77 est soldé au passage) ; compteurs de prose et matrice `Example` complétés par spec-dd
     (récapitulatif des arbitrages 2026-11-13, rien de re-décidé).
   [x] Incident isolé `--features mcp` non reproduit (8 runs verts avant/après, nom du test non capturé, 2026-11-14) : sans mécanisme plausible, aucune action ; la batterie complète est verte depuis. À rouvrir si l'incident se reproduit (consigner alors le nom du test).
+  [ ] Lot correctif C1, case 3 (2026-11-26) : après la case 2. Tests d'abord (le `Scenario` neuf), puis ./error.rs.
 
 Done when:
   Les 18 `Scenario` (le dix-septième et le dix-huitième ajoutés le 2026-11-13, issues #77 et #78) ont chacun au moins un test nommé distinct et vert dans ./error.rs, sur features
@@ -474,3 +474,8 @@ Scenario: rendu HTTP 400 pour 008
   When @IntoResponse::into_response est appelé
   Then le statut est `400`, le @CONTENT_TYPE `text/plain; charset=utf-8` et le corps exactement `MRD-REST-008: invalid query: column not filterable: kind`
   And @Error::source vaut @None
+
+Scenario: la panne de base d'un hook rend un 500 générique
+  Given un `HookError` issu d'un `DbErr` portant `boom`, et un `HookError::with_code("W-1", "refusé")`
+  When chacun est converti par `RestError::from` puis rendu, et converti en `McpError`
+  Then le premier rend `500` `MRD-REST-003: database error` sans `boom` et l'erreur de base côté MCP ; le second reste `422` avec son code et son message

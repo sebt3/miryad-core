@@ -17,16 +17,19 @@ References:
   ../dashboards/config.sdd — précédent exact ; ./model.sdd — `validate_kind_name` ; ./dispatch.sdd — `EventConsumer` ; ./error.sdd — `NotConfigured` (`005`), `AlreadyConfigured` (`006`), `InvalidRegistration` (`007`)
 
 Exposes:
-  `EventLimits` — `pub struct { max_payload_bytes: usize, batch_size: i64, retention_secs: i64, tick_secs: u64 }`, `Default` = `16_384`, `50`, `604_800` (7 jours, **ASSUMPTION** : DSD `OI-2` à confirmer), `5` ; `Clone`, `Copy`, `Debug`, `PartialEq`, `Eq`.
+  `EventLimits` — `pub struct { max_payload_bytes: usize, batch_size: i64, retention_secs: i64, tick_secs: u64, max_attempts: i32, retry_base_secs: i64, retry_max_secs: i64 }`, `Default` = `16_384`, `50`, `604_800` (7 jours, **ASSUMPTION** : DSD `OI-2` à confirmer), `5`, `48`, `5`, `3_600` (DSD `DEC-3`) ; `Clone`, `Copy`, `Debug`, `PartialEq`, `Eq`.
   `EventKinds` — `pub struct`, `Clone`, `Default` vide : `register(&mut self, name: &str, description: &str) -> Result<(), EventsError>` (`InvalidRegistration` `007` si le nom viole `validate_kind_name`, est déjà pris, ou si la description
     dépasse 200 octets) ; `contains(&self, name: &str) -> bool` ; `names(&self) -> Vec<&str>` (alphabétique).
+  Amendement 2026-11-26 (DSD `FR-6`, `FR-8`) : `EventKinds::register_with_audience(&mut self, name, description, audience: Arc<dyn Audience>)` — mêmes refus que `register`, qui déclare un type **sans** règle ; `pub(crate) fn audience(&self, name) -> Option<&Arc<dyn Audience>>` ;
+    `Debug` d'`EventKinds` manuel (noms seulement). `EventsConfig::with_run_events(self, db: DatabaseConnection) -> Result<Self, EventsError>` déclare `RUN_FINISHED_KIND` avec la règle de ./run_finished.sdd et retient la connexion (`007` si le type est déjà déclaré) ;
+    `pub(crate) fn run_db(&self) -> Option<&DatabaseConnection>`.
   `EventsConfig` — `pub struct`, champs privés, `EventsConfig::new(kinds: EventKinds) -> Self` puis `with_consumer(self, consumer: Arc<dyn EventConsumer>) -> Result<Self, EventsError>` (`007` si le nom du consommateur est mal formé — `[a-z0-9-]`, 1 à 64 octets — ou déjà
     pris) et `with_limits(self, EventLimits) -> Self` (`#[must_use]`). `Clone`, `Debug` manuel. Accesseurs `pub(crate)` : `kinds()`, `consumers()`, `limits()`.
   `configure(config: EventsConfig) -> Result<(), EventsError>` — pose la cellule ; un second appel rend `AlreadyConfigured` (`006`) et ne change rien. `pub(crate) fn current() -> Result<&'static EventsConfig, EventsError>` — `NotConfigured` (`005`) avant.
 
 Must:
   Ne poser aucun défaut implicite avant `configure` : une émission ou un dispatch avant configuration est une erreur typée. Un registre de types vide est légal (aucune émission ne passera).
-  Rendre `names()` triés et sans doublon. `with_limits` ne valide rien ; `configure` rend `InvalidRegistration` si `batch_size <= 0`, `retention_secs <= 0`, `tick_secs == 0` ou `max_payload_bytes == 0`.
+  Rendre `names()` triés et sans doublon. `with_limits` ne valide rien ; `configure` rend `InvalidRegistration` si `batch_size <= 0`, `retention_secs <= 0`, `tick_secs == 0`, `max_payload_bytes == 0`, `max_attempts <= 0`, `retry_base_secs <= 0` ou `retry_max_secs < retry_base_secs`.
 
 Must not:
   Lire l'environnement du processus. Construire un consommateur : l'hôte les fournit.
@@ -54,6 +57,7 @@ Tasks:
     truncée ou refusée. Choix provisoire : refus `InvalidRegistration` (`007`), comme le nom — cohérent avec
     « aucune valeur implicite » du module ; l'autre option (troncature silencieuse, patron `error.rs`) est
     recommandée seulement si une description longue doit survivre.
+  [ ] Lot correctif C1, case 13 (2026-11-26) : après la case 12. Tests d'abord, puis ./config.rs et `audience_of` avec ses deux `Scenario` dans /src/events/audience.rs ; `with_run_events` et `run_db` sont hors de cette case (case 15). Adapter les littéraux `EventLimits` des tests. /src/events/audience.rs et /tests/events_dispatch.rs modifiables pour cette case.
 
 Done when:
   Les `Scenario` sont verts sur `events` et `--all-features` ; la spec est relue et approuvée avant ./config.rs.
@@ -71,7 +75,7 @@ Scenario: un consommateur mal nommé ou dupliqué est refusé
 Scenario: les bornes par défaut sont celles du DSD
   Given `EventLimits::default()`
   When ses champs sont lus
-  Then `max_payload_bytes` vaut 16 384, `batch_size` 50, `retention_secs` 604 800, `tick_secs` 5
+  Then `max_payload_bytes` vaut 16 384, `batch_size` 50, `retention_secs` 604 800, `tick_secs` 5, `max_attempts` 48, `retry_base_secs` 5, `retry_max_secs` 3 600
 
 Scenario: une borne invalide fait échouer configure
   Given une configuration dont `batch_size` vaut 0, puis une dont `tick_secs` vaut 0
@@ -82,3 +86,8 @@ Scenario: une configuration se pose une fois (processus dédié)
   Given un processus dédié
   When `configure` est appelée, puis `current()`, puis `configure` de nouveau
   Then `Ok`, la config posée, `AlreadyConfigured` ; avant tout appel, `current()` rendait `NotConfigured`
+
+Scenario: les événements de run se déclarent avec leur audience
+  Given une configuration neuve
+  When `with_run_events` est appelée, puis une seconde fois sur le résultat
+  Then la première déclare `workflow.run.finished` avec une règle et retient la connexion, la seconde rend `InvalidRegistration`

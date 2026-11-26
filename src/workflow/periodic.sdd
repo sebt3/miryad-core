@@ -22,28 +22,33 @@ References:
   `restate-sdk` 0.12.1, `examples/cron.rs` (lu le 2026-11-24)
 
 Exposes:
+  `JobUnavailable` — `pub struct` unitaire, `Clone`, `Copy`, `Debug`, `PartialEq`, `Eq` : « le travail ne peut pas être décidé ou mené maintenant » (base ou Restate indisponible) ; l'horloge réessaie.
   `PeriodicJob` — `pub trait` (`Send + Sync + 'static`, `#[async_trait]`) :
     `fn prefix(&self) -> &'static str` (le préfixe de clé, sans `:`, `[a-z0-9-]` ; `"events"`, `"triggers"`, …) ;
-    `async fn interval(&self, key: &str) -> Option<Duration>` — le délai avant le prochain tick de cette clé, **`None` pour arrêter la chaîne** (liaison supprimée ou désactivée) ;
-    `async fn tick(&self, key: &str)` — le travail ; il ne rend aucune erreur : une erreur est journalisée par le job lui-même.
+    `async fn interval(&self, key: &str) -> Result<Option<Duration>, JobUnavailable>` — le délai avant le prochain tick, `Ok(None)` pour arrêter la chaîne (liaison supprimée ou désactivée), `Err` si la réponse est momentanément inconnue ;
+    `async fn tick(&self, key: &str, due_ms: i64) -> Result<(), JobUnavailable>` — le travail de l'échéance `due_ms` (millisecondes UTC) ; `Err` demande de rejouer **ce même** tick ; une erreur définitive est journalisée par le job, qui rend `Ok`.
   `PeriodicJobs` — `pub struct`, `Clone`, `Default` vide ; `register(&mut self, job: Arc<dyn PeriodicJob>) -> Result<(), WorkflowError>` : `InvalidConfig` (`MRD-WORKFLOW-007`) si le préfixe est vide, mal formé ou déjà pris.
-  `Periodic` — `pub struct`, `Periodic::new(jobs: PeriodicJobs) -> Self`, implémente l'objet virtuel Restate de nom **`Periodic`** (`#[restate_sdk::object]`), deux handlers : `start` (sans entrée) et `run` (sans entrée), liable à l'endpoint de
-    l'hôte.
-  `start_periodic(config: &WorkflowConfig, http: &reqwest::Client, key: &str) -> Result<(), WorkflowError>` — `POST {ingress_url}/Periodic/{key}/start`, corps vide ; idempotent ; `key` validée (`[A-Za-z0-9:_-]`, 1 à 128 octets,
-    contient un `:`) avant toute requête ; `RestateUnreachable` (`001`) si l'ingress est injoignable, `RestateRejected` (`002`) hors `2xx` — corps verbatim, comme `trigger_run`.
+  `Periodic` — `pub struct`, `Periodic::new(jobs: PeriodicJobs) -> Self`, objet virtuel Restate de nom `Periodic` (`#[restate_sdk::object]`), liable à l'endpoint de l'hôte ; handlers `start` (sans entrée) et `run` (entrée : `generation: u64`).
+  `start_periodic(config: &WorkflowConfig, http: &reqwest::Client, key: &str) -> Result<(), WorkflowError>` — `POST {ingress_url}/Periodic/{key}/start/send`, corps vide, **sans attendre** la fin du handler ; idempotent ; `key` validée
+    (`[A-Za-z0-9:_-]`, 1 à 128 octets, contient un `:`) avant toute requête ; `RestateUnreachable` (`001`) si l'ingress est injoignable, `RestateRejected` (`002`) hors `2xx`, corps verbatim.
+  `pub(crate)`, fonctions pures testables sans Restate : `ChainState { next_due_ms: Option<i64>, interval_ms: Option<u64>, generation: u64 }` et `plan_start(state: &ChainState, interval_ms: Option<u64>, now_ms: i64) -> StartPlan`,
+    `enum StartPlan { Keep, Arm { generation: u64, next_due_ms: i64, interval_ms: u64 }, Stop { generation: u64 } }`.
 
 Must:
-  Les deux handlers lisent l'heure **dans un `ctx.run`** (journalisée : le rejeu est déterministe). L'état de l'objet est la clé `next_due_ms` (entier : instant du prochain tick, en millisecondes UTC).
-  `start` : si `next_due_ms` existe et que `maintenant < next_due_ms + 60 000` (marge d'une minute), la chaîne est vivante → rien ; sinon (absente, ou **échéance dépassée de plus d'une minute** : chaîne suspendue, DSD `triggers#OI-1`) → armer : demander
-    `interval(key)` à la tâche ; `None` → ne rien armer et effacer l'état ; `Some(d)` → poser `next_due_ms = maintenant + d` puis `send_after(d)` vers `run` du même objet.
-  `run` : demander `interval(key)` ; `None` → effacer l'état et rendre `Ok` (la chaîne s'arrête) ; `Some(d)` → **replanifier d'abord** (poser `next_due_ms`, `send_after(d)`), **puis** appeler `tick(key)`. Un `tick` qui panique est rattrapé
-    et journalisé en `tracing::error!` (clé seulement) ; `run` rend toujours `Ok` : un échec du travail ne rompt jamais la chaîne.
-  Une clé dont le préfixe n'a pas de `PeriodicJob` enregistré arrête la chaîne (état effacé) et journalise un avertissement : jamais de boucle sur une clé orpheline.
-  Router par le préfixe, avant le premier `:` de la clé ; passer la clé **entière** à la tâche.
+  Les deux handlers portent `invocation_retry_policy(max_attempts = 4294967295, max_interval = "60s", on_max_attempts = "pause")` (DSD `miryad-core/triggers#DEC-6` : une invocation en pause garderait le verrou de sa chaîne ; syntaxe à vérifier
+    dans `restate-sdk-macros` 0.12.1, `struct_ast.rs`). Un plafond imposé par le serveur Restate se mesure au banc (`OI-1`).
+  **Toute valeur qui décide d'une commande journalisée vient du journal** : l'heure et la réponse d'`interval` sont lues dans un `ctx.run` ; un `JobUnavailable` d'`interval` y est une erreur **retentable**.
+  État de l'objet : `next_due_ms`, `interval_ms`, `generation`. `generation` ne décroît jamais et n'est jamais effacée.
+  `start` applique `plan_start` : chaîne **vivante** (`next_due_ms` présent et `maintenant < next_due_ms + 60 000`) de même intervalle → `Keep` ; `interval` `None` → `Stop` (génération + 1, `next_due_ms` et `interval_ms` effacés) si
+    un état de chaîne existait, `Keep` sinon ; dans tous les autres cas (absente, échéance dépassée de plus d'une minute, **intervalle différent**) → `Arm` : génération + 1, `next_due_ms = maintenant + d`, `send_after(d)` vers `run(génération)`.
+  `run(g)` : `g` différente de la génération de l'état → `Ok` sans rien faire (appel périmé : jamais deux chaînes). Sinon `interval` : `None` → effacer l'échéance, `Ok` ; `Some(d)` → l'échéance servie `due` est `next_due_ms` ; **replanifier d'abord**
+    (état, `send_after(d)` vers `run(g)`), **puis** `tick(key, due)`. `Err(JobUnavailable)` → `run` rend une erreur retentable : Restate rejoue le handler, le journal redonne les mêmes décisions et le même `due`.
+  Un `tick` qui panique est rattrapé, journalisé en `tracing::error!` (clé seulement) et vaut `Ok` : jamais de boucle de reprise sur une panique.
+  Une clé dont le préfixe n'a pas de `PeriodicJob` enregistré arrête la chaîne et journalise un avertissement. Router par le préfixe avant le premier `:` ; passer la clé **entière** à la tâche.
 
 Must not:
-  Replanifier après le travail. Rendre une erreur terminale depuis `run` pour un échec du travail. Appeler `std::time::SystemTime::now` hors d'un `ctx.run`. Contenir une logique métier : tout est dans les `PeriodicJob` des clients.
-    Importer `restate-sdk` dans le client HTTP de ./client.sdd (la frontière est stricte : `start_periodic` vit ici, avec le service).
+  Replanifier après le travail. Rendre une erreur **terminale** depuis `run` pour un échec du travail. Lire l'horloge ou appeler `interval` hors d'un `ctx.run`. Contenir une logique métier. Importer `restate-sdk` dans ./client.sdd
+    (`start_periodic` vit ici, avec le service).
 
 Raises:
   `WorkflowError` : `001`, `002`, `007`.
@@ -88,6 +93,9 @@ Tasks:
       prescrite par son `Exposes` (amendement 2026-11-24) dont la tâche `[ ]` réclame aussi les
       quatre ré-exports plats et le test de chemins plats — à boucler au cycle d'`/src/workflow/mod.sdd`,
       pas depuis ce commit. Choix provisoire : ne rien ajouter ici.
+  [ ] Lot correctif C1, case 1 (2026-11-26) : tests d'abord (`plan_start` : table complète ; le rattrapage de panique et la propagation de `JobUnavailable` par la couture du tick ; `start_periodic` poste sur `/start/send`), puis ./periodic.rs ; les scénarios Restate vont dans
+    /tests/workflow_periodic.rs en `#[ignore]`. Adapter **au minimum** les implémentations du trait dans /src/events/dispatch.rs et /src/triggers/schedule.rs (nouvelles signatures, comportement inchangé) pour que la crate compile ;
+    ces deux fichiers sont modifiables pour cette case.
 
 Done when:
   Les `Scenario` unitaires sont verts sur `workflow` et `--all-features` ; les scénarios Restate ont été exécutés sur le banc ; la spec est relue et approuvée avant ./periodic.rs.
@@ -131,3 +139,18 @@ Scenario: la mort du service en plein cycle ne produit pas de rafale (banc Resta
   Given une chaîne d'intervalle 3 s et un service arrêté 15 s puis relancé
   When les ticks suivants sont observés
   Then ils reprennent à l'intervalle normal, sans tick de rattrapage multiple
+
+Scenario: plan_start décide sans Restate
+  Given un état vide, un état vivant de même intervalle, un état vivant d'un autre intervalle, un état dépassé de 61 s, puis un état vivant avec `interval` `None`
+  When `plan_start` est appelée sur chacun
+  Then `Arm`, `Keep`, `Arm`, `Arm`, `Stop`, et chaque `Arm` ou `Stop` porte la génération précédente plus un
+
+Scenario: un tick indisponible est rejoué, une panique ne l'est pas
+  Given une tâche dont `tick` rend `Err(JobUnavailable)`, puis une qui panique
+  When le tick est exécuté par la couture
+  Then le premier rend `Err`, le second `Ok`
+
+Scenario: un intervalle modifié ne crée pas de seconde chaîne (banc Restate)
+  Given une chaîne d'intervalle 30 s
+  When l'intervalle passe à 3 s et `start_periodic` est appelée
+  Then les ticks arrivent toutes les 3 s, un seul par échéance

@@ -32,7 +32,7 @@ Must:
   Valider sans la configuration de ./config.sdd : une liaison de données s'écrit même avant `configure` ; seul son **tir** (./consumer.sdd, ./schedule.sdd) en dépend.
 
 Must not:
-  Contenir une seconde copie des règles de ./model.sdd. Lancer un workflow depuis un hook. Poser une clé étrangère. Rendre la ligne d'un autre utilisateur (`OwnerOnly` non contournable).
+  Mettre le texte d'un `DbErr` dans un `HookError` : une lecture en échec se propage par `?` (amendement 2026-11-26, /src/resource.sdd). Contenir une seconde copie des règles de ./model.sdd. Lancer un workflow depuis un hook. Poser une clé étrangère. Rendre la ligne d'un autre utilisateur (`OwnerOnly` non contournable).
 
 Raises:
   `HookError` (code `"trigger_invalid"`, message portant `MRD-TRIGGERS-NNN`) : `001`, `002`, `003`, `007`, `008`.
@@ -54,14 +54,7 @@ Tasks:
           les tests de `src/migration/`). Option alternative : `MockDatabase` avec file
           d'attentes explicite (`into_transaction_log`), plus fragile sur l'ordre des requêtes.
           Recommandation : garder le banc SQLite.
-      [?] `DbErr` de lecture dans le hook : la signature (`HookError` seul, `./mod.sdd` et
-          `/src/resource.sdd` `DEC-2`) ne laisse pas traverser le `DbErr` nu ; choix provisoire :
-          `HookError::new` sans code portant le `Display` du `DbErr` — jamais de code `MRD-*`
-          (012 recoderait l'erreur de base, contraire à `../error.sdd` `Must not`). La surface
-          traduirait ce rejet en 422 (422 au lieu d'un 500 pour une panne de base) ; option :
-          le contrat de `rest/core` mérite un `[!]` séparé. Recommandation : assumer et traiter
-          la traduction de `DbErr` dans les hooks au niveau `resource.sdd`.
-          Arbitré 2026-11-26 (développeur principal) : une panne de base dans un hook rend un vrai 500 (variante interne de @HookError, cause journalisée, erreur de base en MCP) ; ouvert jusqu'à l'écriture de la tâche corrective (/src/resource.sdd, surfaces REST et MCP).
+      Soldé 2026-11-26 (développeur principal) : un `DbErr` de lecture traverse en vrai 500 — voir la case correctrice ci-dessous.
       Ratifié 2026-11-26 (développeur principal) : principal sans ligne `miryad_users` au contrôle (4) : rendu `UnknownWorkflow` (`003`),
           seule variante du `Raises` de la spec qui couvre « aucune définition pour ce
           propriétaire » — `UnknownOwner` (`011`) est réservé au tir par l'`Exposes` de
@@ -74,6 +67,7 @@ Tasks:
           `await` de la lecture de définition), la signature `impl Future + Send` du contrat
           rendant `async fn` impossible et `clippy::manual_async_fn` exigeant un énoncé avant
           le bloc `async` — observable inchangé (le rejet précède toute écriture).
+  [ ] Lot correctif C1, case 5 (2026-11-26) : après la case 2. Tests d'abord (le `Scenario` neuf), puis les deux lectures de ./entity.rs.
 
 Done when:
   Les `Scenario` sont verts sur `triggers` et `--all-features` ; la spec est relue et approuvée avant ./entity.rs.
@@ -107,3 +101,8 @@ Scenario: la ressource est OwnerOnly
   Given `Entity`
   When `resource_name`, `read_policy`, `write_policy`, `owner_column` sont lus
   Then `"workflow_triggers"`, `OwnerOnly`, `OwnerOnly`, `OwnerId`
+
+Scenario: une panne de base à la lecture de la définition n'est pas un rejet de la liaison
+  Given une base où la table des définitions manque
+  When `before_create` est appelé
+  Then l'erreur rendue porte une erreur de base (`into_database_error` rend `Ok`) et son message ne cite ni table ni texte de driver

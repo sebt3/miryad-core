@@ -16,23 +16,26 @@ References:
   /src/workflow/client.sdd — `trigger_run_keyed` ; /src/users/user.sdd — `SYSTEM_SUBJECT`, `subject` des utilisateurs
 
 Exposes:
-  `TriggersJob` — `pub struct`, `TriggersJob::new(db: DatabaseConnection) -> Self`, implémente `workflow::periodic::PeriodicJob` : préfixe `"triggers"` ;
+  `TriggersJob` — `pub struct`, `TriggersJob::new(db: DatabaseConnection) -> Self`, implémente `workflow::periodic::PeriodicJob` (signatures à `JobUnavailable`) : préfixe `"triggers"` ;
     `interval(key)` : `"triggers:sync"` → `Some(sync_interval_secs)` ; `"triggers:internal-{nom}"` → `Some(intervalle)` si la liaison interne existe, sinon `None` ; `"triggers:{id}"` → `Some(interval_secs)` si la ligne existe, est `enabled` et de source `schedule`, sinon `None`
-    (liaison supprimée ou désactivée : la chaîne s'arrête) ; toute autre forme → `None`.
+    (liaison supprimée ou désactivée : la chaîne s'arrête) ; toute autre forme → `None` ; ces réponses sont `Ok`, un `DbErr` passager rend `Err(JobUnavailable)` — **jamais** `None`.
     `tick(key)` : `sync` → `sync_chains` ; `internal-{nom}` → lancer le DAG de la liaison interne avec `internal_run_key(nom, slot)`, `trigger` = `SYSTEM_SUBJECT`, variables de la liaison ; `{id}` → relire la ligne (une liaison désactivée entre-temps ne tire pas), résoudre le
-    `subject` du propriétaire, lire la définition `(owner_id, workflow_name)`, lancer avec `schedule_run_key(id, slot)` et `schedule_vars`. Le créneau est `slot_of(maintenant, intervalle)`.
+    `subject` du propriétaire, lire la définition `(owner_id, workflow_name)`, lancer avec `schedule_run_key(id, slot)` et `schedule_vars`. Le créneau est `slot_of(due_ms, intervalle)` — l'échéance reçue, jamais l'horloge : un rejeu du même tick donne la même clé.
   `sync_chains(db: &DatabaseConnection) -> Result<u32, TriggersFailure>` — `start_periodic` pour chaque liaison interne et chaque liaison de données `schedule` `enabled` ; rend le nombre de chaînes démarrées (ou confirmées). Un échec de démarrage d'une chaîne est journalisé et **n'interrompt pas** les autres.
   `start_triggers(config: &WorkflowConfig, http: &reqwest::Client) -> Result<(), WorkflowError>` — `start_periodic(config, http, "triggers:sync")`, idempotent, à appeler au démarrage de chaque réplique ; la synchronisation démarre le reste.
   Coutures `pub(crate)` `interval_avec`, `tick_avec` (configuration `Option<&TriggersConfig>`) et `sync_chains_avec` : les surfaces publiques lisent `current()` puis les appellent.
 
 Must:
-  Un tick qui échoue (`RunRejected` `009`, `DefinitionUnavailable` `010`, `UnknownOwner` `011`, `DbErr`) est journalisé (`tracing::error!`, clé et code seulement) et **ne rompt pas** la chaîne : le tick ne rend rien (`PeriodicJob::tick`), la replanification est déjà faite par `periodic`.
-  Ne lancer qu'**un** run par créneau et par liaison : la clé est déterministe, deux ticks du même créneau (réplique, rejeu) donnent `PreviouslyAccepted`, jamais un second run ; aucune rafale de rattrapage après un arrêt (`OI-4` : intervalle, non créneaux cron).
+  Un échec **passager** (`DbErr` de connexion ou de requête, ingress injoignable ou rejet `RunRejected` `009`) est journalisé (`tracing::error!`, clé et code seulement) et rend `Err(JobUnavailable)` : l'horloge rejoue ce tick, la ligne étant
+    relue à chaque reprise (une liaison désactivée entre-temps rend `Ok`). Un échec **définitif** (`UnknownOwner` `011`, `DefinitionUnavailable` `010` : définition absente, ou illisible — `DbErr::Json`, `DbErr::Type`, `DbErr::TryIntoErr`) est journalisé et rend `Ok`.
+    Le tick `triggers:sync` rend toujours `Ok` (le cycle suivant réessaie).
+  Ne lancer qu'**un** run par créneau et par liaison : la clé est déterministe ; aucune rafale de rattrapage après un arrêt (`OI-4`).
   Une liaison **interne** lance toujours sous `SYSTEM_SUBJECT` ; une liaison de **données** sous le `subject` de son propriétaire, jamais `SYSTEM_SUBJECT`.
+  `sync_chains` appelle `start_periodic` pour chaque chaîne attendue, y compris vivante : c'est `periodic` qui applique un intervalle modifié (DSD `FR-6`). Elle supprime ensuite les lignes de ./firing.sdd dont l'`event_id` n'existe plus dans `miryad_events`.
   Ne jamais journaliser de variable, de DAG, d'URL ni de corps de réponse Restate.
 
 Must not:
-  Replanifier elle-même (c'est `periodic`). Écrire dans les tables. Attendre la complétion d'un run. Démarrer une chaîne pour une liaison `event` (aucune horloge n'est nécessaire).
+  Replanifier elle-même (c'est `periodic`). Écrire dans une autre table que celle de ./firing.sdd (suppression des lignes orphelines). Attendre la complétion d'un run. Démarrer une chaîne pour une liaison `event` (aucune horloge n'est nécessaire).
 
 Raises:
   `TriggersFailure` par `sync_chains` : `Db` ; les autres échecs sont journalisés.
@@ -76,13 +79,13 @@ Tasks:
             contracte ce cas ni dans `Raises` (seulement `Db`) ni dans un `Scenario`. Option :
             `Err(Invalid(NotConfigured))`, hors `Raises` écrit. Recommandation : `Ok(0)` +
             journal, conforme à « les autres échecs sont journalisés ».
-        [?] `interval` d'une clé `{id}` sur `DbErr` rend `None` (la chaîne s'arrête ; la
+        Soldé 2026-11-26 par la case 22 : `interval` d'une clé `{id}` sur `DbErr` rend `None` (la chaîne s'arrête ; la
             synchronisation la réarmera au prochain cycle, DSD `DEC-6`) — la spec ne tranche pas
             entre `None` et un intervalle de repli.
-            Arbitré 2026-11-26 (développeur principal) (DSD `miryad-core/triggers#FR-7`) : une erreur de base n'arrête pas la chaîne et ne repousse pas son échéance d'un intervalle ; ouvert jusqu'à l'écriture de la tâche corrective.
         Ratifié 2026-11-26 (développeur principal) : relâchement de créneau : les tests comparent la clé à `slot_of(maintenant)` ou
             `slot_of(maintenant)+1` (un tick et son assertion peuvent chevaucher la frontière
             de créneau) ; la détermination de la clé elle-même est prouvée par ./model.sdd.
+  [ ] Lot correctif C1, case 22 (2026-11-26) : après les cases 1, 17 et 20. Tests d'abord (un par `Scenario` modifié ou neuf ; adapter les tests existants à `Result` et à l'échéance), puis ./schedule.rs.
 
 Done when:
   Les `Scenario` sont verts sur `triggers` et `--all-features` ; la spec est relue et approuvée avant ./schedule.rs.
@@ -107,10 +110,20 @@ Scenario: une liaison désactivée ou supprimée entre-temps ne tire pas
   When `tick("triggers:7")` est appelé
   Then aucune requête ne part
 
-Scenario: un échec ne rompt pas la chaîne
-  Given un ingress injoignable
-  When `tick` est appelé
-  Then il rend sans panique, l'échec est journalisé sans corps Restate
+Scenario: un échec passager demande la reprise, sans perdre l'échéance
+  Given un ingress injoignable, puis une erreur de base à la lecture de la ligne
+  When `tick` est appelé avec la même échéance, puis de nouveau une fois la panne levée
+  Then les deux premiers rendent `Err(JobUnavailable)`, le troisième lance le run sous la clé du créneau de l'échéance, et rien du corps Restate n'est journalisé
+
+Scenario: une erreur de base n'arrête pas la chaîne
+  Given une `MockDatabase` en erreur
+  When `interval("triggers:7")` est appelée
+  Then `Err(JobUnavailable)`, jamais `Ok(None)`
+
+Scenario: les tirs orphelins sont purgés
+  Given une ligne de tir d'un événement présent et une d'un événement disparu
+  When `sync_chains` est appelée
+  Then seule la seconde est supprimée
 
 Scenario: la synchronisation démarre chaque chaîne, un échec n'arrête pas les autres
   Given deux liaisons de données activées, une liaison interne, et un ingress qui refuse le démarrage de la première

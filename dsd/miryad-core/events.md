@@ -49,8 +49,9 @@ Fournir un journal d'événements unique et fiable, écrit par les producteurs d
     - **Source:** user instruction, 2026-11-26
     - **Verified by:** `AC-7`
 
-- **FR-8 - MUST:** La fin d'un run de workflow, en succès ou en échec, émet `workflow.run.finished` ; son audience est l'utilisateur qui a déclenché le run (`miryad-core/workflow#FR-10`). Un run sans utilisateur, tel un run interne, n'a pas d'audience. La perte de l'émission n'est pas admise ; **TBD, en spec :** le doublon possible au rejeu ; la composition de la portée, qui doit permettre de filtrer par workflow et par issue (un run ne connaît pas aujourd'hui le nom de sa définition).
-    - **Source:** user instruction, 2026-11-26
+- **FR-8 - MUST:** La fin d'un run de workflow, en succès ou en échec, émet `workflow.run.finished` ; son audience est l'utilisateur qui a déclenché le run (`miryad-core/workflow#FR-10`). Un run sans utilisateur, tel un run interne, n'a pas d'audience. La perte de l'émission n'est pas admise et un rejeu n'écrit pas de second événement (clé de déduplication unique, celle du run). La portée vaut `workflow/{nom}/{succeeded|failed}`, le nom étant celui que le déclencheur donne au run (`-` sinon). Seuls les runs de premier niveau émettent.
+    - **Source:** user instruction, 2026-11-26 (nom par une fonction nommée, clé unique) ; **ASSUMPTION** : les sous-workflows n'émettent pas
+    - **Realized by:** SpecDD /src/events/run_finished.sdd, SpecDD /src/workflow/interpreter.sdd, SpecDD /src/workflow/client.sdd
     - **Verified by:** `AC-8`
 
 ## Design Decisions

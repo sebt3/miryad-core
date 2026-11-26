@@ -122,8 +122,8 @@ Must:
   Ordonner @rest::core::create exactement ainsi : @users::resolve_user ; @rbac::can_create sur
     @MiryadResource::write_policy seule, `false` rend @RestError::Forbidden sans hook appelé ni
     écriture tentée ; @mark_all_set(appliqué à @IntoActiveModel::into_active_model(body)) ;
-    @MiryadResource::before_create dont l’@Err est mappé @RestError::Application sans
-    transformation ; puis, dans cet ordre et sans rien après, @ActiveModelTrait::not_set(retraite
+    @MiryadResource::before_create dont l’@Err est converti par `RestError::from` (amendement 2026-11-26 : `Database` si panne de base, `Application` sans
+    transformation sinon) ; puis, dans cet ordre et sans rien après, @ActiveModelTrait::not_set(retraite
     de @rest::core::primary_key_column) et, sous @AccessPolicy::OwnerOnly avec
     @MiryadResource::owner_column @Some, @ActiveModelTrait::set de cette colonne à
     @sea_orm::Value::from(@users::user::Model::id) ; puis @ActiveModelTrait::insert.
@@ -217,6 +217,7 @@ Must not:
   Choisir un statut HTTP ni importer @axum : ./core.rs ne produit que @RestError ; la table
     erreur↔statut vit ./error.rs, les `200`/`204` de succès vivent ./mod.rs — une décision qui
     parlerait HTTP cesserait d’être partagée avec @MCP.
+  Mapper un @HookError par le constructeur @RestError::Application : les trois hooks passent par `RestError::from` (amendement 2026-11-26, ./error.sdd) — là où ce fichier écrit « mappé @RestError::Application », c'est cette conversion.
   Donner un code `MRD-*` à @HookError ou construire @RestError::Internal : @RestError::Application
     est la seule destination du @HookError du hook, @code/@message restitués intacts ;
     `MRD-REST-004` n’a ici aucun chemin de construction.
@@ -636,6 +637,7 @@ Tasks:
     SELECT aurait rendu `Database`, jamais `InvalidQuery` : « aucune ligne lue » prouvé par la technique du fichier ; refus porté par
     le `seen` de `apply_named_filters` (MRD-REST-008), distinct du cas nommé-une-fois licite. Verrou vert d'emblée, consigné comme
     tel (pas une découverte de bug).
+  [ ] Lot correctif C1, case 4 (2026-11-26) : après la case 3. Tests d'abord (le `Scenario` neuf), puis les trois `map_err` de ./core.rs.
 
 Done when:
   Les `Scenario` de l’amendement du 2026-11-13 (issue #77 : quatre nouveaux, deux amendés) disposent aussi chacun d’un test nommé distinct.
@@ -1060,3 +1062,8 @@ Scenario: plafond de critères et noms répétés
   Then @RestError::InvalidQuery dans les deux cas
   - Décision arbitrée par Sébastien le 2026-11-16 : `@ListQuery` est `{filters, sort, order}` (ni `sort_field`/`sort_dir`, ni défaut de tri `created_at` décroissant). Le scindage `champ:dir` (dernier `:` ; ascendant si le suffixe porte `asc` où qu'il soit, descendant sinon ; un `order` explicite l'emporte) est la convention de parsing REST de ./mod.sdd. Sans `sort`, la liste reste ordonnée par la clé primaire croissante et `order` sans `sort` est un `InvalidQuery` (Must ci-dessus).
   - Décision arbitrée par Sébastien le 2026-11-16 : sans déclaration de tri, `sortable_columns` est vide et tout `sort` explicite est `InvalidQuery` (400). Le schéma liste OpenAPI nomme `id` et `created_at` (./openapi.sdd) sans que ce soit un contrat de tri.
+
+Scenario: un hook dont la base échoue rend une erreur de base, sans écriture
+  Given une entité dont `before_create` propage un `DbErr` par `?`
+  When `create` est appelée
+  Then `RestError::Database`, aucune ligne écrite ; de même pour `update` et `delete` avec leurs hooks
