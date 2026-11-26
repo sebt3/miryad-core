@@ -12,6 +12,7 @@
 //! ré-exporté à plat depuis la livraison de `/src/workflow/periodic.sdd` (l' `[!]` de
 //! ./dispatch.sdd s'est éteint là) ; la liste complète est à l'`Exposes` de ./mod.sdd.
 
+pub mod audience;
 pub mod config;
 pub mod delivery;
 pub mod dispatch;

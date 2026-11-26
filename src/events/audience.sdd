@@ -32,7 +32,8 @@ Depends on:
   ./config.sdd, ./entity.sdd, @sea_orm, @async_trait.
 
 Tasks:
-  [ ] Lot correctif C1, case 12 (2026-11-26) : livrer le trait `Audience` seul (`audience_of` et ses `Scenario` arrivent avec la case 13), puis déclarer `pub mod audience;` dans /src/events/mod.rs (modifiable pour cette case).
+  [x] Lot correctif C1, case 12 (2026-11-26) : livrer le trait `Audience` seul (`audience_of` et ses `Scenario` arrivent avec la case 13), puis déclarer `pub mod audience;` dans /src/events/mod.rs (modifiable pour cette case).
+    Validé 2026-11-26 (synthèse validator PASS : trait conforme à l'@Exposes, objet-sûr prouvé par `Box<dyn Audience>`, @audience_of absent comme prescrit, @mod.rs limité à la ligne de déclaration ; fmt + tests + clippy `-D warnings` verts sur `events`, défaut, `--all-features`).
 
 Done when:
   Les `Scenario` sont verts sur `events` et `--all-features` ; la spec est relue et approuvée avant ./audience.rs.
