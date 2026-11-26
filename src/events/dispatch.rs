@@ -212,10 +212,18 @@ async fn remettre_a(
     for event in pending {
         match consumer.handle(db, &event).await {
             Ok(()) => {
+                let now = chrono::Utc::now();
                 delivery::ActiveModel {
                     event_id: Set(event.id),
                     consumer: Set(consumer.name().to_owned()),
-                    delivered_at: Set(chrono::Utc::now()),
+                    // Remise réussie : ligne soldée `delivered` (`Must` amendé de
+                    // ./delivery.sdd). Suivi d'essais minimal — le dispatch actuel ne
+                    // retente pas : `attempts = 1`, `next_attempt_at` à l'instant courant ;
+                    // le vrai suivi (reprises `pending`) est la case 14.
+                    state: Set(delivery::STATE_DELIVERED.to_owned()),
+                    attempts: Set(1),
+                    next_attempt_at: Set(now),
+                    settled_at: Set(Some(now)),
                 }
                 .insert(&tx)
                 .await?;

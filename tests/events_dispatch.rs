@@ -219,12 +219,16 @@ fn ev_au(id: i64, created_at: chrono::DateTime<chrono::Utc>) -> entity::Model {
 }
 
 /// La ligne de remise attendue pour (`id`, consommateur) — fixture des `RETURNING` de
-/// `MockDatabase` ; le dispatcher n'en lit pas le contenu.
+/// `MockDatabase` ; le dispatcher n'en lit pas le contenu. Ligne soldée `delivered`
+/// (`Exposes` amendé de `./delivery.sdd`, 2026-11-26).
 fn liv(id: i64, consommateur: &str) -> delivery::Model {
     delivery::Model {
         event_id: id,
         consumer: consommateur.to_string(),
-        delivered_at: chrono::Utc::now(),
+        state: "delivered".to_string(),
+        attempts: 1,
+        next_attempt_at: chrono::Utc::now(),
+        settled_at: Some(chrono::Utc::now()),
     }
 }
 
@@ -344,7 +348,10 @@ fn pg_schema_neuf(url: &str) -> DatabaseConnection {
         db.execute_unprepared(
             "CREATE TABLE \"miryad_event_deliveries\" (\"event_id\" bigint NOT NULL, \
              \"consumer\" varchar(64) NOT NULL, \
-             \"delivered_at\" timestamp with time zone NOT NULL, \
+             \"state\" varchar(16) NOT NULL, \
+             \"attempts\" integer NOT NULL, \
+             \"next_attempt_at\" timestamp with time zone NOT NULL, \
+             \"settled_at\" timestamp with time zone NULL, \
              PRIMARY KEY (\"event_id\", \"consumer\"))",
         )
         .await
@@ -406,8 +413,9 @@ fn inserer_evenement_ancien(db: &DatabaseConnection, secondes: i64) -> i64 {
 fn inserer_remise(db: &DatabaseConnection, id: i64, consommateur: &str) {
     block(async {
         db.execute_unprepared(&format!(
-            "INSERT INTO \"miryad_event_deliveries\" (\"event_id\", \"consumer\", \"delivered_at\") \
-             VALUES ({id}, '{consommateur}', now())"
+            "INSERT INTO \"miryad_event_deliveries\" \
+             (\"event_id\", \"consumer\", \"state\", \"attempts\", \"next_attempt_at\", \"settled_at\") \
+             VALUES ({id}, '{consommateur}', 'delivered', 1, now(), now())"
         ))
         .await
         .expect("l'insertion de la ligne de remise de fixture réussit");
