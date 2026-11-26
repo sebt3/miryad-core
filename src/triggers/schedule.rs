@@ -31,6 +31,7 @@ use crate::users::user;
 use crate::users::user::SYSTEM_SUBJECT;
 use crate::workflow::client::WorkflowConfig;
 use crate::workflow::client::trigger_run_keyed;
+use crate::workflow::client::workflow_name_or_none;
 use crate::workflow::definition;
 use crate::workflow::periodic::JobUnavailable;
 use crate::workflow::periodic::PeriodicJob;
@@ -180,6 +181,9 @@ async fn tick_interne(config: &TriggersConfig, key: &str, nom: &str) {
         liaison.vars(),
         Some(SYSTEM_SUBJECT),
         &cle,
+        // Liaison interne (lot correctif C1, case 17) : aucune définition nommée en base, `None` —
+        // portée `-` de l'événement de fin de run.
+        None,
     )
     .await
     .is_err()
@@ -250,6 +254,10 @@ async fn tick_donnees(config: &TriggersConfig, db: &DatabaseConnection, key: &st
         &vars,
         Some(proprietaire.subject.as_str()),
         &cle,
+        // Tir de données (lot correctif C1, case 17) : le nom de la définition du propriétaire,
+        // filtré par la grammaire ; jamais lu par un step, seulement la portée de l'événement de
+        // fin de run.
+        workflow_name_or_none(&liaison.workflow_name),
     )
     .await
     .is_err()

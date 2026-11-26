@@ -26,6 +26,7 @@ use crate::events::dispatch::EventConsumer;
 use crate::events::entity::Model as Event;
 use crate::users::user;
 use crate::workflow::client::trigger_run_keyed;
+use crate::workflow::client::workflow_name_or_none;
 use crate::workflow::definition;
 
 /// Message fixe rendu quand la configuration n'est pas posée : la remise sera retentée
@@ -188,6 +189,9 @@ async fn tirer_liaison(
         &vars,
         Some(proprietaire.subject.as_str()),
         &cle,
+        // Liaison de données (lot correctif C1, case 17) : le nom de sa définition, filtré par la
+        // grammaire ; jamais lu par un step, seulement la portée de l'événement de fin de run.
+        workflow_name_or_none(&liaison.workflow_name),
     )
     .await
     .is_err()

@@ -196,9 +196,9 @@ pub async fn trigger_run(
             dag: dag.clone(),
             vars: vars.clone(),
             trigger: trigger.map(str::to_string),
-            // Case 16 (2026-11-26) : le nom de la définition n'est pas encore porté par
-            // `trigger_run` (amendement `trigger_run_named` de ./client.sdd à livrer) — `None`,
-            // non écrit, portée `-` de l'événement de fin de run.
+            // `trigger_run` est inchangée par l'amendement `trigger_run_named` du 2026-11-26
+            // (./client.sdd `Exposes`) : le nom de la définition n'y entre jamais — `None`, non
+            // écrit, portée `-` de l'événement de fin de run (./interpreter.rs, étape 4).
             workflow: None,
         })
         .send()
@@ -217,6 +217,85 @@ pub async fn trigger_run(
         run_key,
         invocation_id: decoded.invocation_id,
     })
+}
+
+/// Grammaire d'un nom de workflow (./client.sdd `Exposes`, amendement 2026-11-26, DSD
+/// `events#FR-8`) : 1 à 128 octets, sans caractère de contrôle ASCII ni `/` — vérifiée avant
+/// toute requête.
+fn nom_workflow_valide(nom: &str) -> bool {
+    !nom.is_empty()
+        && nom.len() <= 128
+        && nom
+            .bytes()
+            .all(|octet| !octet.is_ascii_control() && octet != b'/')
+}
+
+/// [`trigger_run`] dont le corps `RunInput` porte le **nom de la définition** lancée (./client.sdd
+/// `Exposes`, amendement 2026-11-26, DSD `events#FR-8`) : lu par la seule étape de fin de run de
+/// ./interpreter.rs (portée de l'événement `workflow.run.finished`), jamais par un step. Le nom
+/// est validé **avant toute requête** : 1 à 128 octets, sans caractère de contrôle ni `/`. La
+/// requête, la clé (UUID v4 neuf) et le traitement de réponse sont ceux de [`trigger_run`].
+///
+/// # Errors
+///
+/// - `MRD-WORKFLOW-007` (`WorkflowError::InvalidConfig`) : `workflow` hors de la grammaire
+///   (1 à 128 octets, sans caractère de contrôle ni `/`) — refusé **avant toute requête** ; ou
+///   `admin_url` (ou `ingress_url`) invalide par [`WorkflowConfig::validate`].
+/// - Les mêmes que [`trigger_run`] ensuite (`001`/`002`/`003`).
+pub async fn trigger_run_named(
+    config: &WorkflowConfig,
+    http: &reqwest::Client,
+    dag: &DagSteps,
+    vars: &serde_json::Map<String, serde_json::Value>,
+    trigger: Option<&str>,
+    workflow: &str,
+) -> Result<RunHandle, WorkflowError> {
+    let correct = nom_workflow_valide(workflow);
+    if !correct {
+        return Err(WorkflowError::InvalidConfig(format!(
+            "workflow {workflow:?} invalide : 1 à 128 octets, sans caractère de contrôle ni `/`"
+        )));
+    }
+    config.validate()?;
+    let run_key = Uuid::new_v4().to_string();
+    let response = http
+        .post(format!(
+            "{}/DagInterpreter/{}/run/send",
+            config.ingress_url, run_key
+        ))
+        .json(&RunInput {
+            dag: dag.clone(),
+            vars: vars.clone(),
+            trigger: trigger.map(str::to_string),
+            workflow: Some(workflow.to_string()),
+        })
+        .send()
+        .await
+        .map_err(classify_transport_error)?;
+    let status = response.status();
+    if !status.is_success() {
+        let body = response.text().await.map_err(classify_transport_error)?;
+        return Err(WorkflowError::RestateRejected {
+            status: status.as_u16(),
+            body,
+        });
+    }
+    let decoded: IngressSendResponse = response.json().await.map_err(classify_transport_error)?;
+    Ok(RunHandle {
+        run_key,
+        invocation_id: decoded.invocation_id,
+    })
+}
+
+/// Le nom s'il est valide au sens de la grammaire des noms de workflow (mêmes règles que
+/// [`trigger_run_named`]), `None` sinon (./client.sdd `Exposes`, amendement 2026-11-26, DSD
+/// `events#FR-8`) : les tirages de liaisons de données passent le nom de leur définition ainsi
+/// filtré, les liaisons internes passent `None`.
+// Consommé par les tirages de src/triggers/ (consumer.rs, schedule.rs), sous feature `triggers`
+// seulement (./client.sdd, amendement 2026-11-26, DSD `events#FR-8`) : allow sous `workflow` seul.
+#[allow(dead_code)]
+pub(crate) fn workflow_name_or_none(nom: &str) -> Option<&str> {
+    if nom_workflow_valide(nom) { Some(nom) } else { None }
 }
 
 /// Résultat de [`trigger_run_keyed`] : la poignée du run (nouveau ou retrouvé) et le signal de
@@ -278,8 +357,12 @@ fn valider_cle_run(cle: &str) -> Result<(), WorkflowError> {
 ///   `[A-Za-z0-9_-]` sur 1 à 128 octets — refusée **avant toute requête** ; ou `admin_url`
 ///   (ou `ingress_url`) invalide par [`WorkflowConfig::validate`].
 /// - Les mêmes que [`trigger_run`] ensuite (`001`/`002`/`003`).
-// Réservée au module src/triggers/ à venir (./client.sdd, amendement 2026-11-24,
-// DSD triggers#DEC-4) : allow jusqu'à l'implémentation du module triggers.
+///
+/// `workflow` (amendement 2026-11-26 de ./client.sdd, DSD `events#FR-8`) : le nom de la définition
+/// écrit dans `RunInput` — les tirages de liaisons de données passent `workflow_name_or_none` de
+/// leur définition, les liaisons internes `None`. Déjà filtré par ses appelants, non revalidé ici.
+// Réservée au module src/triggers/ (./client.sdd, amendement 2026-11-24, DSD triggers#DEC-4) :
+// allow jusqu'à la tâche de retrait des allows superflus (../triggers/mod.sdd).
 #[allow(dead_code)]
 pub(crate) async fn trigger_run_keyed(
     config: &WorkflowConfig,
@@ -288,6 +371,7 @@ pub(crate) async fn trigger_run_keyed(
     vars: &serde_json::Map<String, serde_json::Value>,
     trigger: Option<&str>,
     run_key: &str,
+    workflow: Option<&str>,
 ) -> Result<KeyedRun, WorkflowError> {
     valider_cle_run(run_key)?;
     config.validate()?;
@@ -300,9 +384,9 @@ pub(crate) async fn trigger_run_keyed(
             dag: dag.clone(),
             vars: vars.clone(),
             trigger: trigger.map(str::to_string),
-            // Case 16 (2026-11-26) : `None`, non écrit — même raison que dans `trigger_run`,
-            // le nom de la définition sera porté par l'amendement ./client.sdd.
-            workflow: None,
+            // Amendement 2026-11-26 : le nom fourni est écrit dans RunInput ; `None` n'est pas
+            // écrit (`skip_serializing_if`, case 16).
+            workflow: workflow.map(str::to_string),
         })
         .send()
         .await
@@ -1507,6 +1591,7 @@ mod tests {
             &serde_json::Map::new(),
             None,
             "sync-binding-7",
+            None,
         )
         .await
         .expect("le 202 de rejouage devait rendre Ok(KeyedRun)");
@@ -1548,6 +1633,7 @@ mod tests {
             &serde_json::Map::new(),
             Some("sub-42"),
             "liaison-42",
+            None,
         )
         .await
         .expect("le 202 de première émission devait rendre Ok(KeyedRun)");
@@ -1586,7 +1672,8 @@ mod tests {
         let cles_incorrectes = ["", &trop_longue, "deux mots", "a:b", "a.b", "aé"];
         for cle in cles_incorrectes {
             let resultat =
-                super::trigger_run_keyed(&config, &http, &dag, &serde_json::Map::new(), None, cle).await;
+                super::trigger_run_keyed(&config, &http, &dag, &serde_json::Map::new(), None, cle, None)
+                    .await;
             assert!(
                 matches!(resultat, Err(WorkflowError::InvalidConfig(_))),
                 "la clé {cle:?} devait être refusée par InvalidConfig (007) : {resultat:?}"
@@ -1627,6 +1714,164 @@ mod tests {
                 "la clé générée est un UUID v4 aléatoire, jamais une clé déduite de l'entrée"
             );
         }
+    }
+
+    // ---------------------------------------------------------------------------
+    // trigger_run_named et workflow_name_or_none (lot correctif C1, case 17,
+    // amendement 2026-11-26 de ./client.sdd, DSD `events#FR-8`)
+    // ---------------------------------------------------------------------------
+
+    /// Scenario « un run nommé porte son nom » : le premier corps capturé, celui de
+    /// `trigger_run_named` avec `deploy`, porte `"workflow":"deploy"` ; le corps du `trigger_run`
+    /// appelé ensuite n'a **pas** la clé `workflow` (`trigger_run` inchangée).
+    #[tokio::test]
+    async fn trigger_run_named_porte_son_nom_dans_le_corps() {
+        let stub = StubServer::spawn(202, SEND_ACCEPTED_BODY.to_string());
+        let config = stub.config();
+        let http = test_http();
+        let dag = dag_fixture_un_step();
+        let named = super::trigger_run_named(&config, &http, &dag, &serde_json::Map::new(), None, "deploy")
+            .await
+            .expect("le 202 du run nommé devait rendre Ok(RunHandle)");
+        assert_eq!(
+            named.invocation_id, "inv_test123",
+            "l'invocationId lu dans le corps est restitué, comme dans trigger_run"
+        );
+        trigger_run(&config, &http, &dag, &serde_json::Map::new(), None)
+            .await
+            .expect("le trigger_run de contraste devait rendre Ok(RunHandle)");
+        let requests = stub.requests();
+        assert_eq!(requests.len(), 2, "deux appels = deux requêtes capturées");
+        let avec_nom = requests
+            .first()
+            .expect("la requête du run nommé doit avoir été capturée");
+        let corps: serde_json::Value =
+            serde_json::from_slice(&avec_nom.body).expect("le corps capturé doit être un JSON");
+        assert_eq!(
+            corps.get("workflow"),
+            Some(&serde_json::Value::String("deploy".to_string())),
+            "le corps de trigger_run_named porte le nom de la définition : {corps}"
+        );
+        let sans_nom = requests
+            .get(1)
+            .expect("la requête de trigger_run doit avoir été capturée");
+        let corps: serde_json::Value =
+            serde_json::from_slice(&sans_nom.body).expect("le corps capturé doit être un JSON");
+        assert!(
+            corps.get("workflow").is_none(),
+            "trigger_run est inchangée : aucune clé workflow dans son corps : {corps}"
+        );
+    }
+
+    /// Scenario « un nom de workflow invalide est refusé avant requête » : vide, `a/b`, un
+    /// caractère de contrôle et 129 octets rendent `InvalidConfig` (`MRD-WORKFLOW-007`) sans
+    /// octet envoyé — preuve par le serveur témoin : le listener vivant n'a capté **aucune**
+    /// requête (un appel réseau partiel eût été `001`/`002`, jamais `007`).
+    #[tokio::test]
+    async fn trigger_run_named_nom_invalide_refuse_avant_requete() {
+        let stub = StubServer::spawn(202, SEND_ACCEPTED_BODY.to_string());
+        let config = stub.config();
+        let http = test_http();
+        let dag = dag_fixture_un_step();
+        let trop_long = "a".repeat(129);
+        let noms_incorrects = ["", "a/b", "a\u{7}b", &trop_long];
+        for nom in noms_incorrects {
+            let resultat =
+                super::trigger_run_named(&config, &http, &dag, &serde_json::Map::new(), None, nom).await;
+            assert!(
+                matches!(resultat, Err(WorkflowError::InvalidConfig(_))),
+                "le nom {nom:?} devait être refusé par InvalidConfig (007) : {:?}",
+                resultat.as_ref().err()
+            );
+        }
+        assert!(
+            stub.requests().is_empty(),
+            "aucune requête ne doit avoir atteint l'ingress pour un nom invalide"
+        );
+    }
+
+    /// Amendement 2026-11-26 : `workflow_name_or_none` rend le nom s'il est valide (mêmes règles
+    /// que `trigger_run_named` : 1 à 128 octets, sans caractère de contrôle ni `/`), `None` sinon.
+    #[test]
+    fn workflow_name_or_none_rend_le_nom_seulement_valide() {
+        assert_eq!(super::workflow_name_or_none("deploy"), Some("deploy"));
+        let juste_128 = "a".repeat(128);
+        assert_eq!(
+            super::workflow_name_or_none(&juste_128),
+            Some(juste_128.as_str()),
+            "128 octets est la borne haute incluse"
+        );
+        assert_eq!(super::workflow_name_or_none(""), None, "le nom vide est invalide");
+        assert_eq!(
+            super::workflow_name_or_none("a/b"),
+            None,
+            "un `/` est un séparateur de chemin, jamais un nom"
+        );
+        assert_eq!(
+            super::workflow_name_or_none("a\u{7}b"),
+            None,
+            "un caractère de contrôle rend le nom invalide"
+        );
+        let trop_long = "a".repeat(129);
+        assert_eq!(
+            super::workflow_name_or_none(&trop_long),
+            None,
+            "129 octets dépasse la borne haute"
+        );
+    }
+
+    /// Amendement 2026-11-26 : `trigger_run_keyed` écrit `workflow` dans le corps `RunInput` quand
+    /// il en reçoit un (`Some("deploy")` → clé présente), et n'en écrit pas la clé avec `None`
+    /// (`skip_serializing_if` de `RunInput`, case 16).
+    #[tokio::test]
+    async fn trigger_run_keyed_ecrit_workflow_dans_le_corps() {
+        let stub = StubServer::spawn(202, SEND_ACCEPTED_BODY.to_string());
+        let config = stub.config();
+        let http = test_http();
+        let dag = dag_fixture_un_step();
+        super::trigger_run_keyed(
+            &config,
+            &http,
+            &dag,
+            &serde_json::Map::new(),
+            None,
+            "binding-7",
+            Some("deploy"),
+        )
+        .await
+        .expect("le 202 avec nom devait rendre Ok(KeyedRun)");
+        super::trigger_run_keyed(
+            &config,
+            &http,
+            &dag,
+            &serde_json::Map::new(),
+            None,
+            "binding-8",
+            None,
+        )
+        .await
+        .expect("le 202 sans nom devait rendre Ok(KeyedRun)");
+        let requests = stub.requests();
+        assert_eq!(requests.len(), 2, "deux émissions = deux requêtes capturées");
+        let avec_nom = requests
+            .first()
+            .expect("la requête avec nom doit avoir été capturée");
+        let corps: serde_json::Value =
+            serde_json::from_slice(&avec_nom.body).expect("le corps capturé doit être un JSON");
+        assert_eq!(
+            corps.get("workflow"),
+            Some(&serde_json::Value::String("deploy".to_string())),
+            "le nom fourni à trigger_run_keyed est écrit dans RunInput : {corps}"
+        );
+        let sans_nom = requests
+            .get(1)
+            .expect("la requête sans nom doit avoir été capturée");
+        let corps: serde_json::Value =
+            serde_json::from_slice(&sans_nom.body).expect("le corps capturé doit être un JSON");
+        assert!(
+            corps.get("workflow").is_none(),
+            "workflow None n'est pas écrit (skip_serializing_if de RunInput) : {corps}"
+        );
     }
 
     // ---------------------------------------------------------------------------
