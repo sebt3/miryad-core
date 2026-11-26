@@ -331,7 +331,7 @@ Tasks:
       1 [x] ./src/workflow/periodic.sdd · 2 [x] ./src/resource.sdd · 3 [x] ./src/rest/error.sdd · 4 [x] ./src/rest/core.sdd · 5 [x] ./src/triggers/entity.sdd
       6 [x] ./src/dashboards/scripted/cache.sdd · 7 [x] ./src/dashboards/scripted/executor.sdd
       8 [x] ./src/events/migration.sdd · 9 [x] ./src/events/delivery.sdd · 10 [x] ./src/events/entity.sdd · 11 [x] ./src/events/emit.sdd · 12 [x] ./src/events/audience.sdd · 13 [x] ./src/events/config.sdd
-      14 [x] ./src/events/dispatch.sdd · 15 ./src/events/run_finished.sdd · 16 ./src/workflow/interpreter.sdd · 17 ./src/workflow/client.sdd · 18 ./src/events/mod.sdd
+      14 [x] ./src/events/dispatch.sdd · 15 ./src/events/run_finished.sdd · 16 [x] ./src/workflow/interpreter.sdd · 17 ./src/workflow/client.sdd · 18 ./src/events/mod.sdd
       19 ./src/triggers/migration.sdd · 20 ./src/triggers/firing.sdd · 21 ./src/triggers/consumer.sdd · 22 ./src/triggers/schedule.sdd
       Retouches (case « Retouche du lot 1 ») : 23 ./src/events/dispatch.sdd · 24 ./src/events/emit.sdd · 25 ./src/events/mod.sdd · 26 ./src/triggers/mod.sdd
       27 ./src/dashboards/mod.sdd · 28 ./src/dashboards/registry.sdd · 29 ./src/dashboards/validate.sdd

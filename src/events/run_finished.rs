@@ -65,7 +65,6 @@ impl Audience for RunAudience {
 /// Émet l'événement de fin de run sous la configuration posée (`./run_finished.sdd`,
 /// `Exposes`) : sans configuration posée, `Ok(())` sans écriture, trace `debug` (`Must`) —
 /// l'émission des runs est un supplément optionnel du journal, pas une surface obligatoire.
-#[allow(dead_code)] // ./run_finished.sdd Exposes : l'appelant (../workflow/interpreter.rs, case 16) reste à livrer.
 pub(crate) async fn emit_run_finished(
     run_key: &str,
     workflow: Option<&str>,

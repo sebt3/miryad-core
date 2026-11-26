@@ -2309,3 +2309,190 @@ async fn ac17_un_export_se_lit_en_aval_de_son_producteur_et_absent_s_il_est_igno
         "ni `A-trois` (ignoré) ni `C` (export absent) ne sont dispatchés dans le run 3 : {nouveau:?}"
     );
 }
+
+// ============================================================================
+// Lot correctif C1, case 16 (2026-11-26, DSD `events` `FR-8`) — « la fin de run
+// s'émet une fois ». Banc podman + PostgreSQL réel (`MIRYAD_TEST_PG_URL`,
+// convention de `tests/events_dispatch.rs`) : sous `events`, l'étape 4 de
+// `DagInterpreter::run` écrit un `workflow.run.finished` par run de premier
+// niveau, à l'émission duquel `attach` n'a pas encore rendu la main (l'écriture
+// est un `ctx.run` rendu avant la sortie). Le service étant servi dans le
+// processus du test, le « redémarrage du service » du Scenario n'est pas rejouable
+// ici — même limite que la reprise sur kill (en-tête du fichier) ; le doublon de
+// rejeu est verrouillé par la clé `run-finished:{clé}` unique, prouvée en unitaire
+// dans `src/events/run_finished.rs` (case 15).
+// ============================================================================
+
+/// Variable d'environnement du banc PostgreSQL réel, convention de
+/// `tests/events_dispatch.rs`.
+#[cfg(feature = "events")]
+const PG_URL_VAR: &str = "MIRYAD_TEST_PG_URL";
+
+#[cfg(feature = "events")]
+fn pg_url() -> Option<String> {
+    std::env::var(PG_URL_VAR).ok().filter(|v| !v.is_empty())
+}
+
+/// Schéma neuf portant le miroir DDL nu de `m20261124_000002` pour la seule table
+/// `miryad_events` (avec l'index unique de déduplication) — le banc émet, ne
+/// remet rien : `miryad_event_deliveries` n'est pas créée ici.
+#[cfg(feature = "events")]
+async fn pg_schema_miryad_events(url: &str) -> sea_orm::DatabaseConnection {
+    use sea_orm::ConnectionTrait;
+    let amorçage = sea_orm::Database::connect(url)
+        .await
+        .unwrap_or_else(|err| panic!("connexion PostgreSQL impossible : {err}"));
+    let schema = format!("t_{:016x}", rand::random::<u64>());
+    amorçage
+        .execute_unprepared(&format!("CREATE SCHEMA \"{schema}\""))
+        .await
+        .unwrap_or_else(|err| panic!("création du schéma de test impossible : {err}"));
+    amorçage.close().await.expect("fermeture de l'amorçage");
+    let mut opts = sea_orm::ConnectOptions::new(url.to_string());
+    opts.set_schema_search_path(schema);
+    let db = sea_orm::Database::connect(opts)
+        .await
+        .unwrap_or_else(|err| panic!("pool sur le schéma de test impossible : {err}"));
+    db.execute_unprepared(
+        "CREATE TABLE \"miryad_events\" (\"id\" bigserial NOT NULL, \
+         \"kind\" varchar(128) NOT NULL, \"scope\" varchar(255) NOT NULL, \
+         \"payload\" json NOT NULL, \"created_at\" timestamp with time zone NOT NULL, \
+         \"dedup_key\" varchar(255) NULL, PRIMARY KEY (\"id\"))",
+    )
+    .await
+    .expect("le miroir du DDL de `m20261124_000002` se pose (miryad_events)");
+    db.execute_unprepared(
+        "CREATE INDEX \"ix_miryad_events_created_at\" ON \"miryad_events\" (\"created_at\")",
+    )
+    .await
+    .expect("l'index de created_at se pose");
+    db.execute_unprepared(
+        "CREATE UNIQUE INDEX \"uq_miryad_events_dedup_key\" ON \"miryad_events\" (\"dedup_key\")",
+    )
+    .await
+    .expect("l'index unique de déduplication se pose");
+    db
+}
+
+/// Lecture brute du journal : `(kind, scope, dédup, run_key, issue, déclencheur)`,
+/// dans l'ordre d'écriture.
+#[cfg(feature = "events")]
+async fn lignes_d_evenements(
+    db: &sea_orm::DatabaseConnection,
+) -> Vec<(String, String, String, String, String, String)> {
+    use sea_orm::ConnectionTrait;
+    let lignes = db
+        .query_all_raw(sea_orm::Statement::from_sql_and_values(
+            sea_orm::DbBackend::Postgres,
+            "SELECT kind, scope, dedup_key, payload->>'run_key' AS run_key, \
+             payload->>'outcome' AS outcome, payload->>'trigger' AS declencheur \
+             FROM miryad_events ORDER BY id",
+            [],
+        ))
+        .await
+        .expect("la lecture du journal de test doit réussir");
+    lignes
+        .into_iter()
+        .map(|ligne| {
+            let lire = |col: &str| -> String {
+                ligne
+                    .try_get::<Option<String>>("", col)
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default()
+            };
+            (
+                lire("kind"),
+                lire("scope"),
+                lire("dedup_key"),
+                lire("run_key"),
+                lire("outcome"),
+                lire("declencheur"),
+            )
+        })
+        .collect()
+}
+
+/// Scenario « la fin de run s'émet une fois » (case 16) : un run réussi et un run
+/// en échec, les événements de run configurés → un événement `workflow.run.finished`
+/// par run, de la bonne portée, à la clé de déduplication du run — jamais deux.
+/// Limites consignées dans le bandeau ci-dessus (pas de redémarrage du service en
+/// processus ; portée `-` car `trigger_run` ne porte pas encore le nom — le nom passe
+/// par `RunInput.workflow`, verrouillé en unitaire dans `src/workflow/interpreter.rs`).
+#[cfg(feature = "events")]
+#[tokio::test]
+#[ignore = "exige podman, l'image restate et MIRYAD_TEST_PG_URL (banc d'événements de run)"]
+async fn la_fin_de_run_s_emet_une_fois() {
+    let Some(url) = pg_url() else {
+        eprintln!(
+            "banc sauté : {PG_URL_VAR} absente — l'émission réelle sur `miryad_events` n'est pas exercée"
+        );
+        return;
+    };
+    let db = pg_schema_miryad_events(&url).await;
+    // Événements de run configurés : la cellule `OnceLock` de `src/events/config.rs`,
+    // posée une seule fois dans le processus de test (aucun autre test du fichier ne
+    // configure le journal).
+    let config = miryad_core::events::EventsConfig::new(miryad_core::events::EventKinds::default())
+        .with_run_events(db.clone())
+        .expect("la configuration à événements de run est licite");
+    miryad_core::events::configure(config).expect("`configure` unique dans ce processus de test");
+
+    let stack = Stack::start().await;
+
+    // run réussi, déclenché par un sujet
+    let dag_ok = DagSteps(vec![step("A", &[], "record", json!({ "id": "A" }))]);
+    let cle_ok = stack.send_run(&dag_ok, Some("s-bench")).await;
+    let (statut_ok, corps_ok) = attache_run(&stack.http, &stack.config.ingress_url, &cle_ok).await;
+    assert_eq!(statut_ok, 200, "le run réussi doit aboutir : {corps_ok}");
+
+    // run en échec, sans déclencheur
+    let dag_ko = DagSteps(vec![step("X", &[], "fail", json!({ "id": "X" }))]);
+    let cle_ko = stack.send_run(&dag_ko, None).await;
+    let (statut_ko, corps_ko) = attache_run(&stack.http, &stack.config.ingress_url, &cle_ko).await;
+    assert!(
+        statut_ko >= 400,
+        "l'échec de step doit échouer le run : {statut_ko} {corps_ko}"
+    );
+
+    // ——— un événement par run, de la bonne portée ———
+    let journal = lignes_d_evenements(&db).await;
+    assert_eq!(journal.len(), 2, "exactement deux événements : {journal:?}");
+    let (kind, portée, dédup, run_key, issue, déclencheur) = journal
+        .iter()
+        .find(|(_, _, _, k, _, _)| k == &cle_ok)
+        .cloned()
+        .unwrap_or_else(|| panic!("aucun événement pour le run réussi {cle_ok} : {journal:?}"));
+    assert_eq!(kind, "workflow.run.finished");
+    assert_eq!(
+        portée, "workflow/-/succeeded",
+        "portée du run réussi : {journal:?}"
+    );
+    assert_eq!(dédup, format!("run-finished:{cle_ok}"));
+    assert_eq!(run_key, cle_ok, "la charge utile porte la clé du run");
+    assert_eq!(issue, "succeeded");
+    assert_eq!(déclencheur, "s-bench");
+    let (kind, portée, dédup, run_key, issue, déclencheur) = journal
+        .iter()
+        .find(|(_, _, _, k, _, _)| k == &cle_ko)
+        .cloned()
+        .unwrap_or_else(|| panic!("aucun événement pour le run en échec {cle_ko} : {journal:?}"));
+    assert_eq!(kind, "workflow.run.finished");
+    assert_eq!(
+        portée, "workflow/-/failed",
+        "portée du run en échec : {journal:?}"
+    );
+    assert_eq!(dédup, format!("run-finished:{cle_ko}"));
+    assert_eq!(run_key, cle_ko, "la charge utile porte la clé du run");
+    assert_eq!(issue, "failed");
+    assert_eq!(déclencheur, "", "un run sans déclencheur porte `trigger: null`");
+    assert_eq!(
+        journal
+            .iter()
+            .map(|(_, _, d, _, _, _)| d)
+            .collect::<std::collections::HashSet<_>>()
+            .len(),
+        2,
+        "une seule écriture par run, à sa clé : {journal:?}"
+    );
+}

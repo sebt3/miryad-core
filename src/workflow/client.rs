@@ -196,6 +196,10 @@ pub async fn trigger_run(
             dag: dag.clone(),
             vars: vars.clone(),
             trigger: trigger.map(str::to_string),
+            // Case 16 (2026-11-26) : le nom de la définition n'est pas encore porté par
+            // `trigger_run` (amendement `trigger_run_named` de ./client.sdd à livrer) — `None`,
+            // non écrit, portée `-` de l'événement de fin de run.
+            workflow: None,
         })
         .send()
         .await
@@ -296,6 +300,9 @@ pub(crate) async fn trigger_run_keyed(
             dag: dag.clone(),
             vars: vars.clone(),
             trigger: trigger.map(str::to_string),
+            // Case 16 (2026-11-26) : `None`, non écrit — même raison que dans `trigger_run`,
+            // le nom de la définition sera porté par l'amendement ./client.sdd.
+            workflow: None,
         })
         .send()
         .await
