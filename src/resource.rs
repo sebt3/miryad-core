@@ -13,13 +13,23 @@ use crate::auth::AuthPrincipal;
 /// erreur *de* miryad-core, donc jamais de code `MRD-XXX-NNN` (cette convention identifie un
 /// problème dans le framework, pas une règle métier qui rejette une requête). Le code est libre,
 /// à la charge de l'app ; `None` si elle n'en a pas.
+///
+/// Une panne de base rencontrée par un hook se propage par `?` (via [`From<sea_orm::DbErr>`]) :
+/// elle est conservée dans le champ privé `database`, **jamais** recopiée dans `message`, et se
+/// retrouve par [`HookError::into_database_error`] — qui rend `Err(self)` pour un rejet applicatif.
+/// Le champ privé rend la construction par littéral impossible hors de la crate (rupture assumée
+/// de la 0.5.0) : les constructeurs sont [`HookError::new`] et [`HookError::with_code`].
 #[derive(Debug, Clone)]
 pub struct HookError {
     /// Code applicatif libre, à la charge de l'app — jamais un code `MRD-*` de la crate ;
     /// `None` quand l'app n'a pas de code.
     pub code: Option<String>,
-    /// Message décrivant la règle métier qui rejette l'opération.
+    /// Message décrivant la règle métier qui rejette l'opération — ne porte jamais le texte
+    /// d'un `sea_orm::DbErr`.
     pub message: String,
+    /// Panne de base d'origine, conservée nue quand l'erreur en est une (`From<sea_orm::DbErr>`) ;
+    /// `None` pour une erreur applicative construite par `new` ou `with_code`.
+    database: Option<sea_orm::DbErr>,
 }
 
 impl HookError {
@@ -29,6 +39,7 @@ impl HookError {
         Self {
             code: None,
             message: message.into(),
+            database: None,
         }
     }
 
@@ -39,6 +50,42 @@ impl HookError {
         Self {
             code: Some(code.into()),
             message: message.into(),
+            database: None,
+        }
+    }
+
+    /// Restitue la panne de base conservée par [`From<sea_orm::DbErr>`] : `Ok` du `DbErr` nu si
+    /// l'erreur en vient, `Err` du `HookError` intact sinon — un rejet applicatif n'est pas une
+    /// panne de base et se traite comme tel par la surface.
+    ///
+    /// # Errors
+    ///
+    /// Rend `Ok` du `DbErr` si l'erreur venait d'une panne de base, `Err(self)` sinon.
+    pub fn into_database_error(self) -> Result<sea_orm::DbErr, HookError> {
+        let HookError {
+            code,
+            message,
+            database,
+        } = self;
+        match database {
+            Some(err) => Ok(err),
+            None => Err(HookError {
+                code,
+                message,
+                database: None,
+            }),
+        }
+    }
+}
+
+impl From<sea_orm::DbErr> for HookError {
+    /// Enveloppe une panne de base rencontrée par un hook : `code` à `None`, `message` exactement
+    /// `database error` (jamais le texte du `DbErr`), l'erreur nue conservée dans `database`.
+    fn from(err: sea_orm::DbErr) -> Self {
+        Self {
+            code: None,
+            message: "database error".to_string(),
+            database: Some(err),
         }
     }
 }
@@ -478,6 +525,7 @@ mod tests {
         let literal = HookError {
             code: Some("WIDGET-001".to_string()),
             message: "label must not be empty".to_string(),
+            database: None,
         };
         assert_eq!(literal.code.as_deref(), Some("WIDGET-001"));
     }
@@ -496,6 +544,36 @@ mod tests {
         assert!(rendered.contains("HookError"), "{rendered}");
         assert!(rendered.contains("WIDGET-001"), "{rendered}");
         assert!(rendered.contains("label must not be empty"), "{rendered}");
+    }
+
+    /// `Scenario` « une panne de base d'un hook n'est pas un rejet applicatif » — un `HookError`
+    /// obtenu d'un `DbErr` porte `code` à `None`, un `message` exactement `database error` sans le
+    /// texte de la panne, et rend son `DbErr` par `into_database_error` ; une erreur construite par
+    /// `new` est un rejet applicatif : `into_database_error` rend `Err` du `HookError` intact.
+    #[test]
+    fn database_failure_is_not_an_applicative_rejection() {
+        let db_err = sea_orm::DbErr::Custom("boom".to_string());
+        let from_db = HookError::from(db_err);
+        assert!(from_db.code.is_none());
+        assert_eq!(from_db.message, "database error");
+        assert!(
+            !from_db.message.contains("boom"),
+            "le texte du DbErr ne doit jamais être recopié dans message : {:?}",
+            from_db.message
+        );
+        let restored = from_db.into_database_error();
+        assert!(
+            matches!(&restored, Ok(sea_orm::DbErr::Custom(msg)) if msg == "boom"),
+            "la panne de base doit être rendue intacte : {restored:?}"
+        );
+
+        let rejection = HookError::new("app rule");
+        let kept = rejection.into_database_error().err();
+        assert!(kept.is_some(), "un rejet applicatif n'est pas une panne de base");
+        if let Some(kept) = kept {
+            assert!(kept.code.is_none());
+            assert_eq!(kept.message, "app rule");
+        }
     }
 
     /// `Scenario` « variantes unitaires d'`AccessPolicy` en chaînes JSON » — noms bruts des

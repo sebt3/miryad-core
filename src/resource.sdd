@@ -344,7 +344,9 @@ Tasks:
     Validé 2026-11-14 (batterie complète verte par le primary : 16 combinaisons tests et clippy, fmt ; validation statique inline) : deux méthodes à défaut selon l'amendement, doc de la trait tenant,
     `filter_column()` intact ; deux tests nommés dans ../tests/resource.rs (fixture `document` à quatre colonnes), assertions `matches!` (Column ne dérive pas @PartialEq sous @DeriveColumn — patron déjà en usage dans
     le fichier). La fusion `filter_column` + `filterable_columns` est déportée aux surfaces aval, comme cadré.
-  [ ] Lot correctif C1, case 2 (2026-11-26) : tests d'abord (le `Scenario` neuf), puis ./resource.rs. Aucun autre fichier.
+  [x] Lot correctif C1, case 2 (2026-11-26) : tests d'abord (le `Scenario` neuf), puis ./resource.rs. Aucun autre fichier.
+    Validé 2026-11-26 (synthèse validator PASS après un FAIL d'harnais corrigé : champ privé `database`, `From<DbErr>` au message exactement `database error`, `into_database_error` avec `# Errors` ; test nommé du `Scenario` neuf vert, aucun texte de `DbErr` dans `message` en production ; fmt + clippy `-D warnings` verts sur défaut, `db`, `workflow`, `dashboards`, `triggers`, `--all-features`).
+      [?] Le validator : la fixture `refhooks` de ce fichier (sous `cfg(test)`, antérieure à la case) recopie le texte d'un `DbErr` dans `message` de `HookError::new` — simulation d'une app consommatrice, hors production et hors périmètre de la case. Options : (a) l'assumer comme simulation d'app (retenu) ; (b) l'aligner sur le patron `?`/`From` de l'amendement dans une retouche ultérieure. Choix provisoire : (a), rien touché.
 
 Done when:
   [Amendement 2026-11-11 : quatre `Scenario` s'ajoutent, soit vingt-huit au total, chacun vérifié par au moins un test nommé distinct.]
