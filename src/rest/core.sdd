@@ -637,7 +637,8 @@ Tasks:
     SELECT aurait rendu `Database`, jamais `InvalidQuery` : « aucune ligne lue » prouvé par la technique du fichier ; refus porté par
     le `seen` de `apply_named_filters` (MRD-REST-008), distinct du cas nommé-une-fois licite. Verrou vert d'emblée, consigné comme
     tel (pas une découverte de bug).
-  [ ] Lot correctif C1, case 4 (2026-11-26) : après la case 3. Tests d'abord (le `Scenario` neuf), puis les trois `map_err` de ./core.rs.
+  [x] Lot correctif C1, case 4 (2026-11-26) : après la case 3. Tests d'abord (le `Scenario` neuf), puis les trois `map_err` de ./core.rs.
+    Validé 2026-11-26 (synthèse validator PASS : trois `map_err` en `RestError::from`, zéro construction @RestError::Application en production dans le fichier, ordre du `Must` create intact ; trois tests nommés create/update/delete au rouge d'abord constaté puis verts, preuve de non-écriture par table de référence absente ; fmt + tests + clippy `-D warnings` verts sur défaut, `db`, `mcp`, `--all-features`).
 
 Done when:
   Les `Scenario` de l’amendement du 2026-11-13 (issue #77 : quatre nouveaux, deux amendés) disposent aussi chacun d’un test nommé distinct.
