@@ -33,6 +33,7 @@ Exposes:
 Must:
   `register` refuse avec `DashboardsError::InvalidRegistration` : un nom vide ou de plus de 64 octets, un nom hors `[a-z0-9_-]`, un nom **réservé** (les six de `GENERIC_TYPES`, même avant que
     `with_generic_types` ait été appelée), un nom déjà pris, un schéma que `jsonschema` ne sait pas compiler. Un refus ne modifie pas le registre.
+  Ne résoudre aucune référence externe (`$ref` vers `http`, `https`, `file` ou tout autre document), quelles que soient les features amont activées : un tel schéma rend `InvalidRegistration`.
   Compiler le schéma **une fois**, à l'enregistrement ; `validate_config` ne recompile rien.
   `validate_config` ne rend que des messages fixes : jamais la valeur, jamais le chemin d'erreur de `jsonschema` (il peut citer la valeur).
 
@@ -48,8 +49,10 @@ Depends on:
 Tasks:
   [x] Tests d'abord (un par `Scenario`), puis ./registry.rs.
     Validé 2026-11-24 (implementer + validator GO : 6 tests nommés un par `Scenario`, batterie ciblée `dashboards`/défaut/`--all-features`, `fmt`, `cargo tree` jsonschema verts). ./builtin.rs est venu comme dépendance d'implémentation de @WidgetRegistry.with_generic_types (production seule, sans ses tests inline — case de ./builtin.sdd au cycle suivant, rouge par mutation si le code passe déjà).
-    [?] Résolution de `$ref` dans un schéma d'hôte : la spec ne tranche pas ; mesure validator — `jsonschema` sans `resolve-http`/`resolve-file` sous toutes les combinaisons actuelles, donc un `$ref` distant fait échouer @register sans appel réseau. Choix provisoire : aucun resolveur explicite, comportement laissé aux features résolues. Options : (a) assumer et consigner « pas de `$ref` distant » dans `Must`, (b) épingler un resolveur explicite vide pour rendre l'invariant indépendant des dépendances amont. Recommandation : (b), plus sûr contre une montée de `lymaille`/`vynil-core`.
-    [?] Le `Must` « nom de plus de 64 octets » n'est exercé par aucun `Scenario` ni test (le Scenario des refus ne couvre que déjà-pris/`"Kpi"`/vide/schéma invalide). Choix provisoire : code garde la règle sans test. Option : ajouter un cas `"a" × 65` au Scenario « les refus d'enregistrement laissent le registre intact ». Recommandation : ajouter le cas.
+    Arbitré 2026-11-26 (développeur principal), traité par la retouche du lot 1 (cette spec, `Tasks`) : Résolution de `$ref` dans un schéma d'hôte : la spec ne tranche pas ; mesure validator — `jsonschema` sans `resolve-http`/`resolve-file` sous toutes les combinaisons actuelles, donc un `$ref` distant fait échouer @register sans appel réseau. Choix provisoire : aucun resolveur explicite, comportement laissé aux features résolues. Options : (a) assumer et consigner « pas de `$ref` distant » dans `Must`, (b) épingler un resolveur explicite vide pour rendre l'invariant indépendant des dépendances amont. Recommandation : (b), plus sûr contre une montée de `lymaille`/`vynil-core`.
+    Arbitré 2026-11-26 (développeur principal), traité par la retouche du lot 1 (cette spec, `Tasks`) : Le `Must` « nom de plus de 64 octets » n'est exercé par aucun `Scenario` ni test (le Scenario des refus ne couvre que déjà-pris/`"Kpi"`/vide/schéma invalide). Choix provisoire : code garde la règle sans test. Option : ajouter un cas `"a" × 65` au Scenario « les refus d'enregistrement laissent le registre intact ». Recommandation : ajouter le cas.
+  [ ] Retouche du lot 1 (arbitrée le 2026-11-26), tests d'abord : (1) le schéma d'un type d'hôte se compile avec un résolveur qui refuse toute référence externe (`Must`, `Scenario` « un `$ref` externe est refusé ») — vérifier l'API de résolution
+    dans le source de la version de `jsonschema` résolue ; (2) un nom de 65 octets rejoint les refus du `Scenario` « les refus d'enregistrement laissent le registre intact ».
 
 Done when:
   Les `Scenario` sont verts sur `dashboards` et `--all-features` ; la spec est relue et approuvée avant ./registry.rs.
@@ -83,3 +86,8 @@ Scenario: les six types génériques sont présents et scriptables pour trois d'
   Given `WidgetRegistry::with_generic_types(TimeseriesLimits::default())`
   When `names()` et `is_scriptable()` de chacun sont lus
   Then `names()` vaut les six noms dans l'ordre alphabétique et seuls `bar`, `pie`, `timeseries` sont scriptables
+
+Scenario: un `$ref` externe est refusé
+  Given un schéma d'hôte dont un `$ref` vise `https://example.invalid/s.json`, puis un autre `file:///tmp/s.json`
+  When `register` les reçoit
+  Then les deux rendent `InvalidRegistration`, sans accès réseau ni fichier, et le registre est inchangé ; un `$ref` interne (`#/$defs/x`) reste accepté

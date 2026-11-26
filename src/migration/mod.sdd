@@ -289,7 +289,7 @@ Tasks:
 
   [ ] Amendement 2026-11-24 (`dashboards`) : @migrations ajoute `crate::dashboards::migrations()` en fin de liste sous `#[cfg(feature = "dashboards")]` (paragraphe de `Must` ci-dessus) ; le Scenario « @migrations enregistre exactement les
     entrées internes » gagne l'entrée `m20261124_000001_create_dashboards` sous cette feature. Tests d'abord, puis ./mod.rs. Dépend de ../dashboards/migration.sdd.
-    [?] Effet induit consigné (rappel annoncé par le `[?]` de `../dashboards/mod.sdd`, qui notait que
+    Arbitré 2026-11-26 (développeur principal), traité par la retouche du lot 1 (../dashboards/mod.sdd, `Tasks`) : Effet induit consigné (rappel annoncé par le `[?]` de `../dashboards/mod.sdd`, qui notait que
     cette case consommatrice ne mentionnait pas le retrait de l'`allow(unused_imports)`) : depuis
     l'assemblage, le `pub(crate) use migration::migrations` de `../dashboards/mod.rs` porte un
     `#[allow(unused_imports)]` et le `migrations()` de `../dashboards/migration.rs` un
@@ -303,7 +303,7 @@ Tasks:
     clippy vert sous `dashboards` comme sous `dashboards,lymaille`) ; le `[?]` de `../dashboards/mod.sdd` est fermé en
     conséquence. Le `#[allow(dead_code)]` de `../dashboards/migration.rs`, lui aussi devenu superflu, reste à retirer
     dans un cycle autorisé par cette spec fille — hors du présent périmètre.
-    [?] Second fichier hors `Owns` touché par nécessité (alignement de test seul, contrat inchangé) :
+    Arbitré 2026-11-26 (développeur principal), inscrit au contrat : Second fichier hors `Owns` touché par nécessité (alignement de test seul, contrat inchangé) :
     l'inline de `./m20260930_000001_index_api_tokens_subject.rs` (« la migration suit l'ordre
     d'enregistrement attendu ») codait en dur la fin de liste et devenait rouge sous `dashboards` ;
     l'amendement ajoute le `push` gated et la mention `dashboards` dans le message, sur le modèle
@@ -331,7 +331,7 @@ Tasks:
     Case laissée `[ ]` : la ratification de l'alignement `m20260930_000001` attend Sébastien —
     le validateur confirme (2026-11-25) que le diff est limité au bloc `mod tests` et que le
     contrat de la migration (`up`/`down`) est inchangé.
-    [?] Deux fichiers hors `Owns` touchés par nécessité d'assemblage, retraits autorisés par la
+    Arbitré 2026-11-26 (développeur principal), traité par la retouche du lot 1 (../events/mod.sdd et ../dashboards/mod.sdd, `Tasks`) : Deux fichiers hors `Owns` touchés par nécessité d'assemblage, retraits autorisés par la
     consigne du lot (précédent `21865d8` et fermeture consignée du cycle `dashboards`) : le
     `#[allow(unused_imports)]` du ré-export `migrations` est retiré de `../events/mod.rs` et de
     `../triggers/mod.rs` (consommés hors `cfg(test)` par `crate::events::migrations()` /
@@ -343,7 +343,7 @@ Tasks:
     `../events/migration.sdd`, sur le modèle du `#[allow(dead_code)]` de
     `../dashboards/migration.rs` restant lui aussi à retirer. Le `[?]` des `allows` de
     `../triggers/mod.sdd` est fermé pour ce qui concerne l'assemblage.
-    [?] Second fichier hors `Owns` touché par nécessité (alignement de test seul, contrat
+    Arbitré 2026-11-26 (développeur principal), inscrit au contrat : Second fichier hors `Owns` touché par nécessité (alignement de test seul, contrat
     inchangé) : l'inline de `./m20260930_000001_index_api_tokens_subject.rs` (« la migration suit
     l'ordre d'enregistrement attendu ») codait en dur la fin de liste et devenait rouge sous
     `events` ; l'amendement ajoute les deux `push` gatés et la mention des deux features dans le

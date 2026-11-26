@@ -18,7 +18,7 @@ Exposes:
   `validate_name(name: &str) -> Result<(), TriggersError>` — `InvalidName` (`008`) si le nom est vide, dépasse 128 octets ou contient un caractère de contrôle.
   `validate_source(source_kind: &str, interval_secs: Option<i64>, event_kind: Option<&str>, scope_prefix: Option<&str>) -> Result<(), TriggersError>` — `source_kind` vaut `"schedule"` ou `"event"` (sinon `InvalidSource` `001`) ; `schedule` exige `interval_secs`
     dans `[MIN, MAX]` (`InvalidInterval` `002` hors bornes ou absent) et **aucun** champ d'événement ; `event` exige `event_kind` (un nom de type valide au sens de `../events/model.sdd` `validate_kind_name`), `scope_prefix` optionnel (255 octets au plus, sans caractère de
-    contrôle), et **aucun** `interval_secs` ; tout champ de l'autre source présent est `InvalidSource`.
+    contrôle, sinon `InvalidSource` `001` ; la chaîne vide est acceptée), et **aucun** `interval_secs` ; tout champ de l'autre source présent est `InvalidSource`.
   `slot_of(now_ms: i64, interval_secs: i64) -> i64` — `now_ms / (interval_secs × 1000)` en arithmétique gardée (`checked_*`, jamais de panique ; une entrée invalide rend `0`).
   `schedule_run_key(binding_id: i32, slot: i64) -> String` — `"trg-s{binding_id}-{slot}"` ; `event_run_key(binding_id: i32, event_id: i64) -> String` — `"trg-e{binding_id}-{event_id}"` ; `internal_run_key(name: &str, slot: i64) -> String` — `"trg-i-{name}-{slot}"`.
     Toutes respectent la grammaire d'une clé de run ; un slot ou un identifiant négatif est rendu avec un `n` à la place du `-` (jamais de `--`).
@@ -39,18 +39,18 @@ Tasks:
     Validé 2026-11-25 — synthèse validateur au vert : les six `Scenario` et le témoin du `Must`
     assertent le `Then` (bornes verrouillées, clés à la chaîne, `slot_of` en arithmétique contrôlée,
     variables de gabarit déterministes), fonctions pures sans horloge ni base.
-      [?] `scope_prefix` hors bornes (plus de 255 octets, caractère de contrôle) : la spec ne
+      Arbitré 2026-11-26 (développeur principal), inscrit au contrat : `scope_prefix` hors bornes (plus de 255 octets, caractère de contrôle) : la spec ne
           nomme pas de code, l'erreur attendue de la source est `InvalidSource` ; choix
           provisoire : `001`, cohérent avec « tout champ de l'autre source est InvalidSource ».
           Option alternative : `008` (`InvalidName`). Recommandation : `001`.
-      [?] `scope_prefix` vide (`Some("")`) : accepté par le choix provisoire (aucune borne ne
+      Ratifié 2026-11-26 (développeur principal) : `scope_prefix` vide (`Some("")`) : accepté par le choix provisoire (aucune borne ne
           l'exclut, et « optionnel » porte l'absent) ; option : le refuser comme le préfixe
           trop long. Recommandation : accepter, `None` et `Some("")` filtrent pareil.
-      [?] ordre des contrôles de `validate_source` quand deux violations coexistent (mélange
+      Ratifié 2026-11-26 (développeur principal) : ordre des contrôles de `validate_source` quand deux violations coexistent (mélange
           de champs et intervalle hors bornes) : le mélange (`001`) est vérifié avant
           l'intervalle (`002`) ; le Scenario ne teste pas la coexistence. Recommandation :
           garder cet ordre, la grammaire de la source précède ses bornes.
-      [?] wording des messages fixes de `./error.rs` portés par les rejets de ces fonctions :
+      Ratifié 2026-11-26 (développeur principal) : wording des messages fixes de `./error.rs` portés par les rejets de ces fonctions :
           voir le `[?]` de ./error.sdd (anglais minimal).
 
 Done when:

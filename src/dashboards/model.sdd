@@ -51,7 +51,7 @@ Depends on:
 Tasks:
   [x] Tests d'abord (un par `Scenario`), puis ./model.rs.
     Validé 2026-11-24 (implementer + validator GO : 4 tests nommés un par `Scenario`, batterie ciblée `dashboards`/défaut/`--all-features`, `fmt` et contrôles `cargo tree` ts-rs verts).
-    [?] Derives des types hors `Layout`/`Widget` non chiffrées dans `Exposes` : imposées par les Scenarios (`PartialEq` pour les `assert_eq!`) ou par le rôle d'export (`Serialize`/`Deserialize`/`TS`) ; `Copy` sur `Kind`/`Origin` est le seul dérive que rien n'impose textuellement. Choix provisoire : les derives homogènes actuelles. Options : chiffrer les derives complètes dans `Exposes`, ou retirer `Copy`. Recommandation : assumer les derives actuelles sans chiffrage.
+    Ratifié 2026-11-26 (développeur principal) : Derives des types hors `Layout`/`Widget` non chiffrées dans `Exposes` : imposées par les Scenarios (`PartialEq` pour les `assert_eq!`) ou par le rôle d'export (`Serialize`/`Deserialize`/`TS`) ; `Copy` sur `Kind`/`Origin` est le seul dérive que rien n'impose textuellement. Choix provisoire : les derives homogènes actuelles. Options : chiffrer les derives complètes dans `Exposes`, ou retirer `Copy`. Recommandation : assumer les derives actuelles sans chiffrage.
 
 Done when:
   Les `Scenario` sont verts sur `dashboards` et `--all-features` ; la spec est relue et approuvée avant ./model.rs.

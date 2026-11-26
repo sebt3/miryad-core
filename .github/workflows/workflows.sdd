@@ -132,7 +132,7 @@ Scenario: régression sur une feature isolée
 Scenario: clippy sur toutes les features
   Given la suppression de `src/graphql/**` (2026-10-19), plus aucun site clippy gelé
   When la CI tourne sur un push vers `main` ou sur un tag `v*`
-  Then un job clippy cible `--all-features` en plus des neuf autres combinaisons et bloque le merge
+  Then un job clippy cible `--all-features` en plus des autres combinaisons de la batterie et bloque le merge
     en cas d'avertissement
 
 Scenario: tag désaligné

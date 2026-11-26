@@ -39,11 +39,12 @@ Tasks:
           -- triggers::migration -- --ignored`. Choix provisoire : la consigne de cycle
           (« saut tracé + `[?]` ») ; le `[x]` de la case attend une exécution réelle sous
           PostgreSQL, à la main du validator ou en CI.
-      [?] le verrou du registre (`migrations_rend_une_entree_nommee`) porte sur un `Must` sans
+          Arbitré 2026-11-26 (développeur principal) : le banc se joue avant la livraison, sur le code quasi final.
+      Ratifié 2026-11-26 (développeur principal) : le verrou du registre (`migrations_rend_une_entree_nommee`) porte sur un `Must` sans
           `Scenario` et passe d'emblée — le comportement verrouillé (une entrée, le nom exact)
           est posé avec le fichier, sans comportement manquant à montrer en rouge ; signalé
           sans autre conséquence.
-      [?] l'assemblage dans `/src/migration/mod.rs` (fin de liste, après les entrées `events`)
+      Soldé de fait, constaté le 2026-11-26 : l'assemblage dans `/src/migration/mod.rs` (fin de liste, après les entrées `events`)
           est hors du périmètre de `./migration.sdd` — tâche à part de `/src/migration/mod.sdd`,
           comme pour `events` et `dashboards` ; le `#[allow(dead_code)]` de `migrations()` le
           porte, commentaire à la ligne, même forme que `../events/migration.rs`.

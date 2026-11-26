@@ -58,16 +58,19 @@ Tasks:
       (retenu, seul conforme au protocole « un seul poseur » de l'en-tête) ; (b) second `#[test]`
       poseur sous `--ignored` (contredit le protocole). Recommandation : valoir (a) et exécuter le
       scénario avant clôture.
-      `[?]` **DDL nu en attendant ./migration.rs** : la migration du module n'est pas close (pas de
+          Arbitré 2026-11-26 (développeur principal) : le banc se joue avant la livraison, sur le code quasi final.
+      Arbitré 2026-11-26 (développeur principal), traité par la retouche du lot 1 (cette spec, `Tasks`) : **DDL nu en attendant ./migration.rs** : la migration du module n'est pas close (pas de
       `migration::migrations()` nommable) ; le scénario transactionif pose `miryad_events` par un DDL
       nu miroir du `Must` « up pose » de ./migration.sdd. Choix provisoire : le miroir, ce scénario
       n'éprouve aucune migration ; basculer sur `migration::migrations()` au cycle de ./migration.sdd.
       Options : (a) miroir (retenu) ; (b) attendre ./migration.sdd (bloque le scénario). Recommandation
       : (a), bascule consignée au cycle de la migration.
-      `[?]` **Permetteurs de ./config.rs devenus utilisés** : `kinds()`, `limits()` et `current()`
+      Arbitré 2026-11-26 (développeur principal), traité par la retouche du lot 1 (./mod.sdd, `Tasks`) : **Permetteurs de ./config.rs devenus utilisés** : `kinds()`, `limits()` et `current()`
       portent un `#[allow(dead_code)]` « appelants à venir (./emit.sdd) » ; ./emit.rs est cet appelant,
       les attributs sont désormais superflus mais ./config.rs est hors du périmètre de ./emit.sdd.
       Choix provisoire : ne pas y toucher ; les retirer à la validation du cycle de ./dispatch.sdd.
+  [ ] Retouche du lot 1 (arbitrée le 2026-11-26), dans /tests/events_config.rs (modifiable pour cette case) : le scénario transactionnel PostgreSQL pose les tables par le `Migrator` public de la crate au lieu d'un DDL recopié. Il reste sauté
+    avec trace quand `MIRYAD_TEST_PG_URL` est absente.
 
 Done when:
   Les `Scenario` sont verts sur `events` et `--all-features` ; la spec est relue et approuvée avant ./emit.rs.

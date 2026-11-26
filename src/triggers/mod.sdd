@@ -40,12 +40,12 @@ Tasks:
     l'`Exposes`, deux témoins complets, doc cohérente. Case laissée `[ ]` : le `[?]` des quatorze
     `allow(dead_code)` devenus consommés (quatre dans `/src/workflow/client.rs`, dix dans ./config.rs,
     commentaire « appelants à venir » périmé) est dû — cycle de retrait à programmer.
-      [?] la déclaration `#[cfg(feature = "triggers")] pub mod triggers;` est posée dans
+      Soldé de fait, constaté le 2026-11-26 : la déclaration `#[cfg(feature = "triggers")] pub mod triggers;` est posée dans
           `/src/lib.rs` dès le premier commit (scaffolding compilable, mêmes conditions que le
           précédent `events`, commit `d13b057`) ; la tâche d'amendement de `/src/lib.sdd`
           (doc de crate, `all_features_surface` nommant les deux modules) reste un cycle à part.
           Choix provisoire : déclaration seule, sans amender la doc de crate.
-        [?] `allows` devenus consommés, non retirés ici hors du périmètre `Owns` de cette spec :
+        Arbitré 2026-11-26 (développeur principal), traité par la retouche du lot 1 (./mod.sdd, `Tasks`) : `allows` devenus consommés, non retirés ici hors du périmètre `Owns` de cette spec :
             quatre `#[allow(dead_code)]` de `/src/workflow/client.rs` (`status` de
             `IngressSendResponse`, `KeyedRun`, `valider_cle_run`, `trigger_run_keyed`) —
             consommés depuis ./consumer.rs ; six à dix `#[allow(dead_code)]` des accesseurs et de
@@ -55,10 +55,12 @@ Tasks:
             L'état réel vérifié : ./error.rs ne porte plus aucun `allow` (`to_hook_error`
             consommé au cycle entity) ; ./entity.rs, ./model.rs, ./consumer.rs et ./schedule.rs
             n'en portent aucun.
-        [?] `#[allow(dead_code)]` de ./migration.rs et `#[allow(unused_imports)]` du ré-export
+        Soldé de fait, constaté le 2026-11-26 : `#[allow(dead_code)]` de ./migration.rs et `#[allow(unused_imports)]` du ré-export
             `migrations` ici restent nécessaires et justifiés : la tâche d'assemblage de
             `/src/migration/mod.sdd` est `[ ]` (amendement 2026-11-24) — même forme que
             `../events/mod.rs`, à retirer au clos de cette case.
+  [ ] Retouche du lot 1 (arbitrée le 2026-11-26) : retirer les `#[allow(dead_code)]` superflus de ./config.rs et de /src/workflow/client.rs (`status`, `KeyedRun`, `valider_cle_run`, `trigger_run_keyed`), avec leurs commentaires « à venir ».
+    Ces deux fichiers sont modifiables pour cette seule case. Aucun changement de comportement. Un item qui reste mort sous une combinaison de `/tooling.sdd` (consommateur présent sous une autre feature seulement) porte `#[cfg_attr(not(feature = "…"), allow(dead_code))]` avec un commentaire à jour, jamais un `allow` inconditionnel.
 
 Done when:
   Le témoin compile sous `triggers` et `--all-features` ; la spec est relue et approuvée avant ./mod.rs.

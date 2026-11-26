@@ -20,6 +20,7 @@ References:
 Exposes:
   `InternalBinding` — `pub struct`, champs privés, `InternalBinding::new(name: &str, interval_secs: i64, dag: DagSteps) -> Result<Self, TriggersError>` puis `with_vars(self, vars: serde_json::Map<String, serde_json::Value>) -> Self` (`#[must_use]`) :
     `InvalidRegistration` (`006`) si `name` n'est pas `[a-z0-9-]`, 1 à 48 octets, ou si `interval_secs` est hors `[MIN_INTERVAL_SECS, MAX_INTERVAL_SECS]`. `Clone`, `Debug` manuel (nom et intervalle seulement : jamais le DAG ni les variables).
+  Accesseurs `pub(crate)` d'`InternalBinding` : `name()`, `interval_secs()`, `dag()`, `vars()`.
   `TriggersConfig` — `pub struct`, champs privés, `TriggersConfig::new(workflow: WorkflowConfig, http: reqwest::Client) -> Self` puis `with_internal(self, binding: InternalBinding) -> Result<Self, TriggersError>` (`006` si le nom est déjà pris) et
     `with_sync_interval_secs(self, secs: u64) -> Self` (`#[must_use]`, défaut `30`). `Clone`, `Debug` manuel. Accesseurs `pub(crate)` : `workflow()`, `http()`, `internal()`, `internal_named(&str)`, `sync_interval_secs()`.
   `configure(config: TriggersConfig) -> Result<(), TriggersError>` — pose la cellule ; second appel : `AlreadyConfigured` (`005`), sans changement ; `sync_interval_secs == 0` : `InvalidRegistration`. `pub(crate) fn current() -> Result<&'static TriggersConfig, TriggersError>` — `NotConfigured` (`004`) avant.
@@ -45,15 +46,15 @@ Tasks:
     d'`internal_run_key` par la grammaire de clé (le point demandé est clos). Case laissée `[ ]` :
     le `[?]` des accesseurs `InternalBinding` à remonter à l'`Exposes` et la correction du
     commentaire « appelants à venir » (devenu consommé) sont à ratifier au clos.
-        [?] la déclaration `pub mod config;` est posée dans `./mod.rs` comme échafaudage de ce
+        Soldé de fait, constaté le 2026-11-26 : la déclaration `pub mod config;` est posée dans `./mod.rs` comme échafaudage de ce
             cycle (même mécanisme que le scaffolding `253b768`) ; les ré-exports plats restent la
             tâche de ./mod.sdd. Choix provisoire : déclaration seule.
-        [?] `InternalBinding` expose quatre accesseurs `pub(crate)` (`name`, `interval_secs`,
+        Arbitré 2026-11-26 (développeur principal), inscrit au contrat : `InternalBinding` expose quatre accesseurs `pub(crate)` (`name`, `interval_secs`,
             `dag`, `vars`) que l'`Exposes` ne nomme pas (seuls ceux de `TriggersConfig` y sont) —
             `./schedule.sdd` les exige au tir. Sans effet sur la surface publique (champs privés
             préservés, `Debug` manuel inchangé). Option : les remonter à l'`Exposes`.
             Recommandation : les nommer à l'`Exposes` au clos.
-        [?] accesseurs `pub(crate)` et `current` portés avec `#[allow(dead_code)]` (commentaire
+        Arbitré 2026-11-26 (développeur principal), traité par la retouche du lot 1 (./mod.sdd, `Tasks`) : accesseurs `pub(crate)` et `current` portés avec `#[allow(dead_code)]` (commentaire
             citant cette spec) : premiers consommateurs en ./consumer.sdd et ./schedule.sdd ;
             à retirer là où ils deviennent consommés, hors périmètre de ce cycle.
 

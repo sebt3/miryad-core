@@ -325,7 +325,7 @@ Tasks:
     Validé 2026-11-25 (synthèse validateur au vert : déclarations en place, lignes du tableau
     conformes aux implications du `Cargo.toml`, tests de surface mordants — anti-vacuité du piège
     dashboards corrigée — `all_features_surface` nommant les deux ; commit `dbda08b`).
-    [?] Le `Done when` de cette spec dit « exactement treize `Scenario` » ; la spec en porte quinze
+    Arbitré 2026-11-26 (développeur principal), inscrit au contrat : Le `Done when` de cette spec dit « exactement treize `Scenario` » ; la spec en porte quinze
         depuis les amendements 2026-10-06 et 2026-10-19, non répercutés. Corriger le compte du
         `Done when` à la prochaine main éditoriale sur cette spec.
     État 2026-11-25 (implementer) : les deux déclarations gated étaient déjà posées (`d13b057`
@@ -343,10 +343,9 @@ Tasks:
     plus `--all-features`. Case laissée `[ ]` : le passage à `[x]` relève de `spec-dd` après
     synthèse `validator`.
 Done when:
-  La spec porte exactement treize `Scenario` (douze originaux, un pour l'amendement @workflow du
-    2026-09-23) et est validée par au moins treize tests nommés et distincts, un par scenario, dont
+  Chaque `Scenario` de la spec est validé par au moins un test nommé distinct, dont
     la correspondance est listée dans `Tasks` ; les scenario traduisibles en tests Rust passent sur
-    chaque combinaison de la matrice de features (les huit de /tooling.sdd) ; `cargo doc` ne
+    chaque combinaison de la matrice de features (celles de /tooling.sdd) ; `cargo doc` ne
     rapporte aucun lien intra-doc non résolu sur les combinaisons de `/tooling.sdd` ; @query et
     @HookError sont documentés conformément aux décisions de Sébastien ; la spec est approuvée par
     Sébastien.

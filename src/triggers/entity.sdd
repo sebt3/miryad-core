@@ -47,7 +47,7 @@ Tasks:
     mise à jour, immuabilité source_kind prouvée, déclarations de surface lues à l'identique,
     aucune seconde copie des règles de ./model.rs. Écart assumé : banc SQLite mémoire + Migrator
     au lieu de MockDatabase (les hooks font deux lectures réelles), précédent `src/auth/token.rs`.
-      [?] le `Task` mentionne `MockDatabase` ; les hooks de ce contrat **lisent** la base
+      Ratifié 2026-11-26 (développeur principal) : le `Task` mentionne `MockDatabase` ; les hooks de ce contrat **lisent** la base
           (contrôle (4) : `miryad_users.subject` puis la table des définitions) — une file vide
           de `MockDatabase` ne peut pas y répondre. Choix provisoire : banc SQLite en mémoire
           monté par le `Migrator` de la crate (précédent `src/auth/token.rs`, mêmes raisons que
@@ -61,15 +61,16 @@ Tasks:
           traduirait ce rejet en 422 (422 au lieu d'un 500 pour une panne de base) ; option :
           le contrat de `rest/core` mérite un `[!]` séparé. Recommandation : assumer et traiter
           la traduction de `DbErr` dans les hooks au niveau `resource.sdd`.
-      [?] principal sans ligne `miryad_users` au contrôle (4) : rendu `UnknownWorkflow` (`003`),
+          Arbitré 2026-11-26 (développeur principal) : une panne de base dans un hook rend un vrai 500 (variante interne de @HookError, cause journalisée, erreur de base en MCP) ; ouvert jusqu'à l'écriture de la tâche corrective (/src/resource.sdd, surfaces REST et MCP).
+      Ratifié 2026-11-26 (développeur principal) : principal sans ligne `miryad_users` au contrôle (4) : rendu `UnknownWorkflow` (`003`),
           seule variante du `Raises` de la spec qui couvre « aucune définition pour ce
           propriétaire » — `UnknownOwner` (`011`) est réservé au tir par l'`Exposes` de
           `./error.sdd`. Choix provisoire : `003`.
-      [?] `before_update` : les contrôles de forme (1)-(3) et l'immuabilité de `source_kind`
+      Ratifié 2026-11-26 (développeur principal) : `before_update` : les contrôles de forme (1)-(3) et l'immuabilité de `source_kind`
           portent sur la valeur fusionnée ; la spec énonce les contrôles puis l'immuabilité —
           en cas de double violation (source inconnue **et** changée), choix provisoire : le
           rejet de forme (`001`) prime, comme à la création. Recommandation : garder cet ordre.
-      [?] détail d'écriture : le contrôle de forme s'exécute à l'appel du hook (avant le
+      Ratifié 2026-11-26 (développeur principal) : détail d'écriture : le contrôle de forme s'exécute à l'appel du hook (avant le
           `await` de la lecture de définition), la signature `impl Future + Send` du contrat
           rendant `async fn` impossible et `clippy::manual_async_fn` exigeant un énoncé avant
           le bloc `async` — observable inchangé (le rejet précède toute écriture).

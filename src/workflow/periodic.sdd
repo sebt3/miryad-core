@@ -69,11 +69,12 @@ Tasks:
       cassé dans l'environnement (« current system boot ID differs from cached boot ID » ; le
       message demande la suppression de `/run/user/1000/containers` et `/run/user/1000/libpod/tmp`
       — nettoyage de l'état d'autrui, non tenté sans arbitrage). Les cinq scénarios restent donc
+          Arbitré 2026-11-26 (développeur principal) : le banc se joue avant la livraison, sur le code quasi final.
       `[ ]` (Done when : « exécutés sur le banc » non satisfait). Choix provisoire : banc lancé à
       la clôture du lot après ce nettoyage (`cargo test --no-default-features --features workflow
       --test workflow_periodic -- --ignored`). Options : (a) banc au clos du lot (retenu) ;
       (b) nettoyage et exécution dans un cycle dédié. Recommandation : (a).
-      `[!]` **Contradiction de specs approuvées sur `MRD-WORKFLOW-007`** (constat `validator` du
+      Arbitré 2026-11-26 (développeur principal) : option (a), la clause de ./error.sdd est élargie. Constat soldé : **Contradiction de specs approuvées sur `MRD-WORKFLOW-007`** (constat `validator` du
       2026-11-25) : `./error.sdd` (arbitré 2026-09-29) dit `InvalidConfig` « construit
       **exclusivement** par ./client.rs » et « rendu exclusivement par @WorkflowConfig::validate,
       appelée en tête de @client::register_deployment et de @client::trigger_run » ; cette spec
@@ -83,7 +84,7 @@ Tasks:
       d'entrée (./client.rs et ./periodic.rs) ; (b) variante neuve pour les refus de préfixe/clé.
       Trancher avant toute évolution du domaine ; rien n'est faux dans le code, ce sont les specs
       qui se contredisent.
-      `[?]` **Ligne `pub mod periodic;` posée à mi-parcours de l'amendement de `/src/workflow/mod.sdd`** :
+      Soldé de fait, constaté le 2026-11-26 : **Ligne `pub mod periodic;` posée à mi-parcours de l'amendement de `/src/workflow/mod.sdd`** :
       prescrite par son `Exposes` (amendement 2026-11-24) dont la tâche `[ ]` réclame aussi les
       quatre ré-exports plats et le test de chemins plats — à boucler au cycle d'`/src/workflow/mod.sdd`,
       pas depuis ce commit. Choix provisoire : ne rien ajouter ici.

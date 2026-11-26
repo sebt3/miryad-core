@@ -14,7 +14,7 @@ References:
 
 Exposes:
   `NewEvent` — `pub struct { kind: String, scope: String, payload: serde_json::Value }` ; `Clone`, `Debug`, `PartialEq`. `kind` : un type déclaré (`./config.sdd`) ; `scope` : la clé de la chose concernée (`feeds/42`) ; `payload` : un objet JSON.
-  `validate_kind_name(name: &str) -> Result<(), EventsError>` — `InvalidKindName` (`002`) sauf si le nom a 2 à 4 segments séparés par `.`, chacun `[a-z0-9_]+`, 128 octets au plus (`feeds.entry.created`, `workflow.run.finished`).
+  `validate_kind_name(name: &str) -> Result<(), EventsError>` — `InvalidKindName` (`002`) sauf si le nom a 2 à 4 segments séparés par `.`, chacun `[a-z0-9_]+`, le nom entier faisant 128 octets au plus (`feeds.entry.created`, `workflow.run.finished`).
   `validate_scope(scope: &str) -> Result<(), EventsError>` — `InvalidScope` (`004`) si la portée est vide, dépasse 255 octets ou contient un caractère de contrôle.
   `validate_payload(payload: &serde_json::Value, max_bytes: usize) -> Result<(), EventsError>` — `PayloadInvalid` (`003`) si la valeur n'est pas un objet JSON ou si sa forme sérialisée dépasse `max_bytes`.
 
@@ -30,11 +30,11 @@ Tasks:
       énoncé (grammaire exacte : nom entier ≤ 128 octets, 2..=4 segments `[a-z0-9_]`,
       portée vide/> 255/contrôle refusés, payload objet et taille bornée), `NewEvent` conforme
       à `Exposes`, zéro écart, batteries ciblées vertes.
-      [?] model.sdd — « chacun `[a-z0-9_]+`, 128 octets au plus » : la limite se lit-elle par
+      Arbitré 2026-11-26 (développeur principal), inscrit au contrat : model.sdd — « chacun `[a-z0-9_]+`, 128 octets au plus » : la limite se lit-elle par
           segment ou sur le nom entier ? Choix provisoire : sur le nom entier, seul lecture
           compatible avec le `Scenario` (le nom de 129 octets testé a des segments de 64
           octets, valides pris isolément). Recommandation : confirmer le nom entier.
-      [?] model.sdd — `NewEvent` ne dérive que `Clone`, `Debug`, `PartialEq` (rien de plus
+      Ratifié 2026-11-26 (développeur principal) : model.sdd — `NewEvent` ne dérive que `Clone`, `Debug`, `PartialEq` (rien de plus
           n'est listé à `Exposes`) ; choix provisoire : pas de `Serialize`/`Deserialize` ici.
           Options : les dériver maintenant, ou attendre `./emit.sdd` qui décide de la mise en
           base. Recommandation : attendre, `NewEvent` n'est pas la forme stockée.

@@ -36,7 +36,7 @@ Must not:
     cette fonction).
 
 Raises:
-  `DashboardsError` : `001`..`009`, `012`, `014`.
+  `DashboardsError` : `001`..`009`, `012`, `014` ; `024` : branche de garde inatteignable (échec de sérialisation de types datés simples).
 
 Depends on:
   ./config.sdd, ./registry.sdd, ./model.sdd, ./error.sdd, @serde_json (mesure de taille).
@@ -44,10 +44,11 @@ Depends on:
 Tasks:
   [x] Tests d'abord (un par `Scenario` ; les scénarios qui posent la cellule de ./config.sdd s'exécutent dans un processus dédié, `/tests/dashboards_config.rs`, rattaché à ./config.sdd), puis ./validate.rs.
     Validé 2026-11-24 (implementer + validator GO : ordre 0..9 lu au source, premier manqué seul rendu ; 8 tests un par `Scenario` + un test additionnel de @validate_screen ; batterie ciblée `dashboards`/défaut/`--all-features` et `fmt` verts). Protocole appliqué pour le fichier partagé : le binaire garde UN seul @test et les scénarios à pose sont des fonctions nommées appelées en séquence après la pose unique.
-    [?] Protocole du fichier de test partagé : les scénarios à pose de ./validate.sdd, ./output.sdd et ./resolve.sdd vivent dans /tests/dashboards_config.rs, propriété de ./config.sdd, comme fonctions d'un même @test (le `Must` « une pose par processus » l'impose). Choix provisoire : fonctions nommées séquentielles, pas de second @test. Option : un binaire par spec avec pose (impossible — un seul fichier nommé par la spec). Recommandation : assumer le protocole, c'est la seule lecture satisfaisante de la règle des orphelins de cellule.
-    [?] Le Scenario « une définition standard passe, bornes réglées par l'hôte » (3 puis 2) est exercé par la voie interne @validate_with sur deux configs construites sans pose — @validate_definition ne peut être appelé deux fois avec des bornes différentes (cellule posable une fois) ; le branchement @validate_definition → @config::current est prouvé par les scénarios du binaire. Choix provisoire : cette double preuve. Recommandation : assumer.
-    [?] @serialized_body_len rend `Internal` (`024`) sur un échec de sérialisation que rien ne peut atteindre (types datés simples), le `Must` anti-panic fermant toute autre sortie. `Raises` de la présente spec ne déclare pas `024`. Choix provisoire : branche de garde conservée. Recommandation : consigner « `024` branche de garde inatteignable » dans `Raises` au prochain amendement de la spec (édition réservée au développeur principal).
-    [?] Constat validator hors contrat : les codes `003` et `005` seuls ne sont exercés par aucun Scenario. Choix provisoire : rien ajouter ; option : un Scenario « type inconnu sous la borne de nombre » et « identifiant dupliqué ». Recommandation : les ajouter au prochain amendement.
+    Ratifié 2026-11-26 (développeur principal) : Protocole du fichier de test partagé : les scénarios à pose de ./validate.sdd, ./output.sdd et ./resolve.sdd vivent dans /tests/dashboards_config.rs, propriété de ./config.sdd, comme fonctions d'un même @test (le `Must` « une pose par processus » l'impose). Choix provisoire : fonctions nommées séquentielles, pas de second @test. Option : un binaire par spec avec pose (impossible — un seul fichier nommé par la spec). Recommandation : assumer le protocole, c'est la seule lecture satisfaisante de la règle des orphelins de cellule.
+    Ratifié 2026-11-26 (développeur principal) : Le Scenario « une définition standard passe, bornes réglées par l'hôte » (3 puis 2) est exercé par la voie interne @validate_with sur deux configs construites sans pose — @validate_definition ne peut être appelé deux fois avec des bornes différentes (cellule posable une fois) ; le branchement @validate_definition → @config::current est prouvé par les scénarios du binaire. Choix provisoire : cette double preuve. Recommandation : assumer.
+    Arbitré 2026-11-26 (développeur principal), inscrit au contrat : @serialized_body_len rend `Internal` (`024`) sur un échec de sérialisation que rien ne peut atteindre (types datés simples), le `Must` anti-panic fermant toute autre sortie. `Raises` de la présente spec ne déclare pas `024`. Choix provisoire : branche de garde conservée. Recommandation : consigner « `024` branche de garde inatteignable » dans `Raises` au prochain amendement de la spec (édition réservée au développeur principal).
+    Arbitré 2026-11-26 (développeur principal), traité par la retouche du lot 1 (cette spec, `Tasks`) : Constat validator hors contrat : les codes `003` et `005` seuls ne sont exercés par aucun Scenario. Choix provisoire : rien ajouter ; option : un Scenario « type inconnu sous la borne de nombre » et « identifiant dupliqué ». Recommandation : les ajouter au prochain amendement.
+  [ ] Retouche du lot 1 (arbitrée le 2026-11-26), dans /tests/dashboards_config.rs (modifiable pour cette case) : prouver le `Scenario` « un type inconnu et un identifiant dupliqué ont leur code ».
 
 Done when:
   Les `Scenario` sont verts sur `dashboards` et `--all-features` ; la spec est relue et approuvée avant ./validate.rs.
@@ -91,3 +92,8 @@ Scenario: avant configuration l'erreur est typée
   Given un processus où ./config.sdd n'est pas posée
   When `validate_definition` est appelée
   Then elle rend `NotConfigured` (`012`), sans défaut implicite
+
+Scenario: un type inconnu et un identifiant dupliqué ont leur code
+  Given une définition sous la borne de nombre portant un widget de type inconnu, puis une définition portant deux widgets de même identifiant
+  When `validate_definition` est appelée sur chacune
+  Then la première rend `003` et la seconde `005`

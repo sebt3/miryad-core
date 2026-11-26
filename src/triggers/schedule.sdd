@@ -23,6 +23,7 @@ Exposes:
     `subject` du propriétaire, lire la définition `(owner_id, workflow_name)`, lancer avec `schedule_run_key(id, slot)` et `schedule_vars`. Le créneau est `slot_of(maintenant, intervalle)`.
   `sync_chains(db: &DatabaseConnection) -> Result<u32, TriggersFailure>` — `start_periodic` pour chaque liaison interne et chaque liaison de données `schedule` `enabled` ; rend le nombre de chaînes démarrées (ou confirmées). Un échec de démarrage d'une chaîne est journalisé et **n'interrompt pas** les autres.
   `start_triggers(config: &WorkflowConfig, http: &reqwest::Client) -> Result<(), WorkflowError>` — `start_periodic(config, http, "triggers:sync")`, idempotent, à appeler au démarrage de chaque réplique ; la synchronisation démarre le reste.
+  Coutures `pub(crate)` `interval_avec`, `tick_avec` (configuration `Option<&TriggersConfig>`) et `sync_chains_avec` : les surfaces publiques lisent `current()` puis les appellent.
 
 Must:
   Un tick qui échoue (`RunRejected` `009`, `DefinitionUnavailable` `010`, `UnknownOwner` `011`, `DbErr`) est journalisé (`tracing::error!`, clé et code seulement) et **ne rompt pas** la chaîne : le tick ne rend rien (`PeriodicJob::tick`), la replanification est déjà faite par `periodic`.
@@ -60,24 +61,26 @@ Tasks:
             `#[ignore]` inline n'a été posé faute de harnais Restate nomable ici ; la preuve est
             reportée sur le cycle de `/src/workflow/periodic.sdd`. À nommer dans une tâche de
             cette spec ou à rattacher explicitement.
-        [?] coutures internes `interval_avec` / `tick_avec` / `sync_chains_avec` (configuration
+            Arbitré 2026-11-26 (développeur principal) : le banc se joue avant la livraison, sur le code quasi final.
+        Arbitré 2026-11-26 (développeur principal), inscrit au contrat : coutures internes `interval_avec` / `tick_avec` / `sync_chains_avec` (configuration
             en paramètre, `Option<&TriggersConfig>` pour les deux premières) : les surfaces
             publiques sont la lecture de `current()` suivie de l'appel des coutures — même
             protocole que ./consumer.sdd (cellule du processus de test, voir
             `/tests/triggers_config.rs`). Recommandation : ratifier, ou nommer les coutures à
             l'`Exposes`.
-        [?] un échec de `start_periodic` dans `sync_chains` est journalisé sous le code
+        Ratifié 2026-11-26 (développeur principal) : un échec de `start_periodic` dans `sync_chains` est journalisé sous le code
             `MRD-TRIGGERS-009` (`RunRejected`) avec la clé seulement : la spec nomme un code
             distinct nulle part pour le démarrage de chaîne. Option : `012` (Interne).
             Recommandation : `009`, le même signal d'ingress.
-        [?] `sync_chains` sans configuration posée journalise `004` et rend `Ok(0)` — la spec ne
+        Ratifié 2026-11-26 (développeur principal) : `sync_chains` sans configuration posée journalise `004` et rend `Ok(0)` — la spec ne
             contracte ce cas ni dans `Raises` (seulement `Db`) ni dans un `Scenario`. Option :
             `Err(Invalid(NotConfigured))`, hors `Raises` écrit. Recommandation : `Ok(0)` +
             journal, conforme à « les autres échecs sont journalisés ».
         [?] `interval` d'une clé `{id}` sur `DbErr` rend `None` (la chaîne s'arrête ; la
             synchronisation la réarmera au prochain cycle, DSD `DEC-6`) — la spec ne tranche pas
             entre `None` et un intervalle de repli.
-        [?] relâchement de créneau : les tests comparent la clé à `slot_of(maintenant)` ou
+            Arbitré 2026-11-26 (développeur principal) (DSD `miryad-core/triggers#FR-7`) : une erreur de base n'arrête pas la chaîne et ne repousse pas son échéance d'un intervalle ; ouvert jusqu'à l'écriture de la tâche corrective.
+        Ratifié 2026-11-26 (développeur principal) : relâchement de créneau : les tests comparent la clé à `slot_of(maintenant)` ou
             `slot_of(maintenant)+1` (un tick et son assertion peuvent chevaucher la frontière
             de créneau) ; la détermination de la clé elle-même est prouvée par ./model.sdd.
 

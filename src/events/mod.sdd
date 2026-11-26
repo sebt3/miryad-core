@@ -53,13 +53,13 @@ Tasks:
       `events` (825 tests, 4 ignorés) tests et clippy `-D warnings`, défaut (605 en lib, toutes
       crates d'intégration au vert) et `--all-features` (1820, 21 ignorés) tests et clippy, `cargo fmt
       --check` vert, `specdd lint` 0 erreur.
-      `[!]` **Deux ré-exports de l'`Exposes` impossibles à écrire** — ÉTEINT 2026-11-25 :
+      Soldé de fait, constaté le 2026-11-26 : **Deux ré-exports de l'`Exposes` impossibles à écrire** — ÉTEINT 2026-11-25 :
       ./periodic.rs livré par son propre cycle, `EventsDispatcher` et `start_dispatcher` existent
       dans ./dispatch.rs ; ce fichier les ré-exporte à plat et le témoin les nomme (type et
       valeur). La case reste `[ ]` : sa clôture relève du cycle de ./dispatch.sdd (banc PG) et du
       `validator`. Historique : les noms n'étaient ni ré-exportés ni nommés (option (a) —
       attendre ./periodic.rs — retenue, leur `pub use` rendait la compilation impossible).
-      `[?]` **Forme de la preuve du Scenario « aucune surface applicative »** : le `Then` dit
+      Ratifié 2026-11-26 (développeur principal) : **Forme de la preuve du Scenario « aucune surface applicative »** : le `Then` dit
       « les routes REST et les outils MCP de la crate sont énumérés » — une énumération à blanc
       exigerait de monter l'app (base, routeur complet). Choix provisoire : preuve structurelle —
       `src/rest/` et `src/mcp/` sont l'intégralité du montage des surfaces et aucune de leurs
@@ -67,12 +67,14 @@ Tasks:
       devra y écrire une ligne, que le test signale. Options : (a) scan structurel (retenu —
       précédent `src/lymaille/identity.rs`) ; (b) énumération runtime par montage d'un routeur
       de test (coûteux, n'apporte que le même `Then`).
-      `[?]` **Trou dans l'aiguille « tables » de la preuve structurelle** (constat `validator` du
+      Arbitré 2026-11-26 (développeur principal), traité par la retouche du lot 1 (cette spec, `Tasks`) : **Trou dans l'aiguille « tables » de la preuve structurelle** (constat `validator` du
       2026-11-25) : le motif est `miryad_events` ; une ligne de SQL brut citant
       `miryad_event_deliveries` (sans le `s`) sans chemin `crate::events` frapperait les trois
       aiguilles à vide. Passer le motif à `miryad_event` (préfixe commun) boucherait le trou.
       Choix provisoire : garder `miryad_events`, corriger au prochain touché du fichier.
-
+  [ ] Retouche du lot 1 (arbitrée le 2026-11-26) : (1) retirer les `#[allow(dead_code)]` superflus de ./config.rs et ./migration.rs, avec leurs commentaires « appelants à venir » ; (2) ne garder qu'un bloc de doc de module en tête de
+    ./delivery.rs ; (3) dans la preuve structurelle de ./mod.rs, le motif `miryad_events` devient `miryad_event` (il couvre aussi `miryad_event_deliveries`). ./config.rs, ./migration.rs et ./delivery.rs sont
+    modifiables pour cette seule case. Aucun changement de comportement. Un item qui reste mort sous une combinaison de `/tooling.sdd` (consommateur présent sous une autre feature seulement) porte `#[cfg_attr(not(feature = "…"), allow(dead_code))]` avec un commentaire à jour, jamais un `allow` inconditionnel.
 
 Done when:
   Le témoin compile sous `events` et `--all-features` ; la spec est relue et approuvée avant ./mod.rs.

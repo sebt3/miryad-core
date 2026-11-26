@@ -57,7 +57,7 @@ Tasks:
     d'un demandeur… »). Batterie ciblée verte (fmt, `dashboards,lymaille`, `dashboards` seul,
     défaut, `--all-features` — tests et clippy `-D warnings` un build à la fois) ; synthèse
     validator à relancer par l'orchestrateur avant clôture définitive.
-    [?] L'empreinte `script_hash` de la `CacheKey` n'est pas contractée par ./cache.sdd (seule sa
+    Ratifié 2026-11-26 (développeur principal) : L'empreinte `script_hash` de la `CacheKey` n'est pas contractée par ./cache.sdd (seule sa
         variation l'est) : choix du hasheur standard de la bibliothèque std (`DefaultHasher`,
         stabilité intra-processus seulement — le cache n'est jamais persisté, ./cache.sdd `Must
         not`). Options : fnv ou sha2 (déjà au graphe par `db`) si une stabilité inter-processus
@@ -65,7 +65,7 @@ Tasks:
     [x] La citation de /tests/dashboards_config.rs en `References` de cette spec, restée à la main
         du `spec-dd` : ajoutée le 2026-11-25 (binaire à propriétaire unique `../config.sdd`,
         protocole d'extension de son en-tête).
-    [?] Le fil de « l'abandon d'un demandeur » exerce l'abandon par `select!` puis abandon du futur
+    Ratifié 2026-11-26 (développeur principal) : Le fil de « l'abandon d'un demandeur » exerce l'abandon par `select!` puis abandon du futur
         épinglé (le Scenario ne dit pas comment l'hôte abandonne) ; le cache garantit que
         l'inscription est retirée au drop du futur d'attente, quelle que soit la voie d'abandon.
         Recommandation : conserver ce fil, borné par garde-fou de 30 s côté test.

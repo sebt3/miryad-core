@@ -30,7 +30,7 @@ Tasks:
       Validé 2026-11-25 — synthèse validateur au vert : clé composite `event_id`+`consumer` sans
       auto_increment prouvée, trois colonnes exactes et table `miryad_event_deliveries`, batteries
       ciblées vertes.
-      [?] Défaut cosmétique relevé par le validateur : le bloc de doc de module est dupliqué en tête de
+      Arbitré 2026-11-26 (développeur principal), traité par la retouche du lot 1 (./mod.sdd, `Tasks`) : Défaut cosmétique relevé par le validateur : le bloc de doc de module est dupliqué en tête de
           ./delivery.rs (deux formulations côte à côte). Choix provisoire : purge à la prochaine main sur
           le fichier, sans commit dédié.
 
