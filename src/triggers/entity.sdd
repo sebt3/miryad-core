@@ -67,7 +67,8 @@ Tasks:
           `await` de la lecture de définition), la signature `impl Future + Send` du contrat
           rendant `async fn` impossible et `clippy::manual_async_fn` exigeant un énoncé avant
           le bloc `async` — observable inchangé (le rejet précède toute écriture).
-  [ ] Lot correctif C1, case 5 (2026-11-26) : après la case 2. Tests d'abord (le `Scenario` neuf), puis les deux lectures de ./entity.rs.
+  [x] Lot correctif C1, case 5 (2026-11-26) : après la case 2. Tests d'abord (le `Scenario` neuf), puis les deux lectures de ./entity.rs.
+    Validé 2026-11-26 (synthèse validator PASS : les deux lectures de @refuser_definition_non_possedee propagent le `DbErr` nu par `?` (From de la case 2), zéro texte de driver en production, rejets applicatifs et @Raises intacts ; deux tests nommés dont preuve de non-vacuité par table supprimée ; fmt + tests + clippy `-D warnings` verts sur `triggers`, défaut, `--all-features`). Le `[?]` « `DbErr` de lecture dans le hook » est soldé de fait par la chaîne des cases 2 à 5 (constat validator).
 
 Done when:
   Les `Scenario` sont verts sur `triggers` et `--all-features` ; la spec est relue et approuvée avant ./entity.rs.

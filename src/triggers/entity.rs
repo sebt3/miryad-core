@@ -172,8 +172,8 @@ fn refuser_forme_effective(active: &ActiveModel, existing: Option<&Model>) -> Re
 /// trouvée — utilisateur absent du compte du principal ou définition d'un autre propriétaire —
 /// rend `UnknownWorkflow` (`003`) ; le code 011 (`UnknownOwner`) est réservé au tir, la
 /// présente lecture étant une écriture (./entity.sdd `Raises`). Un `DbErr` de lecture n'est
-/// jamais recodé : il traverse nu dans un `HookError` sans code, la signature du hook ne
-/// permettant pas d'autre passe-plat (voir les `Tasks` de ./entity.sdd).
+/// jamais recodé ni copié dans le message : il traverse nu par `From<sea_orm::DbErr>` pour
+/// `HookError` (./entity.sdd `Must not`, amendement 2026-11-26).
 async fn refuser_definition_non_possedee<C>(
     db: &C,
     principal: &AuthPrincipal,
@@ -185,8 +185,7 @@ where
     let utilisateur = user::Entity::find()
         .filter(user::Column::Subject.eq(principal.subject.as_str()))
         .one(db)
-        .await
-        .map_err(|err| HookError::new(err.to_string()))?;
+        .await?;
     let Some(utilisateur) = utilisateur else {
         return Err(to_hook_error(&TriggersError::UnknownWorkflow));
     };
@@ -194,8 +193,7 @@ where
         .filter(definition::Column::Name.eq(workflow_name))
         .filter(definition::Column::OwnerId.eq(utilisateur.id))
         .one(db)
-        .await
-        .map_err(|err| HookError::new(err.to_string()))?;
+        .await?;
     if possedee.is_none() {
         return Err(to_hook_error(&TriggersError::UnknownWorkflow));
     }
@@ -310,6 +308,7 @@ mod tests {
     use sea_orm::ActiveValue::Set;
     use sea_orm::ActiveValue::Unchanged;
     use sea_orm::ColumnTrait as _;
+    use sea_orm::ConnectionTrait as _;
     use sea_orm::Database;
     use sea_orm::DatabaseConnection;
     use sea_orm::EntityName as _;
@@ -645,5 +644,67 @@ mod tests {
             vec!["id", "name", "created_at"],
             "les colonnes triables sont Id, Name, CreatedAt"
         );
+    }
+
+    /// Retire la table des définitions de la base de fixture : la lecture de définition du
+    /// contrôle (4) tombe alors sur une panne de base (« table manquante »).
+    async fn without_definitions_table(db: &DatabaseConnection) {
+        db.execute_unprepared("DROP TABLE miryad_workflow_definitions")
+            .await
+            .expect("la table des définitions se retire de la base de test");
+    }
+
+    /// Vérifie qu'un `HookError` rendu par une lecture est une panne de base nue :
+    /// `into_database_error` rend `Ok` et le message ne cite ni table ni texte de driver
+    /// (`Must not` de ./entity.sdd, amendement 2026-11-26).
+    fn assert_panne_de_base_nue(err: crate::resource::HookError) {
+        assert!(err.code.is_none(), "pas de code applicatif sur une panne de base");
+        let message = err.message.clone();
+        assert!(
+            !message.contains("miryad_workflow_definitions"),
+            "le message ne cite pas la table : {message}"
+        );
+        assert!(
+            !message.contains("no such table"),
+            "le message ne cite pas le texte du driver : {message}"
+        );
+        assert!(
+            err.into_database_error().is_ok(),
+            "le HookError porte le DbErr nu : {message}"
+        );
+    }
+
+    /// Scenario « une panne de base à la lecture de la définition n'est pas un rejet de la
+    /// liaison » : table des définitions absente, `before_create` rend une erreur de base
+    /// (`into_database_error` rend `Ok`), jamais un rejet `trigger_invalid`.
+    #[tokio::test]
+    async fn scenario_une_panne_de_base_a_la_lecture_de_la_definition_nest_pas_un_rejet_de_la_liaison() {
+        let db = db_fixture().await;
+        without_definitions_table(&db).await;
+        let resultat = Entity::before_create(
+            &db,
+            active_avec("liaison", "schedule", Some(60), None, "ma-def", json!({})),
+            &principal(),
+        )
+        .await
+        .expect_err("la table des définitions manquante fait échouer la lecture");
+        assert_panne_de_base_nue(resultat);
+    }
+
+    /// Volet `before_update` de la case 5 : l'autre lecture des mêmes lignes de contrôle (4)
+    /// propage le même `DbErr` nu lors d'une panne de base sur la table des définitions.
+    #[tokio::test]
+    async fn panne_de_base_en_mise_a_jour_propage_le_db_err_nu() {
+        let db = db_fixture().await;
+        without_definitions_table(&db).await;
+        let resultat = Entity::before_update(
+            &db,
+            existing_schedule().into_active_model(),
+            &existing_schedule(),
+            &principal(),
+        )
+        .await
+        .expect_err("la table des définitions manquante fait échouer la lecture");
+        assert_panne_de_base_nue(resultat);
     }
 }
