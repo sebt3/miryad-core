@@ -3,6 +3,72 @@
 Format inspiré de [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). L'API reste
 instable avant `1.0` : un changement de version mineure peut être cassant.
 
+## [0.5.0] — 2026-11-23
+
+Migration sur `lymaille` 0.4.0 et `vynil-core` 0.10.0 (DSD `miryad-core/lymaille#DEC-32`), plus le fil Matrix vérifié.
+
+### Ruptures
+
+- **`lymaille` 0.4** (au lieu de 0.3, feature `ts-rs` conservée) et **`vynil-core` 0.10.0** (au lieu de 0.9.1). Les types de `lymaille`
+  vus par l'hôte changent : une définition d'agent ne porte plus aucun droit (`AgentDefinition::modules`, `Grants` et leurs dérivés
+  disparaissent, `toolsets` devient `toolset_restriction` pour un sous-agent). Les lignes d'agents qui portaient un champ `modules`
+  l'ignorent en lecture ; aucune reprise de données (feature `lymaille` jamais déployée).
+- **Capacités brutes et toolsets de présentation** : `resources`, les `HostModule` de l'application et les modules MCP montés
+  entrent dans un registre `Capabilities` construit à l'assemblage ; un LLM n'y accède que par un toolset qui les nomme en
+  dépendance. Le droit d'accorder une capacité (`check_grants`) se contrôle désormais sur les **dépendances d'un toolset** (à la sauvegarde
+  d'un toolset privé, puis à l'assemblage) et non plus sur la définition d'un agent. `ScriptGrants` garde sa forme `{ toolsets, modules }`.
+- **Migrations `miryad_lymaille_*`** : une cinquième migration, `m20261122_000001_lymaille_toolset_provenance` (colonnes `managed_by`,
+  `managed_version`, `managed_digest` sur `catalog_toolsets`), est ajoutée en fin de liste (`lymaille` : de quatre à onze entrées selon les features).
+- **Matrix `send` en fil** : une racine de fil introuvable rend `EventNotFound` avant l'envoi (au lieu d'un envoi sans vérification).
+
+### Ajouts
+
+- **`lymaille`** : `ensure_toolset` — publication par l'hôte des toolsets du catalogue (création, rejeu sans effet, mise à jour sur version
+  supérieure, lignes modifiées ou non gérées préservées), sur le modèle de `ensure_agent`.
+- Sous-agents du workflow (`subagent_step`) assemblés sur `Capabilities` et `Presentation`.
+
+### Corrections
+
+- **`lymaille`** : le contrôle des droits lit la clé `dependencies` d'un toolset ; un préfixe de mauvaise casse (`g_…`/`h_…`) rend
+  `InvalidDefinition` ; les hooks des agents privés ne contrôlent plus de droits.
+- **`auth`** : le test du callback de login bornait `Max-Age` à l'envers (course de frontière de seconde, intermittent) ; test seul, aucun changement de comportement.
+
+### Documentation
+
+- Les liens rustdoc vers des items privés sont convertis en texte (cycle I8, `workflow` et `lymaille`) ; limite documentée du rafraîchissement
+  de jeton dans `matrix::import_session`.
+
+### Limites connues
+
+- Les relais des features amont (`lymaille-prometheus`, `lymaille-loki`, `lymaille-embedder`, `lymaille-feeds`, `DEC-33`) sont **reportés** à une version suivante.
+- Les tests d'intégration Restate `#[ignore]` (conditions `when` et exports, #84/#85) n'ont jamais tourné contre un vrai `restate-server`.
+
+## [0.4.1] — 2026-11-18
+
+Livraison de #84 à #87 et solde des reliquats de #86, #91 et #105.
+
+### Ruptures
+
+- **`matrix-sdk` 0.19** (au lieu de 0.18, feature `matrix`) : la feature `matrix` implique `rustls` (provider `ring`) ; `McpError` est `#[non_exhaustive]`
+  (un `match` exhaustif côté appelant doit prévoir un bras par défaut).
+- **`matrix::Sender`** : `send` prend un paramètre `relation: Option<&MessageRelation>` et le trait gagne `edit` ; toute implémentation et tout appelant sont à adapter.
+
+### Ajouts
+
+- **`workflow`** : condition d'exécution `when` d'un step (prédicat structuré, propagation aux dépendants, `run_if_skipped`, #84) ;
+  exports nommés des steps, lisibles dans `when` au-delà des dépendances directes (#85) ; `matrix_edit` (`MatrixEditStep`) et relation de `matrix_send`
+  (`thread_root`, `thread_latest`, `reply_to`, #87).
+- **`mcp`** : outils applicatifs de l'hôte (`AppTool`, `register_tool`, collisions de noms, `tools/list` et dispatch, #86) ; refus au `register` des colonnes
+  filtrables hors types (#105) ; dépendance `jsonschema` sous la feature `mcp`.
+- **`matrix`** : fil, réponse et édition (`MessageRelation`, `send`, `edit`, `recent_messages` avec `thread_root` et `in_reply_to`, variantes `EventNotFound` et `NotAuthor`).
+- **`lymaille`** : dérives TypeScript des quatre corps de session et agent optionnel ; les quatre `.ts` des corps entrent dans `export_typescript` (#72).
+
+### Corrections
+
+- **`lymaille`** : les fichiers `.ts` des `Model` sont nommés `<Entité>Model` (plus de collision de casse, #93) ; `!new` sans contexte résolvable ne ferme plus la session.
+- **`openapi`** : schéma nommé d'après `resource_name` quand le `Model` garde le nom par défaut (#92).
+- **Dépendances** : `quinn-udp` 0.5.16 et `rustix` 1.1.6 (RUSTSEC-2026-0538, RUSTSEC-2026-0486) ; trois ignores d'audit retirés.
+
 ## [0.4.0] — 2026-11-16
 
 Livraison des besoins de l'intégration vanyline (cadrage #83 : #26, #70 à #82).
