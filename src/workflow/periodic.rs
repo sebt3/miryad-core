@@ -24,21 +24,45 @@ use crate::workflow::error::WorkflowError;
 use crate::workflow::error::classify_transport_error;
 
 /// La tâche récurrente branchée sur l'horloge (`./periodic.sdd`, `Exposes`) : `prefix()` route
-/// les clés (avant le premier `:`) ; `interval(key)` rend le délai avant le prochain tick —
-/// `None` **arrête la chaîne** (liaison supprimée ou désactivée) ; `tick(key)` est le travail,
-/// reçu avec la clé **entière**. `tick` ne rend aucune erreur : une erreur est journalisée par
-/// la tâche elle-même.
+/// les clés (avant le premier `:`) ; `interval(key, …)` rend le délai avant le prochain tick —
+/// `Ok(None)` **arrête la chaîne** (liaison supprimée ou désactivée), `Err` si la réponse est
+/// momentanément inconnue ; `tick(key, due_ms)` est le travail de l'échéance `due_ms`
+/// (millisecondes UTC), reçu avec la clé **entière**. Une erreur définitive est journalisée par
+/// la tâche, qui rend alors `Ok`.
 #[async_trait]
 pub trait PeriodicJob: Send + Sync + 'static {
     /// Préfixe de clé servi par la tâche : `[a-z0-9-]`, sans `:` (`"events"`, `"triggers"`, …).
     fn prefix(&self) -> &'static str;
 
-    /// Délai avant le prochain tick de cette clé ; `None` pour arrêter la chaîne.
-    async fn interval(&self, key: &str) -> Option<Duration>;
+    /// Délai avant le prochain tick de cette clé ; `Ok(None)` pour arrêter la chaîne.
+    ///
+    /// # Errors
+    ///
+    /// [`JobUnavailable`] si la réponse est momentanément inconnue (base ou Restate
+    /// indisponibles) : l'horloge relit plus tard, la chaîne n'est pas rompue.
+    async fn interval(&self, key: &str) -> Result<Option<Duration>, JobUnavailable>;
 
-    /// Le travail d'un tick. Ne rend rien : les erreurs sont journalisées par la tâche.
-    async fn tick(&self, key: &str);
+    /// Le travail de l'échéance `due_ms` (millisecondes UTC).
+    ///
+    /// # Errors
+    ///
+    /// [`JobUnavailable`] demande de rejouer **ce même** tick ; une erreur définitive est
+    /// journalisée par la tâche, qui rend `Ok`.
+    async fn tick(&self, key: &str, due_ms: i64) -> Result<(), JobUnavailable>;
 }
+
+/// « le travail ne peut pas être décidé ou mené maintenant » (`./periodic.sdd`, `Exposes`) —
+/// base ou Restate indisponibles : l'horloge réessaie, la chaîne n'est jamais rompue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct JobUnavailable;
+
+impl std::fmt::Display for JobUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("periodic work unavailable now, retry later")
+    }
+}
+
+impl std::error::Error for JobUnavailable {}
 
 /// Le registre préfixe → tâche ([`PeriodicJob`]) utilisé par l'objet `Periodic` pour router une
 /// clé. `Clone` : chaque liaison d'endpoint partage le même registre.
@@ -91,17 +115,32 @@ impl PeriodicJobs {
 /// La clé d'état Restate de l'objet : l'instant du prochain tick, en millisecondes UTC (`i64`).
 const ETAT_PROCHAINE_ECHEANCE: &str = "next_due_ms";
 
+/// La clé d'état Restate : l'intervalle courant de la chaîne, en millisecondes (`u64`) — lu par
+/// `start` pour décider `Keep` ou `Arm` (`./periodic.sdd`, `Must`).
+const ETAT_INTERVALLE: &str = "interval_ms";
+
+/// La clé d'état Restate : la génération de la chaîne (`u64`). Elle ne décroît jamais et
+/// n'est jamais effacée : chaque `run` reçoit sa génération et ignore les appels périmés.
+const ETAT_GENERATION: &str = "generation";
+
 /// Marge d'incertitude sur la vie d'une chaîne (`./periodic.sdd`, `Must` de `start`) : une
 /// échéance dépassée de plus d'une minute signale une chaîne suspendue (DSD `triggers#OI-1`),
 /// à réarmer.
 const MARGE_VIVANTE_MS: i64 = 60_000;
 
+/// Plafond d'un intervalle ramené en `i64` : au-delà (réalité de banc exclue), l'arithmétique
+/// sature à `i64::MAX` — l'échéance reste dans le futur, la replanification reprend plus tard.
+fn millis_i64(d: u64) -> i64 {
+    i64::try_from(d).unwrap_or(i64::MAX)
+}
+
 /// Longueur maximale d'une clé d'objet acceptée par [`start_periodic`], en octets.
 const MAX_CLE_OCTETS: usize = 128;
 
-/// L'objet virtuel Restate `Periodic` (`./periodic.sdd`) : clé = identifiant de tâche, deux
-/// handlers sans entrée — `start` (armement idempotent) et `run` (tick et replanification).
-/// Servi par l'hôte sur son propre endpoint, comme `DagInterpreter`.
+/// L'objet virtuel Restate `Periodic` (`./periodic.sdd`) : clé = identifiant de tâche, `start`
+/// sans entrée et `run` d'entrée `generation: u64` (les appels d'une génération périmée
+/// n'ont aucun effet : jamais deux chaînes). Servi par l'hôte sur son propre endpoint, comme
+/// `DagInterpreter`.
 pub struct Periodic {
     jobs: PeriodicJobs,
 }
@@ -116,53 +155,92 @@ impl Periodic {
 
 #[restate_sdk::object(name = "Periodic", client_visibility = "pub(crate)")]
 impl Periodic {
-    /// Arme la chaîne si elle n'est pas déjà vivante : échéance présente à moins d'une minute →
-    /// rien ; échéance absente ou dépassée de plus d'une minute (chaîne suspendue) → armer sur
-    /// l'`interval` courant de la tâche. Idempotent : deux appels ne créent qu'une chaîne.
-    #[handler]
+    /// Arme la chaîne selon [`plan_start`] : vivante de même intervalle → rien ; `interval`
+    /// `None` → arrêt (génération + 1) s'il existait un état, rien sinon ; sinon (absente,
+    /// suspendue, intervalle différent) → armement de la génération suivante. Idempotent : deux
+    /// appels ne créent qu'une chaîne.
+    #[handler(invocation_retry_policy(
+        max_attempts = 4294967295,
+        max_interval = "60s",
+        on_max_attempts = "pause"
+    ))]
     async fn start(&self, ctx: ObjectContext<'_>) -> Result<(), HandlerError> {
         let cle = ctx.key();
-        let echeance = ctx.get::<i64>(ETAT_PROCHAINE_ECHEANCE).await?;
-        let maintenant = ctx.run(heure_journalisee).await?;
-        if let Some(echeance) = echeance
-            && maintenant < echeance.saturating_add(MARGE_VIVANTE_MS)
-        {
-            return Ok(());
-        }
+        let etat = lire_etat(&ctx).await?;
         match tache_vers(&self.jobs, cle) {
-            Some(job) => match job.interval(cle).await {
-                None => ctx.clear(ETAT_PROCHAINE_ECHEANCE),
-                Some(intervalle) => armer(&ctx, maintenant, intervalle),
-            },
-            None => ctx.clear(ETAT_PROCHAINE_ECHEANCE),
+            Some(job) => {
+                // Les deux valeurs qui décident des commandes journalisées viennent du journal.
+                let maintenant = ctx.run(heure_journalisee).await?;
+                let intervalle_ms = {
+                    let job = Arc::clone(job);
+                    let cle = cle.to_owned();
+                    ctx.run(move || intervalle_journalise(job, cle)).await?
+                };
+                appliquer_plan(&ctx, plan_start(&etat, intervalle_ms, maintenant));
+            }
+            None => arreter_chaine(&ctx),
         }
         Ok(())
     }
 
-    /// Un tick : `interval` `None` arrête la chaîne (état effacé) ; sinon **replanification
-    /// d'abord** (état + `send_after`), puis `tick` — un `tick` qui panique est rattrapé et
-    /// journalisé, `run` rend toujours `Ok` : un échec du travail ne rompt jamais la chaîne.
-    #[handler]
-    async fn run(&self, ctx: ObjectContext<'_>) -> Result<(), HandlerError> {
+    /// Un tick de la génération `generation` : appel périmé → rien ; `interval` `None` → arrêt ;
+    /// sinon **replanification d'abord** (état, `send_after` vers `run(generation)`), **puis**
+    /// `tick(key, due)` — `due` est l'échéance servie, lue de l'état. Un [`JobUnavailable`] du
+    /// tick fait rendre une erreur retentable : Restate rejoue le handler, le journal redonne
+    /// les mêmes décisions et le même `due` ; une panique est rattrapée et vaut `Ok`.
+    #[handler(invocation_retry_policy(
+        max_attempts = 4294967295,
+        max_interval = "60s",
+        on_max_attempts = "pause"
+    ))]
+    async fn run(&self, ctx: ObjectContext<'_>, generation: u64) -> Result<(), HandlerError> {
         let cle = ctx.key();
-        match tache_vers(&self.jobs, cle) {
-            Some(job) => match job.interval(cle).await {
-                None => ctx.clear(ETAT_PROCHAINE_ECHEANCE),
-                Some(intervalle) => {
-                    let maintenant = ctx.run(heure_journalisee).await?;
-                    armer(&ctx, maintenant, intervalle);
-                    tick_a_l_abri(Arc::clone(job), cle.to_owned()).await;
-                }
-            },
-            None => ctx.clear(ETAT_PROCHAINE_ECHEANCE),
+        let etat = lire_etat(&ctx).await?;
+        if etat.generation != generation {
+            return Ok(());
         }
+        let Some(due) = etat.next_due_ms else {
+            return Ok(());
+        };
+        let Some(job) = tache_vers(&self.jobs, cle) else {
+            arreter_chaine(&ctx);
+            return Ok(());
+        };
+        let intervalle_ms = {
+            let job = Arc::clone(job);
+            let cle = cle.to_owned();
+            ctx.run(move || intervalle_journalise(job, cle)).await?
+        };
+        let Some(intervalle_ms) = intervalle_ms else {
+            arreter_chaine(&ctx);
+            return Ok(());
+        };
+        let maintenant = ctx.run(heure_journalisee).await?;
+        ctx.set(
+            ETAT_PROCHAINE_ECHEANCE,
+            maintenant.saturating_add(millis_i64(intervalle_ms)),
+        );
+        ctx.object_client::<PeriodicClient>(ctx.key())
+            .run(generation)
+            .send_after(Duration::from_millis(intervalle_ms));
+        tick_a_l_abri(Arc::clone(job), cle.to_owned(), due).await?;
         Ok(())
     }
 }
 
-/// Routage de la clé vers sa tâche, avec la trace d'avertissement du `Must` « jamais de boucle
-/// sur une clé orpheline » : une clé dont le préfixe n'a pas de tâche enregistrée arrête la
-/// chaîne (état effacé par l'appelant) et journalise l'avertissement.
+/// Les trois valeurs d'état de la chaîne (`Must` de `./periodic.sdd`). Génération absente : `0`
+/// — toute génération armée est strictement positive, un `run` reçu sans chaîne armée est donc
+/// périmé.
+async fn lire_etat(ctx: &ObjectContext<'_>) -> Result<ChainState, HandlerError> {
+    Ok(ChainState {
+        next_due_ms: ctx.get::<i64>(ETAT_PROCHAINE_ECHEANCE).await?,
+        interval_ms: ctx.get::<u64>(ETAT_INTERVALLE).await?,
+        generation: ctx.get::<u64>(ETAT_GENERATION).await?.unwrap_or(0),
+    })
+}
+
+/// Routage de la clé vers sa tâche, avec la trace d'avertissement du `Must` « une clé dont le
+/// préfixe n'a pas de `PeriodicJob` enregistrée arrête la chaîne et journalise un avertissement ».
 fn tache_vers<'a>(jobs: &'a PeriodicJobs, cle: &str) -> Option<&'a Arc<dyn PeriodicJob>> {
     let trouvee = jobs.job_for(cle);
     if trouvee.is_none() {
@@ -174,21 +252,41 @@ fn tache_vers<'a>(jobs: &'a PeriodicJobs, cle: &str) -> Option<&'a Arc<dyn Perio
     trouvee
 }
 
-/// Armer : poser `next_due_ms = maintenant + d` puis `send_after(d)` vers `run` du même objet
-/// (`Must` de `./periodic.sdd`). L'arithmétique sature (`i64::MAX`) : une échéance hors plage
-/// reste dans le futur — la replanification reprend plus tard, jamais avant l'heure.
-fn armer(ctx: &ObjectContext<'_>, maintenant: i64, intervalle: Duration) {
-    ctx.set(
-        ETAT_PROCHAINE_ECHEANCE,
-        maintenant.saturating_add(millisecondes(intervalle)),
-    );
-    ctx.object_client::<PeriodicClient>(ctx.key())
-        .run()
-        .send_after(intervalle);
+/// Arrêter la chaîne : échéance et intervalle effacés. La génération survit (`Must` : elle
+/// n'est jamais effacée) et rend périmés les `run` déjà programmés.
+fn arreter_chaine(ctx: &ObjectContext<'_>) {
+    ctx.clear(ETAT_PROCHAINE_ECHEANCE);
+    ctx.clear(ETAT_INTERVALLE);
 }
 
-/// Arme la chaîne `key` de l'objet `Periodic` : `POST {ingress_url}/Periodic/{key}/start`, corps
-/// vide ; idempotent, à appeler au démarrage de chaque réplique.
+/// Appliquer la décision de [`plan_start`] : `Keep` ne touche rien ; `Arm` pose les trois
+/// valeurs d'état puis `send_after(d)` vers `run(generation)` ; `Stop` pose la génération
+/// suivante et efface échéance et intervalle.
+fn appliquer_plan(ctx: &ObjectContext<'_>, plan: StartPlan) {
+    match plan {
+        StartPlan::Keep => {}
+        StartPlan::Arm {
+            generation,
+            next_due_ms,
+            interval_ms,
+        } => {
+            ctx.set(ETAT_GENERATION, generation);
+            ctx.set(ETAT_PROCHAINE_ECHEANCE, next_due_ms);
+            ctx.set(ETAT_INTERVALLE, interval_ms);
+            ctx.object_client::<PeriodicClient>(ctx.key())
+                .run(generation)
+                .send_after(Duration::from_millis(interval_ms));
+        }
+        StartPlan::Stop { generation } => {
+            ctx.set(ETAT_GENERATION, generation);
+            arreter_chaine(ctx);
+        }
+    }
+}
+
+/// Arme la chaîne `key` de l'objet `Periodic` : `POST {ingress_url}/Periodic/{key}/start/send`,
+/// corps vide, **sans attendre** la fin du handler (fire-and-forget Restate) ; idempotent, à
+/// appeler au démarrage de chaque réplique.
 ///
 /// # Errors
 ///
@@ -206,7 +304,7 @@ pub async fn start_periodic(
     valider_cle(key)?;
     config.validate()?;
     let reponse = http
-        .post(format!("{}/Periodic/{}/start", config.ingress_url, key))
+        .post(format!("{}/Periodic/{}/start/send", config.ingress_url, key))
         .send()
         .await
         .map_err(classify_transport_error)?;
@@ -239,24 +337,34 @@ fn valider_cle(cle: &str) -> Result<(), WorkflowError> {
     )))
 }
 
-/// Le `tick` de `job` exécuté sur une tâche tokio dédiée, sa panique rattrapée par la `JoinError`
-/// et journalisée (clé seulement) : `run` peut rendre `Ok` quoi qu'il arrive (`Must` de
-/// `./periodic.sdd`). `restate-sdk` sert ses handlers sur tokio (`http_server`) ; le rattrapage
-/// n'a pas de courant porteur hors runtime tokio.
-async fn tick_a_l_abri(job: Arc<dyn PeriodicJob>, cle: String) {
+/// Le `tick` de `job` pour l'échéance `due_ms`, exécuté sur une tâche tokio dédiée, sa panique
+/// rattrapée par la `JoinError` et journalisée (clé seulement) : jamais de boucle de reprise sur
+/// une panique (`Must` de `./periodic.sdd`). `restate-sdk` sert ses handlers sur tokio
+/// (`http_server`) ; le rattrapage n'a pas de courant porteur hors runtime tokio.
+async fn tick_a_l_abri(job: Arc<dyn PeriodicJob>, cle: String, due_ms: i64) -> Result<(), JobUnavailable> {
     let cle_pour_trace = cle.clone();
-    let jointure = tokio::spawn(async move {
-        job.tick(&cle).await;
-    });
+    let jointure = tokio::spawn(async move { job.tick(&cle, due_ms).await });
     match jointure.await {
-        Ok(()) => {}
+        Ok(rendu) => rendu,
         Err(erreur) if erreur.is_panic() => {
             tracing::error!(key = %cle_pour_trace, "periodic tick panicked");
+            Ok(())
         }
         Err(_) => {
             tracing::error!(key = %cle_pour_trace, "periodic tick was cancelled");
+            Ok(())
         }
     }
+}
+
+/// Fermeture de `ctx.run` lisant l'`interval` de `job` (`Must` de `./periodic.sdd` : toute valeur
+/// qui décide d'une commande journalisée vient du journal). Un [`JobUnavailable`] est une erreur
+/// **retentable** : le bloc `run` est rejoué par Restate, la chaîne n'est pas rompue.
+async fn intervalle_journalise(job: Arc<dyn PeriodicJob>, cle: String) -> HandlerResult<Option<u64>> {
+    job.interval(&cle)
+        .await
+        .map(|opt| opt.map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)))
+        .map_err(|_erreur| HandlerError::from("periodic interval unavailable, retry"))
 }
 
 /// Fermeture de `ctx.run` lisant l'heure (`Must` de `./periodic.sdd` : horodatage **journalisé**,
@@ -274,10 +382,65 @@ fn maintenant_ms() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
-/// Un [`Duration`] en millisecondes, saturé à `i64::MAX` (durées bien au-delà de tout intervalle
-/// de tick ; l'état et la replanification restent cohérents dans tous les cas).
-fn millisecondes(d: Duration) -> i64 {
-    i64::try_from(d.as_millis()).unwrap_or(i64::MAX)
+/// L'état de chaîne de l'objet `Periodic`, réduit à ses trois valeurs (`./periodic.sdd`,
+/// `Exposes`) : échéance et intervalle en millisecondes, génération monotone. Structure pure
+/// pour rendre [`plan_start`] testable sans Restate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ChainState {
+    pub(crate) next_due_ms: Option<i64>,
+    pub(crate) interval_ms: Option<u64>,
+    pub(crate) generation: u64,
+}
+
+/// La décision de `start` (`./periodic.sdd`, `Exposes`) : ne rien faire, armer une chaîne de la
+/// génération suivante, ou arrêter la chaîne (génération suivante, échéance effacée).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StartPlan {
+    Keep,
+    Arm {
+        generation: u64,
+        next_due_ms: i64,
+        interval_ms: u64,
+    },
+    Stop {
+        generation: u64,
+    },
+}
+
+/// La décision de `start` hors de Restate (`./periodic.sdd`, `Exposes`) : chaîne **vivante**
+/// (`next_due_ms` présent et `maintenant < next_due_ms + 60 000`) de même intervalle → `Keep` ;
+/// `interval` `None` → `Stop` s'il existait un état de chaîne, `Keep` sinon ; dans tous les
+/// autres cas (absente, échéance dépassée de plus d'une minute, intervalle différent) → `Arm` de
+/// la génération suivante, `next_due_ms = maintenant + d`. Les générations des décisions valables
+/// sont la génération précédente plus un (l'arithmétique sature à `u64::MAX`, réalité de banc
+/// exclue).
+#[must_use]
+pub(crate) fn plan_start(etat: &ChainState, intervalle_ms: Option<u64>, maintenant_ms: i64) -> StartPlan {
+    match intervalle_ms {
+        Some(d) => {
+            let vivante = etat
+                .next_due_ms
+                .is_some_and(|due| maintenant_ms < due.saturating_add(MARGE_VIVANTE_MS));
+            if vivante && etat.interval_ms == Some(d) {
+                StartPlan::Keep
+            } else {
+                StartPlan::Arm {
+                    generation: etat.generation.saturating_add(1),
+                    next_due_ms: maintenant_ms.saturating_add(millis_i64(d)),
+                    interval_ms: d,
+                }
+            }
+        }
+        None => {
+            if etat.next_due_ms.is_some() {
+                StartPlan::Stop {
+                    generation: etat.generation.saturating_add(1),
+                }
+            } else {
+                StartPlan::Keep
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -300,11 +463,29 @@ mod tests {
         fn prefix(&self) -> &'static str {
             self.prefix
         }
-        async fn interval(&self, _key: &str) -> Option<Duration> {
-            Some(Duration::from_secs(3))
+        async fn interval(&self, _key: &str) -> Result<Option<Duration>, JobUnavailable> {
+            Ok(Some(Duration::from_secs(3)))
         }
-        async fn tick(&self, key: &str) {
+        async fn tick(&self, key: &str, _due_ms: i64) -> Result<(), JobUnavailable> {
             self.recus.lock().expect("journal de test").push(key.to_string());
+            Ok(())
+        }
+    }
+
+    /// Tâche de fixture dont `tick` rend toujours `Err(JobUnavailable)` (moitié « rejoué » du
+    /// Scenario « un tick indisponible est rejoué, une panique ne l'est pas »).
+    struct Indisponible;
+
+    #[async_trait]
+    impl PeriodicJob for Indisponible {
+        fn prefix(&self) -> &'static str {
+            "sonde"
+        }
+        async fn interval(&self, _key: &str) -> Result<Option<Duration>, JobUnavailable> {
+            Ok(Some(Duration::from_secs(3)))
+        }
+        async fn tick(&self, _key: &str, _due_ms: i64) -> Result<(), JobUnavailable> {
+            Err(JobUnavailable)
         }
     }
 
@@ -319,12 +500,13 @@ mod tests {
         fn prefix(&self) -> &'static str {
             "sonde"
         }
-        async fn interval(&self, _key: &str) -> Option<Duration> {
-            Some(Duration::from_secs(3))
+        async fn interval(&self, _key: &str) -> Result<Option<Duration>, JobUnavailable> {
+            Ok(Some(Duration::from_secs(3)))
         }
-        async fn tick(&self, _key: &str) {
+        async fn tick(&self, _key: &str, _due_ms: i64) -> Result<(), JobUnavailable> {
             let n = self.appels.fetch_add(1, Ordering::SeqCst) + 1;
             assert!(n != 2, "tick de fixture : panique au deuxième appel");
+            Ok(())
         }
     }
 
@@ -375,7 +557,7 @@ mod tests {
             let trouvee = jobs
                 .job_for(cle)
                 .unwrap_or_else(|| panic!("la clé {cle} doit atteindre sa tâche"));
-            trouvee.tick(cle).await;
+            trouvee.tick(cle, 0).await.expect("la sonde rend Ok sur son tick");
         }
         assert_eq!(
             *recus_events.lock().expect("journal events"),
@@ -477,13 +659,171 @@ mod tests {
         let tache: Arc<dyn PeriodicJob> = Arc::new(Paniqueuse {
             appels: Arc::clone(&appels),
         });
-        tick_a_l_abri(Arc::clone(&tache), "sonde:a".to_string()).await;
-        tick_a_l_abri(Arc::clone(&tache), "sonde:a".to_string()).await;
-        tick_a_l_abri(tache, "sonde:a".to_string()).await;
+        tick_a_l_abri(Arc::clone(&tache), "sonde:a".to_string(), 0)
+            .await
+            .expect("une panique est rattrapée : le seam rend Ok");
+        tick_a_l_abri(Arc::clone(&tache), "sonde:a".to_string(), 0)
+            .await
+            .expect("une panique est rattrapée : le seam rend Ok");
+        tick_a_l_abri(tache, "sonde:a".to_string(), 0)
+            .await
+            .expect("une panique est rattrapée : le seam rend Ok");
         assert_eq!(
             appels.load(Ordering::SeqCst),
             3,
             "les trois ticks ont été tentés : la panique du deuxième n'a rompu ni l'appel ni la suite"
         );
+    }
+
+    /// Scenario « un tick indisponible est rejoué, une panique ne l'est pas » : la couture du
+    /// tick rend le `Err(JobUnavailable)` **propagé** (Restate rejouera le handler, donc ce même
+    /// tick), alors que la panique d'une autre tâche rend `Ok` (journalisée, clé seulement —
+    /// jamais de boucle de reprise sur une panique).
+    #[tokio::test]
+    async fn un_tick_indisponible_est_rejoue_une_panique_ne_l_est_pas() {
+        let indisponible: Arc<dyn PeriodicJob> = Arc::new(Indisponible);
+        let rendu = tick_a_l_abri(indisponible, "sonde:u".to_string(), 1_700_000_000_000).await;
+        assert_eq!(
+            rendu.err(),
+            Some(JobUnavailable),
+            "le `Err(JobUnavailable)` de `tick` est propagé par la couture — le tick sera rejoué"
+        );
+        let paniqueuse: Arc<dyn PeriodicJob> = Arc::new(Paniqueuse {
+            appels: Arc::new(AtomicUsize::new(1)),
+        });
+        let rendu = tick_a_l_abri(paniqueuse, "sonde:p".to_string(), 1_700_000_000_000).await;
+        assert!(rendu.is_ok(), "la panique est rattrapée et vaut Ok : {rendu:?}");
+    }
+
+    /// Scenario « `plan_start` décide sans Restate » : table complète — état vide → `Arm`, vivant
+    /// de même intervalle → `Keep`, vivant d'un autre intervalle → `Arm`, dépassé de 61 s →
+    /// `Arm`, vivant avec `interval` `None` → `Stop` ; chaque `Arm`/`Stop` porte la génération
+    /// précédente plus un. Le cas « état absent avec `None` → `Keep` » ferme le `Must`
+    /// (« `Stop` si un état de chaîne existait, `Keep` sinon »).
+    #[test]
+    fn plan_start_decide_sans_restate() {
+        const D3: u64 = 3_000;
+        const D30: u64 = 30_000;
+        let maintenant: i64 = 1_700_000_000_000;
+
+        let vide = ChainState {
+            next_due_ms: None,
+            interval_ms: None,
+            generation: 0,
+        };
+        assert_eq!(
+            plan_start(&vide, Some(D3), maintenant),
+            StartPlan::Arm {
+                generation: 1,
+                next_due_ms: maintenant.saturating_add(i64::try_from(D3).unwrap_or(i64::MAX)),
+                interval_ms: D3,
+            },
+            "état vide : armer"
+        );
+
+        let vivant = ChainState {
+            next_due_ms: Some(maintenant.saturating_add(15_000)),
+            interval_ms: Some(D3),
+            generation: 4,
+        };
+        assert_eq!(
+            plan_start(&vivant, Some(D3), maintenant),
+            StartPlan::Keep,
+            "chaîne vivante de même intervalle : ne rien faire"
+        );
+        assert_eq!(
+            plan_start(&vivant, Some(D30), maintenant),
+            StartPlan::Arm {
+                generation: 5,
+                next_due_ms: maintenant.saturating_add(i64::try_from(D30).unwrap_or(i64::MAX)),
+                interval_ms: D30,
+            },
+            "intervalle différent : réarmer sur le nouveau, sans seconde chaîne"
+        );
+        assert_eq!(
+            plan_start(&vivant, None, maintenant),
+            StartPlan::Stop { generation: 5 },
+            "`interval` `None` sur chaîne vivante : arrêter, génération + 1"
+        );
+
+        let depasse = ChainState {
+            next_due_ms: Some(maintenant.saturating_sub(61_000)),
+            interval_ms: Some(D3),
+            generation: 7,
+        };
+        assert_eq!(
+            plan_start(&depasse, Some(D3), maintenant),
+            StartPlan::Arm {
+                generation: 8,
+                next_due_ms: maintenant.saturating_add(i64::try_from(D3).unwrap_or(i64::MAX)),
+                interval_ms: D3,
+            },
+            "échéance dépassée de 61 s (chaîne suspendue) : réarmer"
+        );
+
+        assert_eq!(
+            plan_start(&vide, None, maintenant),
+            StartPlan::Keep,
+            "aucun état de chaîne et `interval` `None` : rien à arrêter"
+        );
+    }
+
+    /// `Exposes` « `start_periodic` poste `POST {ingress_url}/Periodic/{key}/start/send`, corps
+    /// vide » : un mini-serveur capte la ligne de requête et le corps (patron des mini-serveurs
+    /// de `crate::workflow::error::tests` et de ./dispatch.rs) et répond `202`.
+    #[tokio::test]
+    async fn start_periodic_poste_sur_start_send_sans_corps() {
+        let Ok(listener) = std::net::TcpListener::bind("127.0.0.1:0") else {
+            panic!("impossible de binder un port libre sur 127.0.0.1");
+        };
+        let Ok(addr) = listener.local_addr() else {
+            panic!("adresse locale indisponible");
+        };
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        std::thread::spawn(move || {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(10)));
+            let mut buf: Vec<u8> = Vec::new();
+            let mut chunk = [0u8; 1024];
+            loop {
+                let Ok(lu) = std::io::Read::read(&mut stream, &mut chunk) else {
+                    return;
+                };
+                if lu == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&chunk[..lu]);
+                if buf.windows(4).position(|w| w == b"\r\n\r\n").is_some() {
+                    break;
+                }
+            }
+            let requete = String::from_utf8_lossy(&buf).into_owned();
+            let tete = "HTTP/1.1 202 Accepted\r\nconnection: close\r\n\r\n";
+            let _ = std::io::Write::write_all(&mut stream, tete.as_bytes());
+            let _ = std::io::Write::flush(&mut stream);
+            let _ = tx.send(requete);
+        });
+        let config = WorkflowConfig {
+            admin_url: format!("http://127.0.0.1:{}", addr.port()),
+            ingress_url: format!("http://127.0.0.1:{}", addr.port()),
+            deployment_url: "http://127.0.0.1:9080".to_string(),
+        };
+        let rendu = start_periodic(&config, &client_test(), "sonde:a").await;
+        assert!(rendu.is_ok(), "le /send doit être accepté (202) : {rendu:?}");
+        let Ok(requete) = rx.recv_timeout(std::time::Duration::from_secs(10)) else {
+            panic!("aucune requête n'a été reçue par le mini-serveur");
+        };
+        let premiere_ligne = requete.lines().next().unwrap_or_default().to_string();
+        assert!(
+            premiere_ligne.starts_with("POST /Periodic/sonde:a/start/send HTTP/"),
+            "l'armement doit être un fire-and-forget `/start/send`, requête reçue : {requete}"
+        );
+        let fin_des_en_tetes = requete
+            .find("\r\n\r\n")
+            .unwrap_or_else(|| panic!("requête sans fin d'en-têtes : {requete}"));
+        let corps = &requete[fin_des_en_tetes + 4..];
+        assert!(corps.is_empty(), "le corps doit être vide, reçu : {corps:?}");
     }
 }

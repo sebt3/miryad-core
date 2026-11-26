@@ -43,6 +43,7 @@ use super::entity::Model as Event;
 use super::error::EventsFailure;
 use crate::workflow::client::WorkflowConfig;
 use crate::workflow::error::WorkflowError;
+use crate::workflow::periodic::JobUnavailable;
 use crate::workflow::periodic::PeriodicJob;
 use crate::workflow::periodic::start_periodic;
 
@@ -116,8 +117,8 @@ const CLE_DISPATCH: &str = "events:dispatch";
 /// Le dispatcher vu par l'horloge des tâches récurrentes (`./dispatch.sdd`, `Exposes`, DSD
 /// `miryad-core/events` `DEC-2`) : une [`PeriodicJob`] de préfixe `"events"` dont le tick de la
 /// clé `events:dispatch` exécute un [`dispatch_once`] et en journalise le résultat (`debug`) ou
-/// l'erreur (`error`, jamais de charge utile) — `tick` ne rend rien, les consommateurs sont
-/// idempotents.
+/// l'erreur (`error`, jamais de charge utile) — `tick` journalise et rend `Ok`, les consommateurs
+/// sont idempotents.
 pub struct EventsDispatcher {
     db: DatabaseConnection,
 }
@@ -138,23 +139,24 @@ impl PeriodicJob for EventsDispatcher {
     }
 
     /// `events:dispatch` → le tick posé dans la configuration (`./config.sdd`) ; toute autre
-    /// clé → `None` (la chaîne s'arrête). Choix conservateur ( `[?]` des `Tasks` de
-    /// `./dispatch.sdd`) : configuration pas encore posée, `None` aussi — un tick sur une
+    /// clé → `Ok(None)` (la chaîne s'arrête). Choix conservateur ( `[?]` des `Tasks` de
+    /// `./dispatch.sdd`) : configuration pas encore posée, `Ok(None)` aussi — un tick sur une
     /// cellule vide ne ferait que journaliser `MRD-EVENTS-005`, et `configure` précède de toute
     /// façon le démarrage de l'endpoint.
-    async fn interval(&self, key: &str) -> Option<Duration> {
+    async fn interval(&self, key: &str) -> Result<Option<Duration>, JobUnavailable> {
         if key != CLE_DISPATCH {
-            return None;
+            return Ok(None);
         }
-        current()
+        Ok(current()
             .ok()
-            .map(|config| Duration::from_secs(config.limits().tick_secs))
+            .map(|config| Duration::from_secs(config.limits().tick_secs)))
     }
 
     /// Un cycle de remise et purge, journalisé : le rapport en `debug`, l'erreur en `error`.
     /// Le `Display` d'`EventsFailure` porte le code `MRD-EVENTS-NNN` ou le `DbErr` de passage —
-    /// jamais une charge utile d'événement (`Must` de `./dispatch.sdd`).
-    async fn tick(&self, key: &str) {
+    /// jamais une charge utile d'événement (`Must` de `./dispatch.sdd`). Une erreur est
+    /// journalisée par le dispatcher, qui rend `Ok` : les consommateurs sont idempotents.
+    async fn tick(&self, key: &str, _due_ms: i64) -> Result<(), JobUnavailable> {
         match dispatch_once(&self.db).await {
             Ok(rapport) => {
                 tracing::debug!(
@@ -169,6 +171,7 @@ impl PeriodicJob for EventsDispatcher {
                 tracing::error!(key, %erreur, "event dispatch cycle failed");
             }
         }
+        Ok(())
     }
 }
 

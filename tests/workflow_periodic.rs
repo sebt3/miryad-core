@@ -1,4 +1,4 @@
-//! Crate d'intégration rattachée à `src/workflow/periodic.sdd` : les cinq `Scenario` qui exigent
+//! Crate d'intégration rattachée à `src/workflow/periodic.sdd` : les six `Scenario` qui exigent
 //! un vrai `restate-server` (objets virtuels, `send_after`, suspension/reprise de chaîne, marge
 //! d'une minute de `start`). Contrairement aux scénarios unitaires inline de `./periodic.rs`
 //! (routage, `register`, validation de clé, rattrapage de panique), ceux-ci ne se prouvent que
@@ -39,6 +39,7 @@ use std::process::Command;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicU64;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -48,6 +49,7 @@ use std::time::UNIX_EPOCH;
 
 use async_trait::async_trait;
 use miryad_core::workflow::WorkflowConfig;
+use miryad_core::workflow::periodic::JobUnavailable;
 use miryad_core::workflow::periodic::Periodic;
 use miryad_core::workflow::periodic::PeriodicJob;
 use miryad_core::workflow::periodic::PeriodicJobs;
@@ -117,9 +119,11 @@ fn lancer_conteneur() -> (RestateConteneur, u16, u16, u16) {
 /// règle par scenario :
 /// - `panique_au` : `tick` panique à la Nième tentative (survie de la chaîne) ;
 /// - `arret_apres` : `interval` rend `None` dès `arret_apres` tentatives (arrêt de chaîne),
-///   jusqu'à ce que `relance` soit posé (le `start` ultérieur qui réarme).
+///   jusqu'à ce que `relance` soit posé (le `start` ultérieur qui réarme) ;
+/// - `intervalle_ms` : l'intervalle courant, modifiable en cours de route (réarmement par
+///   `start_periodic` sur un intervalle changé — scenario « un intervalle modifié… »).
 struct Sonde {
-    intervalle: Duration,
+    intervalle_ms: AtomicU64,
     appels: AtomicUsize,
     horloge: Mutex<Vec<(String, u128)>>,
     panique_au: Option<usize>,
@@ -130,7 +134,7 @@ struct Sonde {
 impl Sonde {
     fn reglee(intervalle: Duration, panique_au: Option<usize>, arret_apres: Option<usize>) -> Arc<Self> {
         Arc::new(Self {
-            intervalle,
+            intervalle_ms: AtomicU64::new(u64::try_from(intervalle.as_millis()).unwrap_or(u64::MAX)),
             appels: AtomicUsize::new(0),
             horloge: Mutex::new(Vec::new()),
             panique_au,
@@ -145,16 +149,18 @@ impl PeriodicJob for Sonde {
     fn prefix(&self) -> &'static str {
         "sonde"
     }
-    async fn interval(&self, _key: &str) -> Option<Duration> {
+    async fn interval(&self, _key: &str) -> Result<Option<Duration>, JobUnavailable> {
         if let Some(n) = self.arret_apres
             && self.appels.load(Ordering::SeqCst) >= n
             && !self.relance.load(Ordering::SeqCst)
         {
-            return None;
+            return Ok(None);
         }
-        Some(self.intervalle)
+        Ok(Some(Duration::from_millis(
+            self.intervalle_ms.load(Ordering::SeqCst),
+        )))
     }
-    async fn tick(&self, key: &str) {
+    async fn tick(&self, key: &str, _due_ms: i64) -> Result<(), JobUnavailable> {
         let n = self.appels.fetch_add(1, Ordering::SeqCst) + 1;
         assert!(
             self.panique_au != Some(n),
@@ -167,6 +173,7 @@ impl PeriodicJob for Sonde {
             .lock()
             .expect("horloge de fixture")
             .push((key.to_string(), instant));
+        Ok(())
     }
 }
 
@@ -435,5 +442,35 @@ async fn la_mort_du_service_en_plein_cycle_ne_produit_pas_de_rafale() {
     assert!(
         fenetre >= 5,
         "la chaîne a repris normalement : {fenetre} ticks en ~22 s"
+    );
+}
+
+// ============================================================================
+// Scenario : un intervalle modifié ne crée pas de seconde chaîne (banc Restate)
+// ============================================================================
+
+#[tokio::test]
+#[ignore = "exige podman et l'image ; même banc que start_est_idempotent"]
+async fn un_intervalle_modifie_ne_cree_pas_de_seconde_chaine() {
+    let sonde = Sonde::reglee(Duration::from_secs(30), None, None);
+    let pile = Pile::demarrer(Arc::clone(&sonde) as Arc<dyn PeriodicJob>).await;
+    pile.arme("sonde:int").await;
+    // L'intervalle passe de 30 s à 3 s et `start_periodic` est rappelé : `start` doit réarmer la
+    // MÊME chaîne (génération suivante), jamais en doubler une seconde sur l'ancien rythme.
+    sonde.intervalle_ms.store(3_000, Ordering::SeqCst);
+    pile.arme("sonde:int").await;
+    let t0 = maintenant_ms();
+    attendre_ticks(&sonde, "sonde:int", t0, 1, Duration::from_secs(10)).await;
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    let fenetre = compte(&sonde, "sonde:int", t0);
+    // ~ 10 à 20 s à 3 s : une chaîne unique = au plus 7 ticks ; une chaîne doublée sur un rythme
+    // partagé en produirait au moins 9. Aucun tick n'était attendu avant le réarmement (30 s).
+    assert!(
+        fenetre >= 3,
+        "les ticks arrivent toutes les 3 s : {fenetre} ticks depuis le réarmement"
+    );
+    assert!(
+        fenetre <= 8,
+        "un seul tick par échéance, pas de seconde chaîne : {fenetre} ticks depuis le réarmement"
     );
 }

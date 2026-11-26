@@ -1182,12 +1182,12 @@ fn corps_dispatcher_periodique() {
     );
     assert_eq!(
         block(dispatcher.interval("events:dispatch")),
-        Some(Duration::from_secs(7)),
+        Ok(Some(Duration::from_secs(7))),
         "`interval` de la clé de dispatch rend le tick posé dans la configuration"
     );
     assert_eq!(
         block(dispatcher.interval("events:autre")),
-        None,
+        Ok(None),
         "toute autre clé rend None : la chaîne s'arrête"
     );
 }

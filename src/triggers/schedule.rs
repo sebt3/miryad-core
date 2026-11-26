@@ -32,6 +32,7 @@ use crate::users::user::SYSTEM_SUBJECT;
 use crate::workflow::client::WorkflowConfig;
 use crate::workflow::client::trigger_run_keyed;
 use crate::workflow::definition;
+use crate::workflow::periodic::JobUnavailable;
 use crate::workflow::periodic::PeriodicJob;
 use crate::workflow::periodic::start_periodic;
 
@@ -99,12 +100,13 @@ impl PeriodicJob for TriggersJob {
         "triggers"
     }
 
-    async fn interval(&self, key: &str) -> Option<Duration> {
-        interval_avec(current().ok(), &self.db, key).await
+    async fn interval(&self, key: &str) -> Result<Option<Duration>, JobUnavailable> {
+        Ok(interval_avec(current().ok(), &self.db, key).await)
     }
 
-    async fn tick(&self, key: &str) {
+    async fn tick(&self, key: &str, _due_ms: i64) -> Result<(), JobUnavailable> {
         tick_avec(current().ok(), &self.db, key).await;
+        Ok(())
     }
 }
 
@@ -855,12 +857,15 @@ mod tests {
         assert_eq!(uris.len(), 3, "les trois démarrages sont tentés : {uris:?}");
         assert!(
             uris.first()
-                .is_some_and(|uri| uri.ends_with("/Periodic/triggers:internal-feeds-poll/start")),
+                .is_some_and(|uri| uri.ends_with("/Periodic/triggers:internal-feeds-poll/start/send")),
             "l'interne est tentée en premier : {uris:?}"
         );
         assert!(
-            uris.iter().any(|uri| uri.ends_with("/Periodic/triggers:7/start"))
-                && uris.iter().any(|uri| uri.ends_with("/Periodic/triggers:8/start")),
+            uris.iter()
+                .any(|uri| uri.ends_with("/Periodic/triggers:7/start/send"))
+                && uris
+                    .iter()
+                    .any(|uri| uri.ends_with("/Periodic/triggers:8/start/send")),
             "les deux liaisons de données sont démarrées : {uris:?}"
         );
         assert!(
@@ -904,7 +909,7 @@ mod tests {
             .await
             .expect("le démarrage de la chaîne de synchronisation réussit");
         let uris: Vec<String> = stub.requetes().into_iter().map(|(_, uri, _)| uri).collect();
-        assert_eq!(uris, vec![format!("/Periodic/{CLE_SYNC}/start")]);
+        assert_eq!(uris, vec![format!("/Periodic/{CLE_SYNC}/start/send")]);
     }
 
     /// Le câblage des surfaces publiques sur la cellule : ce processus de test ne pose jamais la
@@ -916,7 +921,11 @@ mod tests {
         let tache = TriggersJob::new(db_vierge());
         assert_eq!(tache.prefix(), "triggers");
         assert!(
-            tache.interval("triggers:sync").await.is_none(),
+            tache
+                .interval("triggers:sync")
+                .await
+                .expect("l'interval ne rend jamais Err ici")
+                .is_none(),
             "sans config, sync n'a pas d'intervalle"
         );
         tick_avec(None, &db_vierge(), "triggers:internal-feeds-poll").await;
