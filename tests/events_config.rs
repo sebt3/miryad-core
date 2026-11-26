@@ -453,12 +453,16 @@ fn scrub_url(text: &str, url: &str) -> String {
 /// (`./emit.sdd`) — la propriété est transactionnelle, hors de portée de `MockDatabase` ;
 /// elle exige la cellule posée, donc vit dans la séquence de ce processus plutôt qu'en test
 /// `#[ignore]` inline : sans `MIRYAD_TEST_PG_URL` la fonction saute avec une trace `stderr`
-/// explicite, avec elle le scénario s'exécute vraiment. Le schéma monte par un DDL nu miroir
-/// du `Must` « up pose » de `./migration.sdd` (`m20261124_000002`, forme amendée du
-/// 2026-11-26 : six colonnes dont `dedup_key`, index `ix_miryad_events_created_at` et index
-/// unique `uq_miryad_events_dedup_key`) : le cycle de ce fichier n'est pas clos et ce
-/// scénario n'éprouve aucune migration, seulement la transaction. `miryad_event_deliveries`
-/// n'est pas posée ici : `emit` n'écrit jamais que dans `miryad_events` (`Must not`).
+/// explicite, avec elle le scénario s'exécute vraiment. Le schéma neuf monte par le `Migrator`
+/// public de la crate (retouche du lot 1, arbitrée le 2026-11-26 : le DDL nu miroir du `Must`
+/// « up pose » de `./migration.sdd` est retiré) — sous la feature `events` de ce binaire,
+/// `Migrator::migrations()` assemble `events::migrations()`, dont `m20261124_000002` à sa forme
+/// amendée du 2026-11-26 (six colonnes dont `dedup_key`, index `ix_miryad_events_created_at`
+/// et index unique `uq_miryad_events_dedup_key`). Le `Migrator` pose aussi
+/// `miryad_event_deliveries` et les tables des autres modules — les migrations montent comme
+/// toile de fond ; `emit` n'écrit jamais hors de `miryad_events` (`Must not`) et le corps du
+/// scénario — transaction de l'émetteur, annulation, comptage à zéro — n'éprouve que la
+/// transaction.
 fn une_transaction_annulee_ne_laisse_aucun_evenement() {
     let Some(url) = pg_url() else {
         eprintln!(
@@ -499,24 +503,17 @@ fn une_transaction_annulee_ne_laisse_aucun_evenement() {
                 scrub_url(&err.to_string(), &url)
             )
         });
-        db.execute_unprepared(
-            "CREATE TABLE \"miryad_events\" (\"id\" bigserial NOT NULL, \
-             \"kind\" varchar(128) NOT NULL, \"scope\" varchar(255) NOT NULL, \
-             \"payload\" json NOT NULL, \"created_at\" timestamp with time zone NOT NULL, \
-             \"dedup_key\" varchar(255) NULL, PRIMARY KEY (\"id\"))",
-        )
-        .await
-        .expect("le miroir du DDL de ./migration.sdd se pose");
-        db.execute_unprepared(
-            "CREATE INDEX \"ix_miryad_events_created_at\" ON \"miryad_events\" (\"created_at\")",
-        )
-        .await
-        .expect("l'index de created_at se pose");
-        db.execute_unprepared(
-            "CREATE UNIQUE INDEX \"uq_miryad_events_dedup_key\" ON \"miryad_events\" (\"dedup_key\")",
-        )
-        .await
-        .expect("l'index unique de dedup_key se pose");
+        {
+            use sea_orm_migration::MigratorTrait as _;
+            miryad_core::migration::Migrator::up(&db, None)
+                .await
+                .unwrap_or_else(|err| {
+                    panic!(
+                        "le `Migrator` public de la crate ne monte pas le schéma de test : {}",
+                        scrub_url(&err.to_string(), &url)
+                    )
+                });
+        }
         let tx = db.begin().await.expect("la transaction de l'émetteur s'ouvre");
         let id = emit(&tx, event("feeds.entry.created", "feed/42", json!({"entry": 7})))
             .await
