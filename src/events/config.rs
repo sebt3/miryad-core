@@ -65,8 +65,10 @@ impl Default for EventLimits {
 #[derive(Clone)]
 struct EntreeType {
     /// Description bornée à 200 octets.
-    #[allow(dead_code)]
-    // ./config.sdd Exposes : description consignée ; appelant à venir (./dispatch.sdd).
+    #[allow(dead_code)] // ./config.sdd Exposes : description consignée et bornée, lue par aucune des
+    // vingt-quatre combinaisons de `/tooling.sdd` — le module entier est gated par `events`, nul
+    // `cfg_attr` ne la rendrait vivante sous une feature seulement. Consumateur à arbitrer
+    // (`./config.sdd` case 13 `[?]`) ; le retrait du champ est hors périmètre de cette retouche.
     description: String,
     /// Règle d'audience déclarée avec le type (`./audience.sdd`) ; `None` pour un type sans
     /// règle.
@@ -233,19 +235,16 @@ impl EventsConfig {
     }
 
     /// Le registre des types déclarés.
-    #[allow(dead_code)] // ./config.sdd Exposes : accesseur déclaré avec le fichier, appelants à venir (./emit.sdd).
     pub(crate) fn kinds(&self) -> &EventKinds {
         &self.kinds
     }
 
     /// Les consommateurs enregistrés.
-    #[allow(dead_code)] // ./config.sdd Exposes : accesseur déclaré avec le fichier, appelants à venir (./dispatch.sdd).
     pub(crate) fn consumers(&self) -> &[Arc<dyn EventConsumer>] {
         &self.consumers
     }
 
     /// Les bornes effectives du journal.
-    #[allow(dead_code)] // ./config.sdd Exposes : accesseur déclaré avec le fichier, appelants à venir (./emit.sdd, ./dispatch.sdd).
     pub(crate) fn limits(&self) -> EventLimits {
         self.limits
     }
@@ -310,7 +309,6 @@ pub fn configure(config: EventsConfig) -> Result<(), EventsError> {
 
 /// La configuration posée ; [`EventsError::NotConfigured`] (`MRD-EVENTS-005`) avant
 /// `configure`, jamais un défaut implicite. Sans allocation ni verrou autre que `OnceLock`.
-#[allow(dead_code)] // ./config.sdd Exposes : current déclaré avec le fichier, appelants à venir (./emit.sdd, ./dispatch.sdd).
 pub(crate) fn current() -> Result<&'static EventsConfig, EventsError> {
     CONFIG.get().ok_or(EventsError::NotConfigured)
 }

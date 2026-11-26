@@ -1,7 +1,8 @@
 //! Journal d'événements (feature `events`, implique `workflow` donc `db`) — agrégation
 //! contractuelle portée par `./mod.sdd` : déclarations, gating et ré-exports plats ; tout le
 //! comportement est chez les enfants (`./error.sdd` `./model.sdd` `./entity.sdd`
-//! `./delivery.sdd` `./migration.sdd` `./config.sdd` `./emit.sdd` `./dispatch.sdd`).
+//! `./delivery.sdd` `./migration.sdd` `./config.sdd` `./emit.sdd` `./dispatch.sdd`
+//! `./audience.sdd` `./run_finished.sdd`).
 //!
 //! Le module ne monte **aucune** surface applicative : `miryad_events` n'est pas une
 //! `MiryadResource` (./entity.sdd) et ni `src/rest/` ni `src/mcp/` ne connaissent le journal
@@ -139,13 +140,14 @@ mod tests {
             );
             // Le contrat : aucune ligne de code ne concerne le journal. Aiguilles : le chemin
             // du module (`events`, minuscule — `crate::events::…`, `feature = "events"`), ses
-            // types (`Events…`) et ses tables (`miryad_event…`). Le motif de contrôle est
-            // reconstruit par concat pour que ce fichier ne se relève pas lui-même s'il était
-            // scanné (il ne l'est pas : seuls `src/rest` et `src/mcp` le sont).
+            // types (`Events…`) et ses tables (`miryad_event` : le préfixe commun couvre
+            // `miryad_events` comme `miryad_event_deliveries`). Le motif est reconstruit par
+            // concat pour que ce fichier ne se relève pas lui-même s'il était scanné (il ne
+            // l'est pas : seuls `src/rest` et `src/mcp` le sont).
             for (label, needle) in [
                 ("module", "events"),
                 ("types", concat!("Event", "s")),
-                ("tables", concat!("miryad_event", "s")),
+                ("tables", concat!("miryad_", "event")),
             ] {
                 let mut hits = Vec::new();
                 collect_code_lines(&root, needle, &mut hits)

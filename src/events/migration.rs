@@ -14,10 +14,9 @@ const NAME: &str = "m20261124_000002_create_events";
 /// Migrations du module à assembler par l'hôte (`/src/migration/mod.sdd`, en fin de liste
 /// **après** les entrées `dashboards`) : une seule entrée.
 ///
-/// `#[allow(dead_code)]` : la chaîne est morte jusqu'à la tâche `[ ]` d'assemblage de
-/// `/src/migration/mod.sdd` (amendement 2026-11-24), hors du périmètre de `./migration.sdd`
-/// — même forme que `../dashboards/migration.rs`.
-#[allow(dead_code)]
+/// Consommée par le `Migrator` de `/src/migration/mod.rs` sous `#[cfg(feature = "events")]`
+/// (amendement 2026-11-24) : la feature gate de l'appelant est celle de ce module, l'item n'est
+/// donc jamais mort.
 #[must_use]
 pub(crate) fn migrations() -> Vec<Box<dyn sea_orm_migration::MigrationTrait>> {
     vec![Box::new(Migration)]
