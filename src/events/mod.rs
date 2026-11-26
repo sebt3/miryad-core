@@ -26,15 +26,19 @@ pub mod run_finished;
 // Ré-exports à plat, par sous-module (ordre alphabétique des sous-modules, comme les
 // déclarations ci-dessus), exactement la liste de l'`Exposes` de ./mod.sdd. À l'intérieur des
 // accolades, rustfmt impose son tri des noms — pure cosmetique.
+pub use audience::Audience;
 pub use config::{EventKinds, EventLimits, EventsConfig, configure};
-pub use dispatch::{DispatchReport, EventConsumer, EventsDispatcher, dispatch_once, start_dispatcher};
-pub use emit::emit;
+pub use dispatch::{
+    Delivery, DispatchReport, EventConsumer, EventsDispatcher, dispatch_once, start_dispatcher,
+};
+pub use emit::{emit, emit_once};
 pub use entity::Model as Event;
 pub use error::{EventsError, EventsFailure};
 // ./mod.sdd `Exposes` : ré-export consommé par `/src/migration/mod.rs` depuis le clos de la
 // case d'assemblage (`/src/migration/mod.sdd`, amendement 2026-11-24).
 pub(crate) use migration::migrations;
 pub use model::{NewEvent, validate_kind_name, validate_payload, validate_scope};
+pub use run_finished::RUN_FINISHED_KIND;
 
 #[cfg(test)]
 mod tests {
@@ -48,22 +52,29 @@ mod tests {
     fn surface_plate_resout_sans_structure_interne() {
         // Témoins en position de type : chaque type nommé en paramètre `Option`, jamais
         // instancié (les liaisons `_…` sont proscrites sous harnais pedantic —
-        // `no_effect_underscore_binding`). Aucun chemin nommé ne cite `config`, `delivery`,
-        // `dispatch`, `emit`, `entity`, `error`, `migration` ni `model`.
+        // `no_effect_underscore_binding`). Aucun chemin nommé ne cite `audience`, `config`,
+        // `delivery`, `dispatch`, `emit`, `entity`, `error`, `migration`, `model` ni
+        // `run_finished`.
         fn witness_error(_: Option<crate::events::EventsError>, _: Option<crate::events::EventsFailure>) {}
         fn witness_model(_: Option<crate::events::NewEvent>, _: Option<crate::events::Event>) {}
         fn witness_config(
             _: Option<crate::events::EventKinds>,
             _: Option<crate::events::EventLimits>,
             _: Option<crate::events::EventsConfig>,
+        ) {
+        }
+        fn witness_dispatch(
             _: Option<Box<dyn crate::events::EventConsumer>>,
+            _: Option<Box<dyn crate::events::Audience>>,
             _: Option<crate::events::DispatchReport>,
+            _: Option<crate::events::Delivery>,
             _: Option<crate::events::EventsDispatcher>,
         ) {
         }
         witness_error(None, None);
         witness_model(None, None);
-        witness_config(None, None, None, None, None, None);
+        witness_config(None, None, None);
+        witness_dispatch(None, None, None, None, None);
         // Fonctions référencées en valeur sans être appelées — leur sémantique est prouvée
         // dans les tests inline de leurs fichiers.
         std::hint::black_box(crate::events::validate_kind_name);
@@ -71,8 +82,10 @@ mod tests {
         std::hint::black_box(crate::events::validate_payload);
         std::hint::black_box(crate::events::configure);
         std::hint::black_box(crate::events::emit::<sea_orm::DatabaseConnection>);
+        std::hint::black_box(crate::events::emit_once::<sea_orm::DatabaseConnection>);
         std::hint::black_box(crate::events::dispatch_once);
         std::hint::black_box(crate::events::start_dispatcher);
+        std::hint::black_box(crate::events::RUN_FINISHED_KIND);
     }
 
     /// Lit `root` récursivement et relève les lignes de code (hors commentaire) contenant
