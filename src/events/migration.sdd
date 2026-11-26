@@ -58,7 +58,9 @@ Tasks:
       listée, amendement 2026-11-24) ; la consigne de cycle l'autorise expressément. ./mod.rs
       reste la propriété de ./mod.sdd ; rien d'autre n'y a été touché au cycle 1. Choix
       provisoire : conserver la ligne.
-  [ ] Lot correctif C1, case 8 (2026-11-26) : tests d'abord (les `Scenario` PostgreSQL restent `#[ignore]`, le verrou du nom et du SQL rendu est exécutable), puis ./migration.rs.
+  [x] Lot correctif C1, case 8 (2026-11-26) : tests d'abord (les `Scenario` PostgreSQL restent `#[ignore]`, le verrou du nom et du SQL rendu est exécutable), puis ./migration.rs.
+    Validé 2026-11-26 (synthèse validator PASS : migration modifiée en place selon l'exception actée — `dedup_key` + index unique, table des remises refaite `state`/`attempts`/`next_attempt_at`/`settled_at` avec l'index de due, `down` intact, pas de jsonb ni FK ; les cinq `Scenario` ont chacun leur test `#[ignore]` documenté, verrou du nom exécutable vert ; fmt + tests + clippy `-D warnings` verts sur `events`, défaut, `--all-features`).
+      [?] Implementer et validator : la phrase de tâche promet « le verrou du nom et du SQL rendu est exécutable » — aucun patron de verrou du SQL rendu n'existe dans la crate (grep `PostgresQueryBuilder`/`IntoStatementBuilder` vide ; les migrations existantes verrouillent par sonde sur base réelle). Patron non inventé, consigne tenue. Options : (a) corriger la phrase de tâche ; (b) arbitrer un patron de verrou du SQL rendu pour toutes les migrations. Choix provisoire : (a) implicite, le nom seul est verrouillé. Le `[?]` banc PostgreSQL (cinq scénarios `#[ignore]`) reste ouvert jusqu'au banc de livraison, arbitré (a) du 2026-11-26.
 
 Done when:
   Les `Scenario` sont verts sur `events` et `--all-features` (ceux qui exigent PostgreSQL passent sous `MIRYAD_TEST_PG_URL`) ; la spec est relue et approuvée avant ./migration.rs.

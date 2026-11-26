@@ -1,6 +1,7 @@
 //! Migration `SeaORM` interne du module `events` (`src/events/migration.sdd`) :
-//! pose les tables `miryad_events` et `miryad_event_deliveries` et l'index
-//! `ix_miryad_events_created_at`.
+//! pose les tables `miryad_events` (avec l'index `ix_miryad_events_created_at` et l'index
+//! unique `uq_miryad_events_dedup_key`) et `miryad_event_deliveries` (avec l'index
+//! `ix_miryad_event_deliveries_due`).
 //!
 //! Phase test-first : les tests des `Scenario` sont écrits avant le comportement de production.
 
@@ -22,8 +23,8 @@ pub(crate) fn migrations() -> Vec<Box<dyn sea_orm_migration::MigrationTrait>> {
     vec![Box::new(Migration)]
 }
 
-/// Migration unique du module : pose `miryad_events` puis son index, puis
-/// `miryad_event_deliveries` à clé primaire composite.
+/// Migration unique du module : pose `miryad_events` puis ses deux index, puis
+/// `miryad_event_deliveries` à clé primaire composite puis son index.
 struct Migration;
 
 impl MigrationName for Migration {
@@ -41,6 +42,7 @@ enum Event {
     Scope,
     Payload,
     CreatedAt,
+    DedupKey,
 }
 
 #[derive(DeriveIden)]
@@ -49,16 +51,19 @@ enum EventDelivery {
     Table,
     EventId,
     Consumer,
-    DeliveredAt,
+    State,
+    Attempts,
+    NextAttemptAt,
+    SettledAt,
 }
 
 #[async_trait::async_trait]
 impl MigrationTrait for Migration {
     async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
-        // Table du journal aux cinq colonnes du contrat, dans l'ordre de ./entity.sdd.
-        // Aucun défaut serveur : le peuplement de `created_at` incombe à ./emit.sdd
-        // (`Must` de la spec). `payload` est en `json` (`ColumnDef::json()`), jamais
-        // `json_binary` (`Must not` de la spec).
+        // Table du journal aux six colonnes du contrat amendé (2026-11-26), dans l'ordre de
+        // ./entity.sdd. Aucun défaut serveur : le peuplement de `created_at` et `dedup_key`
+        // incombe à ./emit.sdd (`Must` de la spec). `payload` est en `json`
+        // (`ColumnDef::json()`), jamais `json_binary` (`Must not` de la spec).
         manager
             .create_table(
                 Table::create()
@@ -79,6 +84,7 @@ impl MigrationTrait for Migration {
                             .timestamp_with_time_zone()
                             .not_null(),
                     )
+                    .col(ColumnDef::new(Event::DedupKey).string_len(255).null())
                     .to_owned(),
             )
             .await?;
@@ -93,28 +99,63 @@ impl MigrationTrait for Migration {
                     .to_owned(),
             )
             .await?;
-        // Table de remise, dans l'ordre de ./delivery.sdd : **clé primaire composite**
-        // (`event_id`, `consumer`) posée par un `Index::create()` rendu `primary` par
-        // `TableCreateStatement::primary_key` (sea-query 1.0.2, `src/table/create.rs:250` ;
-        // même idiomatisme que `src/lymaille/migration.rs`). Aucun défaut serveur :
-        // `delivered_at` est posé par ./dispatch.sdd. Aucune clé étrangère (`Must not`).
+        // Index **unique** de déduplication (`Must` amendé, DSD `events#FR-8`) : les
+        // `NULL` (événements sans clé) n'y créent jamais de conflit, PostgreSQL les admet
+        // en plusieurs exemplaires.
+        manager
+            .create_index(
+                Index::create()
+                    .unique()
+                    .if_not_exists()
+                    .name("uq_miryad_events_dedup_key")
+                    .table(Event::Table)
+                    .col(Event::DedupKey)
+                    .to_owned(),
+            )
+            .await?;
+        // Table de remise, dans l'ordre de ./delivery.sdd amendé (2026-11-26) : **clé
+        // primaire composite** (`event_id`, `consumer`) posée par un `Index::create()` rendu
+        // `primary` par `TableCreateStatement::primary_key` (sea-query 1.0.2,
+        // `src/table/create.rs:250` ; même idiomatisme que `src/lymaille/migration.rs`).
+        // Aucun défaut serveur : `state`, `attempts`, `next_attempt_at` et `settled_at` sont
+        // posés par ./dispatch.sdd. Aucune clé étrangère (`Must not`).
         let mut statement = Table::create();
         statement
             .table(EventDelivery::Table)
             .if_not_exists()
             .col(ColumnDef::new(EventDelivery::EventId).big_integer().not_null())
             .col(ColumnDef::new(EventDelivery::Consumer).string_len(64).not_null())
+            .col(ColumnDef::new(EventDelivery::State).string_len(16).not_null())
+            .col(ColumnDef::new(EventDelivery::Attempts).integer().not_null())
             .col(
-                ColumnDef::new(EventDelivery::DeliveredAt)
+                ColumnDef::new(EventDelivery::NextAttemptAt)
                     .timestamp_with_time_zone()
                     .not_null(),
+            )
+            .col(
+                ColumnDef::new(EventDelivery::SettledAt)
+                    .timestamp_with_time_zone()
+                    .null(),
             );
         let mut primary_key = Index::create();
         primary_key
             .col(EventDelivery::EventId)
             .col(EventDelivery::Consumer);
         statement.primary_key(&mut primary_key);
-        manager.create_table(statement.take()).await
+        manager.create_table(statement.take()).await?;
+        // Index de service de la sélection des remises à reprendre (`Must` amendé).
+        manager
+            .create_index(
+                Index::create()
+                    .if_not_exists()
+                    .name("ix_miryad_event_deliveries_due")
+                    .table(EventDelivery::Table)
+                    .col(EventDelivery::Consumer)
+                    .col(EventDelivery::State)
+                    .col(EventDelivery::NextAttemptAt)
+                    .to_owned(),
+            )
+            .await
     }
 
     /// Deux `DROP TABLE` dans l'ordre inverse de `up` — remises puis journal — sans
@@ -140,14 +181,25 @@ mod tests {
     const EVENTS_TABLE: &str = "miryad_events";
     const DELIVERIES_TABLE: &str = "miryad_event_deliveries";
 
-    /// Les cinq colonnes de `miryad_events` du `Must`, dans l'ordre d'`up`.
-    const EVENT_COLUMNS: [&str; 5] = ["id", "kind", "scope", "payload", "created_at"];
+    /// Les six colonnes de `miryad_events` du `Must` amendé (2026-11-26), dans l'ordre d'`up`.
+    const EVENT_COLUMNS: [&str; 6] = ["id", "kind", "scope", "payload", "created_at", "dedup_key"];
 
-    /// Les trois colonnes de `miryad_event_deliveries` du `Must`, dans l'ordre d'`up`.
-    const DELIVERY_COLUMNS: [&str; 3] = ["event_id", "consumer", "delivered_at"];
+    /// Les six colonnes de `miryad_event_deliveries` du `Must` amendé (2026-11-26), dans
+    /// l'ordre d'`up` — `delivered_at` n'existe plus.
+    const DELIVERY_COLUMNS: [&str; 6] = [
+        "event_id",
+        "consumer",
+        "state",
+        "attempts",
+        "next_attempt_at",
+        "settled_at",
+    ];
 
-    /// L'index unique du `Must`.
-    const EVENTS_INDEX: &str = "ix_miryad_events_created_at";
+    /// Les deux index de `miryad_events` du `Must` amendé.
+    const EVENTS_INDEXES: [&str; 2] = ["ix_miryad_events_created_at", "uq_miryad_events_dedup_key"];
+
+    /// L'index de `miryad_event_deliveries` du `Must` amendé.
+    const DELIVERIES_INDEXES: [&str; 1] = ["ix_miryad_event_deliveries_due"];
 
     // ── Scénarios contre PostgreSQL réel (`#[ignore]`, convention du banc : variable
     // `MIRYAD_TEST_PG_URL`, pattern de `src/dashboards/migration.rs`) ──────────────────
@@ -208,37 +260,58 @@ mod tests {
         })
     }
 
-    /// Index présents sur `miryad_events`, interrogés via `pg_indexes` (le `search_path`
-    /// du pool cible le schéma de test).
-    async fn index_names(db: &DatabaseConnection, table: &str) -> Vec<String> {
+    /// Index présents sur `table`, interrogés via `pg_indexes` (le `search_path` du pool
+    /// cible le schéma de test), triés.
+    async fn index_names(db: &DatabaseConnection, table: &str, expected: &[&str]) -> Vec<String> {
+        let list = expected
+            .iter()
+            .map(|name| format!("'{name}'"))
+            .collect::<Vec<_>>()
+            .join(", ");
         let rows = db
             .query_all_raw(Statement::from_string(
                 db.get_database_backend(),
                 format!(
                     "SELECT indexname FROM pg_indexes WHERE tablename = '{table}' \
-                     AND indexname = ANY(ARRAY['{EVENTS_INDEX}'])"
+                     AND indexname = ANY(ARRAY[{list}])"
                 ),
             ))
             .await
             .expect("sonde pg_indexes réussit");
-        rows.iter()
+        let mut names: Vec<String> = rows
+            .iter()
             .map(|row| {
                 row.try_get::<String>("", "indexname")
                     .expect("indexname est une chaîne")
             })
-            .collect()
+            .collect();
+        names.sort_unstable();
+        names
     }
 
-    /// Ligne de remise complète (`Scenario` de la clé composite) : `delivered_at` est posé
-    /// par le test — aucun défaut serveur dans la table (`Must` de ./migration.sdd).
+    /// Ligne de remise complète (`Scenario` de la clé composite) : `settled_at` est laissé
+    /// `NULL` (ligne `pending`) — aucun défaut serveur dans la table (`Must` amendé de
+    /// ./migration.sdd, 2026-11-26).
     async fn insert_delivery(
         db: &DatabaseConnection,
         event_id: i64,
         consumer: &str,
     ) -> Result<(), sea_orm::DbErr> {
         db.execute_unprepared(&format!(
-            "INSERT INTO {DELIVERIES_TABLE} (event_id, consumer, delivered_at) \
-             VALUES ({event_id}, '{consumer}', '2026-11-24T00:00:00Z')"
+            "INSERT INTO {DELIVERIES_TABLE} (event_id, consumer, state, attempts, next_attempt_at) \
+             VALUES ({event_id}, '{consumer}', 'pending', 0, '2026-11-24T00:00:00Z')"
+        ))
+        .await
+        .map(|_| ())
+    }
+
+    /// Ligne d'événement (`Scenario` de la clé de déduplication) : `dedup_key` est posé à
+    /// `NULL` ou à la clé donnée ; aucun défaut serveur (`Must` de ./migration.sdd).
+    async fn insert_event(db: &DatabaseConnection, dedup_key: Option<&str>) -> Result<(), sea_orm::DbErr> {
+        let key = dedup_key.map_or_else(|| "NULL".to_string(), |k| format!("'{k}'"));
+        db.execute_unprepared(&format!(
+            "INSERT INTO {EVENTS_TABLE} (kind, scope, payload, created_at, dedup_key) \
+             VALUES ('test.event', 'scope/1', '{{}}', '2026-11-24T00:00:00Z', {key})"
         ))
         .await
         .map(|_| ())
@@ -283,11 +356,25 @@ mod tests {
                 "la colonne {column} de {DELIVERIES_TABLE} doit exister après up"
             );
         }
-        let present = index_names(&db, EVENTS_TABLE).await;
+        let present = index_names(&db, EVENTS_TABLE, &EVENTS_INDEXES).await;
+        let mut expected = EVENTS_INDEXES
+            .iter()
+            .map(|name| (*name).to_string())
+            .collect::<Vec<_>>();
+        expected.sort_unstable();
         assert_eq!(
-            present,
-            vec![EVENTS_INDEX.to_string()],
-            "l'index {EVENTS_INDEX} doit exister sur {EVENTS_TABLE} après up"
+            present, expected,
+            "les deux index {EVENTS_INDEXES:?} doivent exister sur {EVENTS_TABLE} après up"
+        );
+        let present = index_names(&db, DELIVERIES_TABLE, &DELIVERIES_INDEXES).await;
+        let mut expected = DELIVERIES_INDEXES
+            .iter()
+            .map(|name| (*name).to_string())
+            .collect::<Vec<_>>();
+        expected.sort_unstable();
+        assert_eq!(
+            present, expected,
+            "l'index {DELIVERIES_INDEXES:?} doit exister sur {DELIVERIES_TABLE} après up"
         );
     }
 
@@ -374,6 +461,35 @@ mod tests {
                 "la colonne {column} doit subsister après le second up"
             );
         }
+    }
+
+    /// Scenario « la clé de déduplication est unique mais facultative » :
+    /// `#[ignore]` faute de PostgreSQL (`MIRYAD_TEST_PG_URL`) ; rejouer avec
+    /// `MIRYAD_TEST_PG_URL=postgres://… cargo test --no-default-features --features events -- events::migration -- --ignored`.
+    #[tokio::test]
+    #[ignore = "exige PostgreSQL (MIRYAD_TEST_PG_URL)"]
+    async fn la_cle_de_deduplication_est_unique_mais_facultative() {
+        let db = pg_schema_db().await;
+        super::Migration
+            .up(&SchemaManager::new(&db))
+            .await
+            .expect("up réussit sur une base PostgreSQL vide");
+        insert_event(&db, None)
+            .await
+            .expect("le premier événement sans `dedup_key` est accepté");
+        insert_event(&db, None).await.expect(
+            "le second événement sans `dedup_key` est accepté — les `NULL` ne \
+                     créent jamais de conflit sur l'index unique",
+        );
+        insert_event(&db, Some("dup-1"))
+            .await
+            .expect("le premier événement porteur d'un `dedup_key` est accepté");
+        let fourth = insert_event(&db, Some("dup-1")).await;
+        assert!(
+            fourth.is_err(),
+            "le quatrième événement, de même `dedup_key`, doit échouer sur l'index unique \
+             uq_miryad_events_dedup_key"
+        );
     }
 
     /// Le `Must` du registre, verrou sans base — test normal. (`./migration.sdd` ne porte
