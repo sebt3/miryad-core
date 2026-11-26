@@ -173,9 +173,10 @@ mod tests {
 
     /// `Scenario` : « la migration suit l'ordre d'enregistrement attendu » — quatre entrées
     /// après les trois internes ; une de plus sous `workflow` (004), une de plus sous `matrix`
-    /// puis cinq sous `lymaille`, une sous `dashboards`, une sous `events` et une sous
+    /// puis cinq sous `lymaille`, une sous `dashboards`, une sous `events` et deux sous
     /// `triggers` (amendements 2026-10-06, 2026-11-02, lot 2 2026-11-03, du 2026-11-13, du
-    /// 2026-11-14, du 2026-11-22 et du 2026-11-24, chacune en dernier).
+    /// 2026-11-14, du 2026-11-22 et du 2026-11-24, et l'amendement 2026-11-26 qui ajoute la
+    /// table des tirs en fin de liste, chacune en dernier).
     #[tokio::test]
     async fn get_migration_files_registers_the_index_migration_after_the_three_internals() {
         let files = Migrator::get_migration_files();
@@ -204,7 +205,10 @@ mod tests {
         #[cfg(feature = "events")]
         expected.push("m20261124_000002_create_events");
         #[cfg(feature = "triggers")]
-        expected.push("m20261124_000003_create_triggers");
+        expected.extend([
+            "m20261124_000003_create_triggers",
+            "m20261127_000001_create_trigger_firings",
+        ]);
 
         assert_eq!(
             names, expected,

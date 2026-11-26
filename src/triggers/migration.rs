@@ -1,7 +1,9 @@
-//! Migration `SeaORM` interne du module `triggers` (`src/triggers/migration.sdd`) :
-//! pose la table `miryad_workflow_triggers` et ses deux index (`uq_..._owner_name` unique,
-//! `ix_..._source` de service). Aucun défaut serveur, aucune clé étrangère : le peuplement
-//! des horodatages incombe aux hooks de `./entity.rs`.
+//! Migrations `SeaORM` internes du module `triggers` (`src/triggers/migration.sdd`) :
+//! la première pose la table `miryad_workflow_triggers` et ses deux index
+//! (`uq_..._owner_name` unique, `ix_..._source` de service) ; la seconde (amendement
+//! 2026-11-26, DSD `DEC-7`) pose la table des tirs `miryad_trigger_firings` à clé primaire
+//! composite et son index de service. Aucun défaut serveur, aucune clé étrangère : le
+//! peuplement des horodatages incombe aux hooks de `./entity.rs`.
 
 use sea_orm_migration::prelude::*;
 
@@ -9,15 +11,19 @@ use sea_orm_migration::prelude::*;
 /// `DeriveMigrationName` donnerait le stem du fichier (`migration`).
 const NAME: &str = "m20261124_000003_create_triggers";
 
+/// Nom de la seconde migration (`Must` amendé 2026-11-26, DSD `DEC-7`), explicite pour la
+/// même raison que `NAME`.
+const FIRINGS_NAME: &str = "m20261127_000001_create_trigger_firings";
+
 /// Migrations du module à assembler par l'hôte (`/src/migration/mod.sdd`, en fin de liste
-/// **après** les entrées `events`) : une seule entrée. Consommée par l'assemblage depuis
-/// le clos de la case d'amendement 2026-11-24 de cette spec.
+/// **après** les entrées `events`) : deux entrées dans l'ordre du contrat (amendement
+/// 2026-11-26, DSD `DEC-7`).
 #[must_use]
 pub(crate) fn migrations() -> Vec<Box<dyn sea_orm_migration::MigrationTrait>> {
-    vec![Box::new(Migration)]
+    vec![Box::new(Migration), Box::new(MigrationFirings)]
 }
 
-/// Migration unique du module : pose `miryad_workflow_triggers` puis ses deux index.
+/// Première migration du module : pose `miryad_workflow_triggers` puis ses deux index.
 struct Migration;
 
 impl MigrationName for Migration {
@@ -131,6 +137,75 @@ impl MigrationTrait for Migration {
     }
 }
 
+/// Seconde migration du module (amendement 2026-11-26, DSD `DEC-7`) : pose la table des
+/// tirs `miryad_trigger_firings` puis son index de service.
+struct MigrationFirings;
+
+impl MigrationName for MigrationFirings {
+    fn name(&self) -> &str {
+        FIRINGS_NAME
+    }
+}
+
+#[derive(DeriveIden)]
+enum TriggerFiring {
+    #[sea_orm(iden = "miryad_trigger_firings")]
+    Table,
+    BindingId,
+    EventId,
+    FiredAt,
+}
+
+#[async_trait::async_trait]
+impl MigrationTrait for MigrationFirings {
+    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        // Table des tirs aux trois colonnes du contrat amendé, dans l'ordre de
+        // ./firing.sdd : **clé primaire composite** (`binding_id`, `event_id`) posée par un
+        // `Index::create()` rendu `primary` par `TableCreateStatement::primary_key` (sea-query
+        // 1.0.2, `src/table/create.rs:250` ; même idiomatisme que
+        // `../events/migration.rs`). Aucun défaut serveur : `fired_at` est porté par
+        // ./consumer.sdd. Aucune clé étrangère, pas de `jsonb` (`Must not` de la spec).
+        let mut statement = Table::create();
+        statement
+            .table(TriggerFiring::Table)
+            .if_not_exists()
+            .col(ColumnDef::new(TriggerFiring::BindingId).integer().not_null())
+            .col(ColumnDef::new(TriggerFiring::EventId).big_integer().not_null())
+            .col(
+                ColumnDef::new(TriggerFiring::FiredAt)
+                    .timestamp_with_time_zone()
+                    .not_null(),
+            );
+        let mut primary_key = Index::create();
+        primary_key
+            .col(TriggerFiring::BindingId)
+            .col(TriggerFiring::EventId);
+        statement.primary_key(&mut primary_key);
+        manager.create_table(statement.take()).await?;
+        // Index de service : balayage des tirs d'une liaison donnés, la cadence de 10 s de
+        // ./schedule.sdd.
+        manager
+            .create_index(
+                Index::create()
+                    .if_not_exists()
+                    .name("ix_miryad_trigger_firings_binding")
+                    .table(TriggerFiring::Table)
+                    .col(TriggerFiring::BindingId)
+                    .col(TriggerFiring::FiredAt)
+                    .to_owned(),
+            )
+            .await
+    }
+
+    async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        // Un seul `DROP TABLE`, sans `IF EXISTS` (`Must` amendé de ./migration.sdd) :
+        // l'index tombe avec la table ; aucune autre table touchée (`Must not`).
+        manager
+            .drop_table(Table::drop().table(TriggerFiring::Table).to_owned())
+            .await
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use sea_orm::{ConnectOptions, ConnectionTrait, Database, DatabaseConnection, Statement};
@@ -160,6 +235,15 @@ mod tests {
         "uq_miryad_workflow_triggers_owner_name",
         "ix_miryad_workflow_triggers_source",
     ];
+
+    /// Table des tirs de la seconde migration (amendement 2026-11-26, DSD `DEC-7`).
+    const FIRINGS_TABLE: &str = "miryad_trigger_firings";
+
+    /// Les trois colonnes de `miryad_trigger_firings` du `Must` amendé, dans l'ordre d'`up`.
+    const FIRING_COLUMNS: [&str; 3] = ["binding_id", "event_id", "fired_at"];
+
+    /// L'index de service de la table des tirs (amendement 2026-11-26).
+    const FIRINGS_INDEXES: [&str; 1] = ["ix_miryad_trigger_firings_binding"];
 
     // ── Scénarios contre PostgreSQL réel (`#[ignore]`, convention du banc : variable
     // `MIRYAD_TEST_PG_URL`, pattern de `../events/migration.rs`) ─────────────────────
@@ -236,6 +320,53 @@ mod tests {
             .map(|row| {
                 row.try_get::<String>("", "indexname")
                     .expect("indexname est une chaîne")
+            })
+            .collect()
+    }
+
+    /// Index présents sur `miryad_trigger_firings`, interrogés via `pg_indexes`
+    /// (amendement 2026-11-26).
+    async fn firings_index_names(db: &DatabaseConnection) -> Vec<String> {
+        let rows = db
+            .query_all_raw(Statement::from_string(
+                db.get_database_backend(),
+                format!(
+                    "SELECT indexname FROM pg_indexes WHERE tablename = '{FIRINGS_TABLE}' \
+                     AND indexname = ANY(ARRAY['{}']) ORDER BY indexname",
+                    FIRINGS_INDEXES.join("','")
+                ),
+            ))
+            .await
+            .expect("sonde pg_indexes réussit");
+        rows.iter()
+            .map(|row| {
+                row.try_get::<String>("", "indexname")
+                    .expect("indexname est une chaîne")
+            })
+            .collect()
+    }
+
+    /// Colonnes de la clé primaire de `miryad_trigger_firings`, dans l'ordre de la contrainte
+    /// (`information_schema`, amendement 2026-11-26).
+    async fn firings_primary_key_columns(db: &DatabaseConnection) -> Vec<String> {
+        let rows = db
+            .query_all_raw(Statement::from_string(
+                db.get_database_backend(),
+                "SELECT kcu.column_name FROM information_schema.table_constraints tc \
+                 JOIN information_schema.key_column_usage kcu \
+                   ON tc.constraint_name = kcu.constraint_name \
+                  AND tc.table_schema = kcu.table_schema \
+                 WHERE tc.table_name = 'miryad_trigger_firings' \
+                   AND tc.constraint_type = 'PRIMARY KEY' \
+                 ORDER BY kcu.ordinal_position"
+                    .to_string(),
+            ))
+            .await
+            .expect("sonde information_schema réussit");
+        rows.iter()
+            .map(|row| {
+                row.try_get::<String>("", "column_name")
+                    .expect("column_name est une chaîne")
             })
             .collect()
     }
@@ -360,22 +491,98 @@ mod tests {
         }
     }
 
-    /// Le `Must` du registre, verrou sans base — test normal. (`./migration.sdd` ne porte
-    /// pas de `Scenario` pour ce point, la consigne de cycle demande le « test du registre
-    /// nommé en lib » — même forme que `../events/migration.rs`.)
+    /// Scenario « la table des tirs est posée et défaite » (amendement 2026-11-26, DSD
+    /// `DEC-7`) : la première migration appliquée, la seconde pose `miryad_trigger_firings`
+    /// (trois colonnes, clé composite, index de service), puis son `down` la retire sans
+    /// toucher `miryad_workflow_triggers`.
+    /// `#[ignore]` faute de PostgreSQL (`MIRYAD_TEST_PG_URL`) ; rejouer avec
+    /// `MIRYAD_TEST_PG_URL=postgres://… cargo test --no-default-features --features triggers -- triggers::migration -- --ignored`.
+    #[tokio::test]
+    #[ignore = "exige PostgreSQL (MIRYAD_TEST_PG_URL)"]
+    async fn la_table_des_tirs_est_posee_et_defaite() {
+        let db = pg_schema_db().await;
+        let manager = SchemaManager::new(&db);
+        let entries = super::migrations();
+        let first = entries
+            .first()
+            .expect("la première entrée de migrations() est présente");
+        let second = entries
+            .get(1)
+            .expect("migrations() rend une seconde entrée (`Must` amendé de ./migration.sdd)");
+        first
+            .up(&manager)
+            .await
+            .expect("la première migration s'applique sur une base PostgreSQL vide");
+        second
+            .up(&manager)
+            .await
+            .expect("le up de la seconde pose miryad_trigger_firings");
+        assert!(
+            manager
+                .has_table(FIRINGS_TABLE)
+                .await
+                .expect("la sonde has_table réussit"),
+            "le up de la seconde migration doit poser {FIRINGS_TABLE}"
+        );
+        for column in FIRING_COLUMNS {
+            assert!(
+                manager
+                    .has_column(FIRINGS_TABLE, column)
+                    .await
+                    .expect("la sonde has_column réussit"),
+                "la colonne {column} de {FIRINGS_TABLE} doit exister après up"
+            );
+        }
+        assert_eq!(
+            firings_primary_key_columns(&db).await,
+            vec!["binding_id".to_string(), "event_id".to_string()],
+            "la clé primaire composite de {FIRINGS_TABLE} est (binding_id, event_id)"
+        );
+        assert_eq!(
+            firings_index_names(&db).await,
+            FIRINGS_INDEXES.into_iter().map(String::from).collect::<Vec<_>>(),
+            "l'index ix_miryad_trigger_firings_binding doit exister sur {FIRINGS_TABLE} après up"
+        );
+        second
+            .down(&manager)
+            .await
+            .expect("le down de la seconde migration réussit sur la table posée");
+        assert!(
+            !manager
+                .has_table(FIRINGS_TABLE)
+                .await
+                .expect("la sonde has_table réussit"),
+            "le down de la seconde migration doit dropper {FIRINGS_TABLE}"
+        );
+        assert!(
+            manager
+                .has_table(TRIGGERS_TABLE)
+                .await
+                .expect("la sonde has_table réussit"),
+            "le down de la seconde migration ne touche pas {TRIGGERS_TABLE}"
+        );
+    }
+
+    /// Le `Must` du registre amendé (2026-11-26, DSD `DEC-7`), verrou sans base — test
+    /// normal. (`./migration.sdd` ne porte pas de `Scenario` pour ce point, la consigne de
+    /// cycle demande le « test du registre nommé en lib » — même forme que
+    /// `../events/migration.rs`.)
     #[test]
-    fn migrations_rend_une_entree_nommee() {
+    fn migrations_rend_deux_entrees_nommees() {
         let entries = super::migrations();
         assert_eq!(
             entries.len(),
-            1,
-            "migrations() doit rendre exactement une entrée (`Must` de ./migration.sdd)"
+            2,
+            "migrations() doit rendre exactement deux entrées (`Must` amendé de ./migration.sdd)"
         );
-        let entry = entries.first().expect("une entrée au moins");
+        let names: Vec<&str> = entries.iter().map(|entry| entry.name()).collect();
         assert_eq!(
-            entry.name(),
-            "m20261124_000003_create_triggers",
-            "le nom de l'entrée est celui du contrat"
+            names,
+            [
+                "m20261124_000003_create_triggers",
+                "m20261127_000001_create_trigger_firings",
+            ],
+            "les deux noms du contrat, dans l'ordre"
         );
     }
 }

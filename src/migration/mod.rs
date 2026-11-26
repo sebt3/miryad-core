@@ -173,7 +173,10 @@ mod tests {
         #[cfg(feature = "events")]
         stems.push("m20261124_000002_create_events");
         #[cfg(feature = "triggers")]
-        stems.push("m20261124_000003_create_triggers");
+        stems.extend([
+            "m20261124_000003_create_triggers",
+            "m20261127_000001_create_trigger_firings",
+        ]);
         stems
     }
 
@@ -405,12 +408,13 @@ mod tests {
         // — la provenance des toolsets (amendements 2026-11-02, 2026-11-03, du 2026-11-13 issue
         // #73, du 2026-11-14 issue #81 lot 3 et du 2026-11-22 migration lymaille 0.4.0), ajoutée
         // après toutes les autres en fin de liste ; sous `dashboards`, c'est la migration du
-        // module (amendement 2026-11-24, ajoutée après `lymaille`) ; sous `events`, puis
-        // `triggers`, c'est la migration de chacun de ces modules, ajoutés en fin de liste après
-        // `dashboards` dans cet ordre (amendement 2026-11-24). C'est elle que `down(Some(1))`
-        // défait.
+        // module (amendement 2026-11-24, ajoutée après `lymaille`) ; sous `events`, c'est la
+        // migration du module events, ajoutée en fin de liste après `dashboards` (amendement
+        // 2026-11-24) ; sous `triggers`, c'est la seconde migration du module triggers — la
+        // table des tirs — ajoutée après la sienne en fin de liste (amendements 2026-11-24 et
+        // 2026-11-26). C'est elle que `down(Some(1))` défait.
         let expected_last = if cfg!(feature = "triggers") {
-            "m20261124_000003_create_triggers"
+            "m20261127_000001_create_trigger_firings"
         } else if cfg!(feature = "events") {
             "m20261124_000002_create_events"
         } else if cfg!(feature = "dashboards") {
@@ -543,9 +547,10 @@ mod tests {
             "les tables miryad_matrix_* existent après up"
         );
         let expected_last: &str = if cfg!(feature = "triggers") {
-            // La migration du module triggers est ajoutée après toutes les autres en fin de
-            // liste (amendement 2026-11-24, après `events`) : elle ferme le tracking.
-            "m20261124_000003_create_triggers"
+            // La seconde migration du module triggers (la table des tirs) est ajoutée après
+            // toutes les autres en fin de liste (amendement 2026-11-26, après la sienne du
+            // 2026-11-24) : elle ferme le tracking.
+            "m20261127_000001_create_trigger_firings"
         } else if cfg!(feature = "events") {
             // Celle du module events ferme la liste sous `events` sans `triggers` (amendement
             // 2026-11-24, après `dashboards`).
@@ -630,7 +635,9 @@ mod tests {
                 .expect("has_column probe succeeds")
         }
         let expected_last = if cfg!(feature = "triggers") {
-            "m20261124_000003_create_triggers"
+            // Sous `triggers`, la seconde migration du module (la table des tirs, amendement
+            // 2026-11-26) ferme le tracking, ajoutée après la sienne du 2026-11-24.
+            "m20261127_000001_create_trigger_firings"
         } else if cfg!(feature = "events") {
             "m20261124_000002_create_events"
         } else {
@@ -643,6 +650,11 @@ mod tests {
              liste qui ferme le tracking"
         );
         let queueued: Vec<(&str, &str)> = vec![
+            #[cfg(feature = "triggers")]
+            (
+                "m20261127_000001_create_trigger_firings",
+                "miryad_trigger_firings",
+            ),
             #[cfg(feature = "triggers")]
             ("m20261124_000003_create_triggers", "miryad_workflow_triggers"),
             #[cfg(feature = "events")]
@@ -804,7 +816,11 @@ mod tests {
         #[cfg(feature = "triggers")]
         Migrator::down(&db, Some(1))
             .await
-            .expect("down Some(1) défait d'abord la migration du module triggers");
+            .expect("down Some(1) défait d'abord la seconde migration du module triggers (la table des tirs, amendement 2026-11-26)");
+        #[cfg(feature = "triggers")]
+        Migrator::down(&db, Some(1))
+            .await
+            .expect("down Some(1) défait ensuite la migration du module triggers");
         #[cfg(feature = "events")]
         Migrator::down(&db, Some(1))
             .await

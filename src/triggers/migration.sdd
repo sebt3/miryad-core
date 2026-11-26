@@ -50,7 +50,11 @@ Tasks:
           est hors du périmètre de `./migration.sdd` — tâche à part de `/src/migration/mod.sdd`,
           comme pour `events` et `dashboards` ; le `#[allow(dead_code)]` de `migrations()` le
           porte, commentaire à la ligne, même forme que `../events/migration.rs`.
-  [ ] Lot correctif C1, case 19 (2026-11-26) : tests d'abord, puis ./migration.rs ; adapter les verrous d'énumération des tests de /src/migration/mod.rs et de /src/migration/m20260930_000001_index_api_tokens_subject.rs (tests seuls, ratifié dans `/AGENTS.md`), modifiables pour cette case.
+  [x] Lot correctif C1, case 19 (2026-11-26) : tests d'abord, puis ./migration.rs ; adapter les verrous d'énumération des tests de /src/migration/mod.rs et de /src/migration/m20260930_000001_index_api_tokens_subject.rs (tests seuls, ratifié dans `/AGENTS.md`), modifiables pour cette case.
+    Validé 2026-11-26 (synthèse validator PASS : @m20261124_000003 intacte octet pour octet au diff ; @m20261127_000001 conforme — trois colonnes @not_null, PK composite, index de service, @down à un @DROP TABLE sans @IF EXISTS, ni FK ni @jsonb ; verrous d'énumération strictement confinés aux @mod tests, assemblage de production absent du diff ; `migrations_rend_deux_entrees_nommees` vert, Scenario neuf `#[ignore]` documenté avec sondes colonnes/PK/index et survie de @miryad_workflow_triggers ; fmt + tests + clippy `-D warnings` verts sur `triggers`, défaut, `--all-features`).
+      [?] Le validator : le `[x]` est pris sur le précédent des cases 8 et 14 (arbitrage (a) du 2026-11-26 : banc PostgreSQL à la clôture du lot) — le `Scenario` « la table des tirs est posée et défaite » n'a pas tourné (`MIRYAD_TEST_PG_URL` absente). Rejouage `--ignored` (flag avant le filtre, la commande documentée dans le test est inefficace telle quelle) à la clôture.
+      [?] Le validator (détails de specs, hors cycle) : ./migration.sdd dit encore « quatre `Scenario`… 4 ignored » — cinq depuis cette case ; et deux notes « @#[allow(dead_code)] de @migrations() reste nécessaire » (ici et ./mod.sdd) sont périmées depuis l'assemblage réel de /src/migration/mod.rs. À corriger par le développeur principal.
+      [?] Le validator : /src/migration/mod.sdd mentionne les deux migrations @triggers sans nommer @miryad_trigger_firings dans sa parenthèse. À préciser hors cycle.
 
 Done when:
   Les `Scenario` sont verts sur `triggers` et `--all-features` (ceux qui exigent PostgreSQL passent sous `MIRYAD_TEST_PG_URL`) ; la spec est relue et approuvée avant ./migration.rs.
