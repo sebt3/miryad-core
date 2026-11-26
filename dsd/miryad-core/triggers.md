@@ -32,6 +32,22 @@ Lancer un run de workflow sur un horaire ou sur un événement, par des liaisons
     - **Source:** `miryad-core/workflow#FR-10` ; `miryad-core/lymaille#FR-9`
     - **Verified by:** `AC-4`
 
+- **FR-5 - MUST:** Une liaison `event` ne tire que si son propriétaire est dans l'audience de l'événement à la remise (`miryad-core/events#FR-6`).
+    - **Source:** user instruction, 2026-11-26
+    - **Verified by:** `AC-5`
+
+- **FR-6 - MUST:** Un intervalle modifié s'applique au plus un cycle de synchronisation plus tard, sans créer de seconde chaîne.
+    - **Source:** revue du lot 1, 2026-11-26
+    - **Verified by:** `AC-6`
+
+- **FR-7 - MUST:** Une erreur de base passagère n'arrête pas une chaîne horaire et ne repousse pas son échéance d'un intervalle entier.
+    - **Source:** revue du lot 1, 2026-11-26
+    - **Verified by:** `AC-7`
+
+- **FR-8 - MUST:** Une liaison `event` sur `workflow.run.finished` (`miryad-core/events#FR-8`) tire au plus une fois toutes les 10 secondes. Un tir arrivé trop tôt est retardé, jamais perdu.
+    - **Source:** user instruction, 2026-11-26
+    - **Verified by:** `AC-8`
+
 ## Design Decisions
 
 - **DEC-1 - L'horloge est un objet virtuel Restate qui se replanifie** (2026-11-24)
@@ -62,10 +78,19 @@ Lancer un run de workflow sur un horaire ou sur un événement, par des liaisons
     - **Consequences:** un seul endroit à tester contre Restate ; `workflow` expose un service de plus que l'hôte lie à son endpoint.
     - **Source:** mesure du 2026-11-24 (`DEC-1`)
 
-- **DEC-6 - Une tâche de synchronisation tient les chaînes en vie** (2026-11-24, solde en partie `OI-1`)
-    - **Decision:** `triggers:sync` (intervalle 30 s par défaut) démarre de façon idempotente la chaîne de chaque liaison horaire (interne ou de données). `start` de `periodic` réarme une chaîne dont l'échéance a été dépassée de plus d'une minute (état `next_due_ms`) : une chaîne suspendue par Restate (70 tentatives puis `Pause`) est reprise au prochain passage de la synchronisation.
-    - **Consequences:** une liaison créée après le démarrage commence à tirer au plus `sync_interval_secs` plus tard ; l'hôte n'appelle que `start_dispatcher` et `start_triggers` au démarrage.
-    - **Source:** user instruction, 2026-11-24 ; mesure du 2026-11-24
+- **DEC-6 - Les chaînes ne se mettent pas en pause ; la synchronisation les démarre** (2026-11-24, révisé le 2026-11-26)
+    - **Context:** la rédaction initiale comptait sur `start` pour réarmer une chaîne passée en `Pause` après 70 essais. Une invocation en pause garde le verrou de son objet virtuel (annonce de Restate 1.5), donc le `start` suivant attendrait derrière elle (**ASSUMPTION**, non mesurée).
+    - **Decision:** les handlers de `Periodic` réessaient sans fin en pratique (nombre d'essais très élevé, intervalle plafonné à environ 60 s), par `invocation_retry_policy` déclaré dans la crate. `triggers:sync` (30 s par défaut) démarre de façon idempotente la chaîne de chaque liaison horaire ; `start` s'envoie sans attendre la fin du handler. Toute valeur qui décide d'une commande journalisée est lue dans le journal.
+    - **Alternatives:** tuer l'invocation après N essais : `events:dispatch` et `triggers:sync` n'ont d'autre réarmement que le démarrage d'un réplica, et l'effet d'un `kill` sur l'envoi différé n'est pas vérifié.
+    - **Consequences:** une chaîne repart seule au retour du service, sans action de l'hôte ; une liaison créée après le démarrage tire au plus `sync_interval_secs` plus tard ; l'hôte n'appelle que `start_dispatcher` et `start_triggers`.
+    - **Source:** user instruction, 2026-11-24 et 2026-11-26 ; `restate-sdk-macros` 0.12.1, `struct_ast.rs`
+
+- **DEC-7 - Les boucles sont permises et cadencées** (2026-11-26)
+    - **Context:** l'enchaînement de workflows et la boucle voulue (relancer jusqu'au succès, traitement continu) sont des usages légitimes. La boucle accidentelle reste possible, surtout à deux liaisons sur le même événement, dont les runs doublent à chaque tour dans un dispatcher partagé.
+    - **Decision:** aucune garde de profondeur ni d'appartenance. La cadence de `FR-8` vise les seules liaisons sur `workflow.run.finished`, unique source de boucle de la crate ; les autres événements ne sont pas bridés.
+    - **Alternatives:** refuser ces liaisons ; interdire qu'une liaison tire deux fois dans une lignée ; une profondeur maximale par liaison ; ignorer les tirs en trop (garantie de `FR-3` rompue) ; cadencer tous les types (un flux bavard serait ralenti).
+    - **Consequences:** une boucle qui double accumule un retard jusqu'à la désactivation de la liaison, qui solde les remises en attente. L'attente n'est pas un essai (`miryad-core/events#FR-7`). **TBD, en spec :** où vit l'heure du dernier tir ; une colonne de `miryad_workflow_triggers` demanderait de modifier en place `m20261124_000003`, donc une exception à consigner.
+    - **Source:** user instruction, 2026-11-26
 
 ## Acceptance Criteria
 
@@ -73,10 +98,14 @@ Lancer un run de workflow sur un horaire ou sur un événement, par des liaisons
 - **AC-2:** Les liaisons internes existent après le démarrage et un `DELETE` d'API est refusé.
 - **AC-3:** Rejouer le dispatcher sur le même événement ne crée pas de second run.
 - **AC-4:** Un propriétaire qui ne peut pas lancer la définition ne peut pas créer la liaison.
+- **AC-5:** Deux liaisons sur le même type, un seul propriétaire dans l'audience : un seul run.
+- **AC-6:** Un intervalle ramené de 30 jours à une minute tire dans les minutes qui suivent, une fois par échéance.
+- **AC-7:** Une erreur de base à l'échéance d'une liaison mensuelle ne fait pas sauter le mois.
+- **AC-8:** Une liaison qui se relance sur sa propre fin de run produit au plus un run par tranche de 10 secondes ; deux fins de run simultanées donnent à terme deux runs.
 
 ## Open Issues
 
-- **OI-1:** **Chaîne suspendue par Restate.** La politique de reprise par défaut d'un service est de 70 tentatives puis `Pause` (mesuré : `on_max_attempts: Pause`) : un service injoignable plus d'environ une heure laisse un tick en pause. Le réarmement par `triggers:sync` est spécifié (`DEC-6`). **TBD :** réglage de la politique de reprise à l'enregistrement du déploiement, pour ne plus subir la pause.
+- **OI-1:** **Politique d'essais à prouver.** Arbitrée par `DEC-6` ; la politique par défaut mesurée est de 70 tentatives puis `Pause`. **TBD, au banc avant livraison :** plafond éventuel imposé par le serveur Restate au nombre d'essais, et reprise d'une chaîne après une coupure plus longue que la politique par défaut.
 - **OI-3:** **Mappage de la charge utile vers `vars`** : copie brute dans une variable `event`, ou gabarit par liaison. **TBD.**
 - **OI-4:** **Rattrapage des échéances manquées** après un arrêt long. Mesuré : la chaîne `send_after` ne rattrape pas (reprise sans rafale), ce qui est un « intervalle » et non des « créneaux cron ». **TBD :** une liaison cron (créneaux) veut-elle un rattrapage ; expression cron calculée par le tick lui-même.
 - **OI-5:** **`on_failure` (#26) et échecs de run déclenché** : un run déclenché qui échoue émet-il un événement `workflow.run.failed` ? Lien avec `miryad-core/workflow#OI-5`. **TBD.**

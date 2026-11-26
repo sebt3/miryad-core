@@ -191,6 +191,11 @@ la syntaxe `.sdd`, `specdd resolve <cible>` vérifie la chaîne de specs avant d
   place une troisième fois (retrait des colonnes `kind` et `default_agent` de la table des types de contexte, portées par le `ContextType` de `lymaille` 0.2.0 ; DSD `lymaille#DEC-28` révisé) ; même clause de sortie.
   Exception actée le 2026-11-11 (feature `lymaille` jamais déployée) : `m20261104_000001` est modifiée en
   place une quatrième fois (colonne `script_grants` sur `catalog_context_types`, DSD `scripts-hote#DEC-2`) ; même clause de sortie.
+  Exception actée le 2026-11-26 (0.5.0 non publiée) : `m20261124_000002` est modifiée en place (suivi des essais sur
+  `miryad_event_deliveries`, DSD `events#DEC-3`) ; même clause de sortie.
+  Ratifié le 2026-11-26 : aligner le seul test inline d'ordre d'enregistrement de `m20260930_000001` quand une migration
+  est ajoutée en fin de liste (précédents `matrix`, `lymaille`, `dashboards`, `events`, `triggers`) n'est pas une
+  modification de la migration ; `up` et `down` restent intouchables.
 
 ## Git
 
