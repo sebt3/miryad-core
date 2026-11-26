@@ -76,25 +76,21 @@ impl InternalBinding {
     }
 
     /// Le nom de la liaison.
-    #[allow(dead_code)] // ./config.sdd Exposes : accesseur déclaré avec le fichier, appelants à venir (./schedule.sdd).
     pub(crate) fn name(&self) -> &str {
         &self.name
     }
 
     /// L'intervalle du réveil, en secondes.
-    #[allow(dead_code)] // ./config.sdd Exposes : accesseur déclaré avec le fichier, appelants à venir (./schedule.sdd).
     pub(crate) fn interval_secs(&self) -> i64 {
         self.interval_secs
     }
 
     /// Le DAG lancé à chaque tir.
-    #[allow(dead_code)] // ./config.sdd Exposes : accesseur déclaré avec le fichier, appelants à venir (./schedule.sdd).
     pub(crate) fn dag(&self) -> &DagSteps {
         &self.dag
     }
 
     /// Les variables statiques de la liaison.
-    #[allow(dead_code)] // ./config.sdd Exposes : accesseur déclaré avec le fichier, appelants à venir (./schedule.sdd).
     pub(crate) fn vars(&self) -> &Map<String, Value> {
         &self.vars
     }
@@ -171,31 +167,26 @@ impl TriggersConfig {
     }
 
     /// L'accès à l'ingress Restate.
-    #[allow(dead_code)] // ./config.sdd Exposes : accesseur déclaré avec le fichier, appelants à venir (./consumer.sdd, ./schedule.sdd).
     pub(crate) fn workflow(&self) -> &WorkflowConfig {
         &self.workflow
     }
 
     /// Le client HTTP des lancements.
-    #[allow(dead_code)] // ./config.sdd Exposes : accesseur déclaré avec le fichier, appelants à venir (./consumer.sdd, ./schedule.sdd).
     pub(crate) fn http(&self) -> &reqwest::Client {
         &self.http
     }
 
     /// Les liaisons internes déclarées, dans l'ordre de déclaration.
-    #[allow(dead_code)] // ./config.sdd Exposes : accesseur déclaré avec le fichier, appelants à venir (./schedule.sdd).
     pub(crate) fn internal(&self) -> &[InternalBinding] {
         &self.internal
     }
 
     /// La liaison interne nommée `name`, si elle est déclarée.
-    #[allow(dead_code)] // ./config.sdd Exposes : accesseur déclaré avec le fichier, appelants à venir (./schedule.sdd).
     pub(crate) fn internal_named(&self, name: &str) -> Option<&InternalBinding> {
         self.internal.iter().find(|b| b.name == name)
     }
 
     /// La période effective de la chaîne de synchronisation, en secondes.
-    #[allow(dead_code)] // ./config.sdd Exposes : accesseur déclaré avec le fichier, appelants à venir (./schedule.sdd).
     pub(crate) fn sync_interval_secs(&self) -> u64 {
         self.sync_interval_secs
     }
@@ -253,7 +244,6 @@ pub fn configure(config: TriggersConfig) -> Result<(), TriggersError> {
 
 /// La configuration posée ; [`TriggersError::NotConfigured`] (`MRD-TRIGGERS-004`) avant
 /// `configure`, jamais un défaut implicite. Sans allocation ni verrou autre que `OnceLock`.
-#[allow(dead_code)] // ./config.sdd Exposes : current déclaré avec le fichier, appelants à venir (./consumer.sdd, ./schedule.sdd).
 pub(crate) fn current() -> Result<&'static TriggersConfig, TriggersError> {
     CONFIG.get().ok_or(TriggersError::NotConfigured)
 }

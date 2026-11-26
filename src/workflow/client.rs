@@ -31,9 +31,8 @@ struct IngressSendResponse {
     /// `status` renvoyé par l'ingress (`Accepted` à la première émission sur une clé,
     /// `PreviouslyAccepted` au rejouage — mesuré sur Restate 1.8.1 le 2026-11-24, ./client.sdd
     /// `Exposes`, amendement 2026-11-24). Lu seulement par [`trigger_run_keyed`].
-    // Consumé par trigger_run_keyed, réservé au module triggers (./client.sdd, amendement
-    // 2026-11-24, DSD triggers#DEC-4) : allow jusqu'à l'implémentation de src/triggers/.
-    #[allow(dead_code)]
+    // Lu par trigger_run_keyed, consommé sous feature `triggers` (./client.sdd, amendement
+    // 2026-11-24, DSD triggers#DEC-4 ; retrait des allows superflus, ../triggers/mod.sdd).
     #[serde(default)]
     status: Option<String>,
 }
@@ -292,8 +291,9 @@ pub async fn trigger_run_named(
 /// `events#FR-8`) : les tirages de liaisons de données passent le nom de leur définition ainsi
 /// filtré, les liaisons internes passent `None`.
 // Consommé par les tirages de src/triggers/ (consumer.rs, schedule.rs), sous feature `triggers`
-// seulement (./client.sdd, amendement 2026-11-26, DSD `events#FR-8`) : allow sous `workflow` seul.
-#[allow(dead_code)]
+// seulement (./client.sdd, amendement 2026-11-26, DSD `events#FR-8`) : vif sous `triggers`,
+// allow sous les graphes `workflow`/`events` sans `triggers`.
+#[cfg_attr(not(feature = "triggers"), allow(dead_code))]
 pub(crate) fn workflow_name_or_none(nom: &str) -> Option<&str> {
     if nom_workflow_valide(nom) { Some(nom) } else { None }
 }
@@ -304,9 +304,9 @@ pub(crate) fn workflow_name_or_none(nom: &str) -> Option<&str> {
 /// exécuté, y compris après sa fin). Réservé à la crate (`triggers`, ./client.sdd `Exposes`,
 /// amendement 2026-11-24, DSD `triggers#DEC-4`) : la surface publique [`trigger_run`] refuse
 /// toute clé fournie (`workflow#AC-4`).
-// Consommé par src/triggers/ à venir (./client.sdd, amendement 2026-11-24,
-// DSD triggers#DEC-4) : allow jusqu'à l'implémentation du module triggers.
-#[allow(dead_code)]
+// Consommé par src/triggers/ (./client.sdd, amendement 2026-11-24, DSD triggers#DEC-4) : vif
+// sous `triggers`, allow sous les graphes `workflow`/`events` sans `triggers`.
+#[cfg_attr(not(feature = "triggers"), allow(dead_code))]
 pub(crate) struct KeyedRun {
     pub(crate) handle: RunHandle,
     pub(crate) already_accepted: bool,
@@ -326,9 +326,9 @@ impl std::fmt::Debug for KeyedRun {
 
 /// Grammaire d'une `run_key` : `[A-Za-z0-9_-]`, 1 à 128 octets (./client.sdd `Exposes`,
 /// amendement 2026-11-24) — vérifiée avant toute requête.
-// Consommé par trigger_run_keyed, réservé à src/triggers/ à venir (./client.sdd,
-// amendement 2026-11-24, DSD triggers#DEC-4) : allow jusqu'à cette implémentation.
-#[allow(dead_code)]
+// Consommé par trigger_run_keyed, réservé à src/triggers/ (./client.sdd, amendement 2026-11-24,
+// DSD triggers#DEC-4) : vif sous `triggers`, allow sous les graphes `workflow`/`events` sans `triggers`.
+#[cfg_attr(not(feature = "triggers"), allow(dead_code))]
 fn valider_cle_run(cle: &str) -> Result<(), WorkflowError> {
     let correcte = !cle.is_empty()
         && cle.len() <= 128
@@ -361,9 +361,9 @@ fn valider_cle_run(cle: &str) -> Result<(), WorkflowError> {
 /// `workflow` (amendement 2026-11-26 de ./client.sdd, DSD `events#FR-8`) : le nom de la définition
 /// écrit dans `RunInput` — les tirages de liaisons de données passent `workflow_name_or_none` de
 /// leur définition, les liaisons internes `None`. Déjà filtré par ses appelants, non revalidé ici.
-// Réservée au module src/triggers/ (./client.sdd, amendement 2026-11-24, DSD triggers#DEC-4) :
-// allow jusqu'à la tâche de retrait des allows superflus (../triggers/mod.sdd).
-#[allow(dead_code)]
+// Consommée par src/triggers/ (./client.sdd, amendement 2026-11-24, DSD triggers#DEC-4) : vif
+// sous `triggers`, allow sous les graphes `workflow`/`events` sans `triggers`.
+#[cfg_attr(not(feature = "triggers"), allow(dead_code))]
 pub(crate) async fn trigger_run_keyed(
     config: &WorkflowConfig,
     http: &reqwest::Client,
