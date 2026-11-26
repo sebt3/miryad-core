@@ -170,6 +170,10 @@ pub struct EventsConfig {
     kinds: EventKinds,
     consumers: Vec<Arc<dyn EventConsumer>>,
     limits: EventLimits,
+    /// Connexion retenue par [`EventsConfig::with_run_events`] pour l'émetteur
+    /// `workflow.run.finished` (`./run_finished.sdd`, amendement 2026-11-26) ; `None` tant que
+    /// `with_run_events` n'a rien déclaré.
+    run_db: Option<sea_orm::DatabaseConnection>,
 }
 
 impl EventsConfig {
@@ -181,6 +185,7 @@ impl EventsConfig {
             kinds,
             consumers: Vec::new(),
             limits: EventLimits::default(),
+            run_db: None,
         }
     }
 
@@ -207,6 +212,26 @@ impl EventsConfig {
         Self { limits, ..self }
     }
 
+    /// Déclare [`RUN_FINISHED_KIND`](super::run_finished::RUN_FINISHED_KIND) avec sa règle
+    /// d'audience [`RunAudience`](super::run_finished::RunAudience) et retient la connexion
+    /// `db` pour l'émetteur de fin de run (`./config.sdd`, amendement 2026-11-26, DSD
+    /// `events#FR-6`, `FR-8`).
+    ///
+    /// # Errors
+    ///
+    /// [`EventsError::InvalidRegistration`] (`MRD-EVENTS-007`) si le type est déjà déclaré —
+    /// la connexion n'est alors pas retenue.
+    pub fn with_run_events(self, db: sea_orm::DatabaseConnection) -> Result<Self, EventsError> {
+        let mut updated = self;
+        updated.kinds.register_with_audience(
+            super::run_finished::RUN_FINISHED_KIND,
+            "Un run de workflow de premier niveau s'est terminé.",
+            Arc::new(super::run_finished::RunAudience),
+        )?;
+        updated.run_db = Some(db);
+        Ok(updated)
+    }
+
     /// Le registre des types déclarés.
     #[allow(dead_code)] // ./config.sdd Exposes : accesseur déclaré avec le fichier, appelants à venir (./emit.sdd).
     pub(crate) fn kinds(&self) -> &EventKinds {
@@ -223,6 +248,12 @@ impl EventsConfig {
     #[allow(dead_code)] // ./config.sdd Exposes : accesseur déclaré avec le fichier, appelants à venir (./emit.sdd, ./dispatch.sdd).
     pub(crate) fn limits(&self) -> EventLimits {
         self.limits
+    }
+
+    /// La connexion retenue par [`with_run_events`](Self::with_run_events) ; `None` sans
+    /// événements de run déclarés (`./config.sdd`, amendement 2026-11-26).
+    pub(crate) fn run_db(&self) -> Option<&sea_orm::DatabaseConnection> {
+        self.run_db.as_ref()
     }
 }
 
@@ -590,5 +621,36 @@ mod tests {
             !rendered.contains("description"),
             "les descriptions ne transparaissent pas : {rendered}"
         );
+    }
+
+    /// Scenario « les événements de run se déclarent avec leur audience » (amendé 2026-11-26,
+    /// case 15) : sur une configuration neuve, la première `with_run_events` déclare
+    /// `RUN_FINISHED_KIND` avec une règle d'audience et retient la connexion ; la seconde,
+    /// appelée sur le résultat, rend `InvalidRegistration` (`007`).
+    #[test]
+    fn scenario_les_evenements_de_run_se_declarent_avec_leur_audience() {
+        let db = sea_orm::MockDatabase::new(sea_orm::DbBackend::Postgres).into_connection();
+        let config = EventsConfig::new(EventKinds::default())
+            .with_run_events(db.clone())
+            .expect("la première déclaration des événements de run réussit");
+        assert!(
+            config
+                .kinds()
+                .contains(crate::events::run_finished::RUN_FINISHED_KIND),
+            "`workflow.run.finished` est déclaré"
+        );
+        assert!(
+            config
+                .kinds()
+                .audience(crate::events::run_finished::RUN_FINISHED_KIND)
+                .is_some(),
+            "le type est déclaré avec sa règle d'audience"
+        );
+        assert!(config.run_db().is_some(), "la connexion est retenue");
+        let err = config
+            .with_run_events(db)
+            .expect_err("un type déjà déclaré ne peut pas être redéclaré");
+        assert_eq!(err, EventsError::InvalidRegistration, "{err}");
+        assert_eq!(err.code(), "MRD-EVENTS-007");
     }
 }

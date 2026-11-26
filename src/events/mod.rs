@@ -21,6 +21,7 @@ pub mod entity;
 pub mod error;
 pub(crate) mod migration;
 pub mod model;
+pub mod run_finished;
 
 // Ré-exports à plat, par sous-module (ordre alphabétique des sous-modules, comme les
 // déclarations ci-dessus), exactement la liste de l'`Exposes` de ./mod.sdd. À l'intérieur des
