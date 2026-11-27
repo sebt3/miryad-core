@@ -344,7 +344,7 @@ Tasks:
       Tests seuls : 7 [x] ./src/triggers/consumer.sdd · 8 [x] ./src/triggers/schedule.sdd · 9 [x] ./src/dashboards/scripted/cache.sdd
       10 [x] ./src/workflow/mod.sdd (ré-export `trigger_run_named`, commentaires)
   [ ] Lot 2, `notifications` (arbitré le 2026-11-27, DSD `miryad-core/notifications`) — après le lot correctif C2, une case à la fois, dans cet ordre, mêmes règles de vérification ; dernière case : `CHANGELOG.md` et README.
-      Cochage au fil du lot : P0 [x] · N0 [x] · S1 [x] · N1 [ ] · N2 [ ] · N3 [ ] · N4 [ ] · N5 [ ] · N6 [ ] · N7 [ ] · N8 [ ] · N9 [ ] · N10 [ ] · N11 [ ] · N12 [ ] · N13 [ ] · N14 [ ] · F1 [ ] · F2 [ ] · F3 [ ] · F4 [ ] · F5 [ ] · F6 [ ] · F7 [ ] · F8 [ ] · F9 [ ] · F10 [ ] · F11 [ ] · F12 [ ] · F13 [ ] · F14 [ ] · F15 [ ] · F16 [ ] · F17 [ ] · F18 [ ] · F19 [ ] · F20 [ ] · F21 [ ]
+      Cochage au fil du lot : P0 [x] · N0 [x] · S1 [x] · N1 [x] · N2 [ ] · N3 [ ] · N4 [ ] · N5 [ ] · N6 [ ] · N7 [ ] · N8 [ ] · N9 [ ] · N10 [ ] · N11 [ ] · N12 [ ] · N13 [ ] · N14 [ ] · F1 [ ] · F2 [ ] · F3 [ ] · F4 [ ] · F5 [ ] · F6 [ ] · F7 [ ] · F8 [ ] · F9 [ ] · F10 [ ] · F11 [ ] · F12 [ ] · F13 [ ] · F14 [ ] · F15 [ ] · F16 [ ] · F17 [ ] · F18 [ ] · F19 [ ] · F20 [ ] · F21 [ ]
       P0 ./tooling.sdd (profils supportés, arbitré 2026-11-27), en tout premier
       N0 ./src/triggers/schedule.sdd puis ./src/triggers/consumer.sdd (codes de journal `009`/`012`, arbitré 2026-11-27)
       S1 ./src/events/model.sdd puis ./src/triggers/consumer.sdd (filtre de portée par segments, arbitré 2026-11-27)

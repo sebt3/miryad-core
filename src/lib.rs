@@ -238,6 +238,11 @@ pub mod events;
 #[cfg(feature = "triggers")]
 pub mod triggers;
 
+/// Notifications (feature `notifications`, désactivée par défaut, implique `events`, donc
+/// `workflow` et `db`) ; voir `dsd/miryad-core/notifications.md`.
+#[cfg(feature = "notifications")]
+pub mod notifications;
+
 #[cfg(test)]
 mod tests {
     /// Scénario verrouillé : « workflow gated par la feature workflow » (`./lib.sdd`, amendement

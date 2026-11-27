@@ -27,8 +27,11 @@ Depends on:
   @sea_orm.
 
 Tasks:
-  [ ] Lot 2, case N1 : tests d'abord (un par `Scenario`), puis ./error.rs ; créer ./mod.rs réduit à `pub mod error;` et déclarer `#[cfg(feature = "notifications")] pub mod notifications;` dans /src/lib.rs (ces deux fichiers sont modifiables pour cette case ;
+  [x] Lot 2, case N1 : tests d'abord (un par `Scenario`), puis ./error.rs ; créer ./mod.rs réduit à `pub mod error;` et déclarer `#[cfg(feature = "notifications")] pub mod notifications;` dans /src/lib.rs (ces deux fichiers sont modifiables pour cette case ;
     la doc de crate et les tests de surface relèvent de la case N13).
+    Validé 2026-11-27 (synthèse validator PASS : @NotificationsError aux cinq codes exacts `001`..`005`, @Display « @MRD-NOTIFICATIONS-NNN: … », @message() borné @200 avec coupe sur frontière de caractère ; @NotificationsFailure @From des deux, @Display délègue ; les deux @Scenario testés nommément à assertions fortes ; @mod.rs réduit à @pub mod error; ; @lib.rs : 5 lignes, rien d'autre ; batterie ciblée notifications + complet + fmt + @specdd lint verts).
+    [?] Wording anglais des cinq messages fixes (« unknown notification kind », etc.) — la spec ne le fige pas. Choix provisoire : l'appliquée, alignée sur la ratification 2026-11-26 de ./../triggers/error.sdd (anglais minimal, contrat observable = code + borne + pas de contenu variable) ; recommandation : ratifier à l'identique.
+    [?] Ligne de doc @/// sur la déclaration `pub mod notifications;` dans /src/lib.rs : requise par @missing_docs, motif identique aux déclarations `workflow`/`dashboards`/`events`/`triggers`. Choix provisoire : conservée ; à confirmer si cette doc devait relever de N13.
 
 Done when:
   Les `Scenario` sont verts sur `notifications` et `--all-features`.
