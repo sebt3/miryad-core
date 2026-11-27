@@ -39,7 +39,9 @@ Tasks:
           n'est listé à `Exposes`) ; choix provisoire : pas de `Serialize`/`Deserialize` ici.
           Options : les dériver maintenant, ou attendre `./emit.sdd` qui décide de la mise en
           base. Recommandation : attendre, `NewEvent` n'est pas la forme stockée.
-  [ ] Case S1 (2026-11-27), après la case N0, avec /src/triggers/consumer.sdd : tests d'abord (le `Scenario` « un filtre de portée compare par segments »), puis `scope_covers` dans ./model.rs ; un `allow(dead_code)` commenté est admis sous les graphes sans `triggers` ni `notifications`.
+  [x] Case S1 (2026-11-27), après la case N0, avec /src/triggers/consumer.sdd : tests d'abord (le `Scenario` « un filtre de portée compare par segments »), puis `scope_covers` dans ./model.rs ; un `allow(dead_code)` commenté est admis sous les graphes sans `triggers` ni `notifications`.
+    Validé 2026-11-27 (synthèse validator PASS : @scope_covers conforme à l'@Exposes — @strip_prefix + @starts_on('/') littéral, zéro allocation ; @scenario_un_filtre_de_portee_compare_par_segments vert nommément sur les 12 couples de l'énoncé ; appel partagé depuis ./../triggers/consumer.rs sans aucune copie — grep @starts_with sans résidu en production hors la fonction elle-même ; batterie ciblée fmt + events + triggers + `--all-features` + notifications + clippy `@-D warnings` sur les quatre graphes + @specdd lint verts).
+    [!] Le validator : le @cfg de l'@allow(dead_code) est @not(feature = "triggers") alors que la lettre dit « sans `triggers` ni `notifications` » — comme `notifications` ne compile encore aucun module, le cfg « exact » ferait échouer la passe @cargo hack sur le graphe `notifications` seul. Avis du validator : ratifier en l'état (cfg exact nécessaire aujourd'hui) ; resserrage en @not(any(triggers, notifications)) possible et souhaitable dès que la case N5 pose un appelant sous `notifications` seul — à inscrire à N5/N6. Non bloquant pour S1.
 
 Done when:
   Les `Scenario` sont verts sur `events` et `--all-features` ; la spec est relue et approuvée avant ./model.rs.

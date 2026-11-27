@@ -159,7 +159,7 @@ pub(crate) async fn lancer_pour_evenement(
         if liaison
             .scope_prefix
             .as_deref()
-            .is_some_and(|prefixe| !event.scope.starts_with(prefixe))
+            .is_some_and(|prefixe| !crate::events::model::scope_covers(prefixe, &event.scope))
         {
             continue;
         }
@@ -852,6 +852,54 @@ mod tests {
         assert!(
             uris.first().is_some_and(|uri| uri.contains("trg-e4-42")),
             "seule la liaison 4 correspond : {uris:?}"
+        );
+    }
+
+    /// Scenario « le filtre de portée ne déborde pas sur un nom voisin » (case S1, arbitré
+    /// 2026-11-27) : une liaison de `scope_prefix` `feeds/1` — un événement de portée
+    /// `feeds/12` (nom voisin, segment non aligné) ne la déclenche pas ; un événement de
+    /// portée `feeds/1` la déclenche. Le filtre est celui de `scope_covers` de
+    /// `../events/model.rs`, jamais recopié.
+    #[tokio::test]
+    async fn scenario_le_filtre_de_portee_ne_deborde_pas_sur_un_nom_voisin() {
+        let stub = StubIngress::spawn(vec![accepted()]);
+        let config = config_vers(&stub.url);
+        let events = config_events_avec_audience("feeds.entry.created", vec![11]);
+        let db_avec_prefixe = || {
+            let mut avec_prefixe = liaison(3, "feeds.entry.created", 11);
+            avec_prefixe.scope_prefix = Some("feeds/1".to_string());
+            MockDatabase::new(DbBackend::Postgres)
+                .append_query_results(vec![vec![avec_prefixe]])
+                .append_query_results(vec![vec![utilisateur(11, "s-ana")]])
+                .append_query_results(vec![vec![definition_ligne(5, 11)]])
+                .into_connection()
+        };
+        lancer_pour_evenement(
+            &db_avec_prefixe(),
+            &config,
+            Some(&events),
+            &evenement(42, "feeds.entry.created", "feeds/12", json!({})),
+        )
+        .await
+        .expect("un nom voisin ne fait pas échouer la remise");
+        assert!(
+            stub.requetes().is_empty(),
+            "aucune requête pour la portée voisine feeds/12 : {:?}",
+            stub.requetes()
+        );
+        lancer_pour_evenement(
+            &db_avec_prefixe(),
+            &config,
+            Some(&events),
+            &evenement(43, "feeds.entry.created", "feeds/1", json!({})),
+        )
+        .await
+        .expect("la portée couverte tire");
+        let uris: Vec<String> = stub.requetes().into_iter().map(|(_, uri, _)| uri).collect();
+        assert_eq!(uris.len(), 1, "une seule requête, pour feeds/1 : {uris:?}");
+        assert!(
+            uris.first().is_some_and(|uri| uri.contains("trg-e3-43")),
+            "c'est la liaison 3 qui tire pour l'événement 43 : {uris:?}"
         );
     }
 
