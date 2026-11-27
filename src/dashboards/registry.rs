@@ -187,12 +187,15 @@ impl WidgetRegistry {
 
     /// Enregistre un type d'hôte : le nom est validé (non vide, au plus 64 octets, dans
     /// `[a-z0-9_-]`, **non réservé**, libre), le schéma est compilé par `jsonschema` **une fois
-    /// ici**. Un refus ne modifie pas le registre.
+    /// ici**, par un résolveur `offline` qui refuse toute référence externe (`$ref` distant,
+    /// `$id` distant, accès réseau ou fichier), quelles que soient les features amont. Un refus
+    /// ne modifie pas le registre.
     ///
     /// # Errors
     ///
     /// [`DashboardsError::InvalidRegistration`] (`MRD-DASHBOARDS-011`) : nom vide, trop long,
-    /// hors `[a-z0-9_-]`, réservé ou déjà pris, ou schéma que `jsonschema` ne compile pas.
+    /// hors `[a-z0-9_-]`, réservé ou déjà pris, ou schéma que `jsonschema` ne compile pas —
+    /// notamment un schéma portant une référence externe.
     pub fn register(&mut self, def: WidgetTypeDef) -> Result<(), DashboardsError> {
         if GENERIC_TYPES.contains(&def.name.as_str()) {
             return Err(DashboardsError::InvalidRegistration);
@@ -220,6 +223,7 @@ impl WidgetRegistry {
             return Err(DashboardsError::InvalidRegistration);
         }
         let validator = jsonschema::options()
+            .offline()
             .build(&def.config_schema)
             .map_err(|_| DashboardsError::InvalidRegistration)?;
         let name = def.name.clone();
@@ -317,8 +321,9 @@ mod tests {
     }
 
     /// Scenario « les refus d'enregistrement laissent le registre intact » : un registre
-    /// portant `kpi` refuse `kpi` de nouveau, `"Kpi"`, le nom vide et un schéma que `jsonschema`
-    /// ne compile pas (`{"type": 5}`) ; `names()` vaut toujours `["kpi"]`.
+    /// portant `kpi` refuse `kpi` de nouveau, `"Kpi"`, le nom vide, un nom de 65 octets (la
+    /// borne est de 64) et un schéma que `jsonschema` ne compile pas (`{"type": 5}`) ; `names()`
+    /// vaut toujours `["kpi"]`.
     #[test]
     fn scenario_les_refus_enregistrement_laissent_le_registre_intact() {
         let mut registry = WidgetRegistry::default();
@@ -330,6 +335,10 @@ mod tests {
             ("nom déjà pris", WidgetTypeDef::new("kpi", schema.clone())),
             ("nom hors [a-z0-9_-]", WidgetTypeDef::new("Kpi", schema.clone())),
             ("nom vide", WidgetTypeDef::new("", schema.clone())),
+            (
+                "nom de 65 octets",
+                WidgetTypeDef::new("a".repeat(65), schema.clone()),
+            ),
             (
                 "schéma non compilable",
                 WidgetTypeDef::new("bad", json!({"type": 5})),
@@ -455,5 +464,78 @@ mod tests {
                 "indicateur scriptable de {name}"
             );
         }
+    }
+
+    /// Scenario « un `$ref` externe est refusé » : un schéma d'hôte dont un `$ref` vise
+    /// `https://example.invalid/s.json`, puis un autre `file:///tmp/s.json`, rendent tous deux
+    /// `InvalidRegistration`, sans accès réseau ni fichier, et le registre reste inchangé ; un
+    /// `$ref` interne (`#/$defs/x`) reste accepté.
+    #[test]
+    fn scenario_un_ref_externe_est_refuse() {
+        let mut registry = WidgetRegistry::default();
+        let external = [
+            (
+                "$ref https",
+                json!({
+                    "type": "object",
+                    "properties": { "x": { "$ref": "https://example.invalid/s.json" } },
+                    "additionalProperties": false
+                }),
+            ),
+            (
+                "$ref file",
+                json!({
+                    "type": "object",
+                    "properties": { "x": { "$ref": "file:///tmp/s.json" } },
+                    "additionalProperties": false
+                }),
+            ),
+        ];
+        for (case, schema) in external {
+            let result = registry.register(WidgetTypeDef::new("remote", schema));
+            assert!(
+                matches!(result, Err(DashboardsError::InvalidRegistration)),
+                "le {case} doit être refusé par InvalidRegistration, sans accès réseau ni fichier"
+            );
+        }
+        assert!(registry.names().is_empty(), "un refus ne modifie pas le registre");
+        registry
+            .register(WidgetTypeDef::new(
+                "internal",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "n": { "$ref": "#/$defs/positive" }
+                    },
+                    "$defs": { "positive": { "type": "integer", "minimum": 1 } },
+                    "additionalProperties": false
+                }),
+            ))
+            .expect("un $ref interne (#/$defs/x) reste accepté");
+        let registered = registry.get("internal").expect("le type est présent");
+        registered
+            .validate_config(&json!({"n": 2}))
+            .expect("la config conforme au $ref interne passe");
+        registered
+            .validate_config(&json!({"n": 0}))
+            .expect_err("le $ref interne s'applique à la validation");
+    }
+
+    /// Bornes du nom : 64 octets passent (cas extrême légal), 65 octets rejoignent les refus —
+    /// la borne `MAX_NAME_BYTES` du `Must` « de plus de 64 octets ».
+    #[test]
+    fn scenario_nom_de_64_octets_passe_et_65_est_refuse() {
+        let mut registry = WidgetRegistry::default();
+        let schema = json!({"type": "object", "additionalProperties": false});
+        let name_64 = "a".repeat(64);
+        registry
+            .register(WidgetTypeDef::new(name_64.clone(), schema.clone()))
+            .expect("un nom de 64 octets passe");
+        let result = registry.register(WidgetTypeDef::new("a".repeat(65), schema));
+        assert!(
+            matches!(result, Err(DashboardsError::InvalidRegistration)),
+            "un nom de 65 octets doit être refusé par InvalidRegistration"
+        );
+        assert_eq!(registry.names(), vec![name_64.as_str()]);
     }
 }
