@@ -28,6 +28,13 @@ struct DeploymentRequest<'a> {
 struct IngressSendResponse {
     #[serde(rename = "invocationId")]
     invocation_id: String,
+    /// `status` renvoyé par l'ingress (`Accepted` à la première émission sur une clé,
+    /// `PreviouslyAccepted` au rejouage — mesuré sur Restate 1.8.1 le 2026-11-24, ./client.sdd
+    /// `Exposes`, amendement 2026-11-24). Lu seulement par [`trigger_run_keyed`].
+    // Lu par trigger_run_keyed, consommé sous feature `triggers` (./client.sdd, amendement
+    // 2026-11-24, DSD triggers#DEC-4 ; retrait des allows superflus, ../triggers/mod.sdd).
+    #[serde(default)]
+    status: Option<String>,
 }
 
 /// Emplacement des trois URL Restate d'une application consommatrice — construit par elle,
@@ -188,6 +195,10 @@ pub async fn trigger_run(
             dag: dag.clone(),
             vars: vars.clone(),
             trigger: trigger.map(str::to_string),
+            // `trigger_run` est inchangée par l'amendement `trigger_run_named` du 2026-11-26
+            // (./client.sdd `Exposes`) : le nom de la définition n'y entre jamais — `None`, non
+            // écrit, portée `-` de l'événement de fin de run (./interpreter.rs, étape 4).
+            workflow: None,
         })
         .send()
         .await
@@ -204,6 +215,197 @@ pub async fn trigger_run(
     Ok(RunHandle {
         run_key,
         invocation_id: decoded.invocation_id,
+    })
+}
+
+/// Grammaire d'un nom de workflow (./client.sdd `Exposes`, amendement 2026-11-26, DSD
+/// `events#FR-8`) : 1 à 128 octets, sans caractère de contrôle ASCII ni `/` — vérifiée avant
+/// toute requête.
+fn nom_workflow_valide(nom: &str) -> bool {
+    !nom.is_empty()
+        && nom.len() <= 128
+        && nom
+            .bytes()
+            .all(|octet| !octet.is_ascii_control() && octet != b'/')
+}
+
+/// [`trigger_run`] dont le corps `RunInput` porte le **nom de la définition** lancée (./client.sdd
+/// `Exposes`, amendement 2026-11-26, DSD `events#FR-8`) : lu par la seule étape de fin de run de
+/// ./interpreter.rs (portée de l'événement `workflow.run.finished`), jamais par un step. Le nom
+/// est validé **avant toute requête** : 1 à 128 octets, sans caractère de contrôle ni `/`. La
+/// requête, la clé (UUID v4 neuf) et le traitement de réponse sont ceux de [`trigger_run`].
+///
+/// # Errors
+///
+/// - `MRD-WORKFLOW-007` (`WorkflowError::InvalidConfig`) : `workflow` hors de la grammaire
+///   (1 à 128 octets, sans caractère de contrôle ni `/`) — refusé **avant toute requête** ; ou
+///   `admin_url` (ou `ingress_url`) invalide par [`WorkflowConfig::validate`].
+/// - Les mêmes que [`trigger_run`] ensuite (`001`/`002`/`003`).
+pub async fn trigger_run_named(
+    config: &WorkflowConfig,
+    http: &reqwest::Client,
+    dag: &DagSteps,
+    vars: &serde_json::Map<String, serde_json::Value>,
+    trigger: Option<&str>,
+    workflow: &str,
+) -> Result<RunHandle, WorkflowError> {
+    let correct = nom_workflow_valide(workflow);
+    if !correct {
+        return Err(WorkflowError::InvalidConfig(format!(
+            "workflow {workflow:?} invalide : 1 à 128 octets, sans caractère de contrôle ni `/`"
+        )));
+    }
+    config.validate()?;
+    let run_key = Uuid::new_v4().to_string();
+    let response = http
+        .post(format!(
+            "{}/DagInterpreter/{}/run/send",
+            config.ingress_url, run_key
+        ))
+        .json(&RunInput {
+            dag: dag.clone(),
+            vars: vars.clone(),
+            trigger: trigger.map(str::to_string),
+            workflow: Some(workflow.to_string()),
+        })
+        .send()
+        .await
+        .map_err(classify_transport_error)?;
+    let status = response.status();
+    if !status.is_success() {
+        let body = response.text().await.map_err(classify_transport_error)?;
+        return Err(WorkflowError::RestateRejected {
+            status: status.as_u16(),
+            body,
+        });
+    }
+    let decoded: IngressSendResponse = response.json().await.map_err(classify_transport_error)?;
+    Ok(RunHandle {
+        run_key,
+        invocation_id: decoded.invocation_id,
+    })
+}
+
+/// Le nom s'il est valide au sens de la grammaire des noms de workflow (mêmes règles que
+/// [`trigger_run_named`]), `None` sinon (./client.sdd `Exposes`, amendement 2026-11-26, DSD
+/// `events#FR-8`) : les tirages de liaisons de données passent le nom de leur définition ainsi
+/// filtré, les liaisons internes passent `None`.
+// Consommé par les tirages de src/triggers/ (consumer.rs, schedule.rs), sous feature `triggers`
+// seulement (./client.sdd, amendement 2026-11-26, DSD `events#FR-8`) : vif sous `triggers`,
+// allow sous les graphes `workflow`/`events` sans `triggers`.
+#[cfg_attr(not(feature = "triggers"), allow(dead_code))]
+pub(crate) fn workflow_name_or_none(nom: &str) -> Option<&str> {
+    if nom_workflow_valide(nom) { Some(nom) } else { None }
+}
+
+/// Résultat de [`trigger_run_keyed`] : la poignée du run (nouveau ou retrouvé) et le signal de
+/// rejouage — `already_accepted` est vrai quand l'ingress a répondu `status:
+/// "PreviouslyAccepted"` (mesuré Restate 1.8.1 le 2026-11-24 : même `invocationId`, un seul run
+/// exécuté, y compris après sa fin). Réservé à la crate (`triggers`, ./client.sdd `Exposes`,
+/// amendement 2026-11-24, DSD `triggers#DEC-4`) : la surface publique [`trigger_run`] refuse
+/// toute clé fournie (`workflow#AC-4`).
+// Consommé par src/triggers/ (./client.sdd, amendement 2026-11-24, DSD triggers#DEC-4) : vif
+// sous `triggers`, allow sous les graphes `workflow`/`events` sans `triggers`.
+#[cfg_attr(not(feature = "triggers"), allow(dead_code))]
+pub(crate) struct KeyedRun {
+    pub(crate) handle: RunHandle,
+    pub(crate) already_accepted: bool,
+}
+
+impl std::fmt::Debug for KeyedRun {
+    /// `RunHandle` (surface publique) ne derive pas `Debug` ; ce `Debug` manuel de l'item
+    /// `pub(crate)` sert aux messages d'assertion des tests (amendement 2026-11-24).
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("KeyedRun")
+            .field("run_key", &self.handle.run_key)
+            .field("invocation_id", &self.handle.invocation_id)
+            .field("already_accepted", &self.already_accepted)
+            .finish()
+    }
+}
+
+/// Grammaire d'une `run_key` : `[A-Za-z0-9_-]`, 1 à 128 octets (./client.sdd `Exposes`,
+/// amendement 2026-11-24) — vérifiée avant toute requête.
+// Consommé par trigger_run_keyed, réservé à src/triggers/ (./client.sdd, amendement 2026-11-24,
+// DSD triggers#DEC-4) : vif sous `triggers`, allow sous les graphes `workflow`/`events` sans `triggers`.
+#[cfg_attr(not(feature = "triggers"), allow(dead_code))]
+fn valider_cle_run(cle: &str) -> Result<(), WorkflowError> {
+    let correcte = !cle.is_empty()
+        && cle.len() <= 128
+        && cle
+            .bytes()
+            .all(|octet| octet.is_ascii_alphanumeric() || octet == b'_' || octet == b'-');
+    if correcte {
+        Ok(())
+    } else {
+        Err(WorkflowError::InvalidConfig(format!(
+            "run_key {cle:?} invalide : [A-Za-z0-9_-] sur 1 à 128 octets"
+        )))
+    }
+}
+
+/// [`trigger_run`] avec la clé de run **fournie** par l'appelant au lieu d'un UUID neuf : la
+/// même requête (`POST {ingress_url}/DagInterpreter/{run_key}/run/send`, même corps `RunInput`),
+/// la garantie Restate d'un seul run exécuté par clé, et le signal [`KeyedRun::already_accepted`]
+/// qui distingue la première émission du rejouage (./client.sdd `Exposes`, amendement 2026-11-24,
+/// DSD `triggers#DEC-4`). Réservée aux modules de la crate (`triggers`) ; la fenêtre de la
+/// garantie est la rétention des clés terminées de Restate (1 jour par défaut).
+///
+/// # Errors
+///
+/// - `MRD-WORKFLOW-007` (`WorkflowError::InvalidConfig`) : `run_key` hors de la grammaire
+///   `[A-Za-z0-9_-]` sur 1 à 128 octets — refusée **avant toute requête** ; ou `admin_url`
+///   (ou `ingress_url`) invalide par [`WorkflowConfig::validate`].
+/// - Les mêmes que [`trigger_run`] ensuite (`001`/`002`/`003`).
+///
+/// `workflow` (amendement 2026-11-26 de ./client.sdd, DSD `events#FR-8`) : le nom de la définition
+/// écrit dans `RunInput` — les tirages de liaisons de données passent `workflow_name_or_none` de
+/// leur définition, les liaisons internes `None`. Déjà filtré par ses appelants, non revalidé ici.
+// Consommée par src/triggers/ (./client.sdd, amendement 2026-11-24, DSD triggers#DEC-4) : vif
+// sous `triggers`, allow sous les graphes `workflow`/`events` sans `triggers`.
+#[cfg_attr(not(feature = "triggers"), allow(dead_code))]
+pub(crate) async fn trigger_run_keyed(
+    config: &WorkflowConfig,
+    http: &reqwest::Client,
+    dag: &DagSteps,
+    vars: &serde_json::Map<String, serde_json::Value>,
+    trigger: Option<&str>,
+    run_key: &str,
+    workflow: Option<&str>,
+) -> Result<KeyedRun, WorkflowError> {
+    valider_cle_run(run_key)?;
+    config.validate()?;
+    let response = http
+        .post(format!(
+            "{}/DagInterpreter/{}/run/send",
+            config.ingress_url, run_key
+        ))
+        .json(&RunInput {
+            dag: dag.clone(),
+            vars: vars.clone(),
+            trigger: trigger.map(str::to_string),
+            // Amendement 2026-11-26 : le nom fourni est écrit dans RunInput ; `None` n'est pas
+            // écrit (`skip_serializing_if`, case 16).
+            workflow: workflow.map(str::to_string),
+        })
+        .send()
+        .await
+        .map_err(classify_transport_error)?;
+    let status = response.status();
+    if !status.is_success() {
+        let body = response.text().await.map_err(classify_transport_error)?;
+        return Err(WorkflowError::RestateRejected {
+            status: status.as_u16(),
+            body,
+        });
+    }
+    let decoded: IngressSendResponse = response.json().await.map_err(classify_transport_error)?;
+    Ok(KeyedRun {
+        handle: RunHandle {
+            run_key: run_key.to_string(),
+            invocation_id: decoded.invocation_id,
+        },
+        already_accepted: decoded.status.as_deref() == Some("PreviouslyAccepted"),
     })
 }
 
@@ -1362,6 +1564,313 @@ mod tests {
         assert!(
             second.get("trigger").is_none(),
             "aucune clé trigger, pas même nulle, quand le déclencheur est None"
+        );
+    }
+
+    // ---------------------------------------------------------------------------
+    // trigger_run_keyed (amendement 2026-11-24, DSD `triggers#DEC-4`)
+    // ---------------------------------------------------------------------------
+
+    /// Corps `202` d'une **première** émission sur une clé : `status: "Accepted"` (mesuré sur
+    /// Restate 1.8.1, ./client.sdd `Exposes`, amendement 2026-11-24).
+    const SEND_PREVIOUSLY_ACCEPTED_BODY: &str =
+        "{\"invocationId\":\"inv_test123\",\"status\":\"PreviouslyAccepted\"}";
+
+    /// Amendement 2026-11-24 : « clé valide rejouée → `already_accepted` vrai ». Le corps de
+    /// rejouage mesuré sur Restate 1.8.1 porte le **même** `invocationId` et
+    /// `status: "PreviouslyAccepted"` ; `trigger_run_keyed` le signale et rend la clé **fournie**
+    /// dans `handle.run_key` (jamais un UUID généré).
+    #[tokio::test]
+    async fn trigger_run_keyed_rejoue_signale_already_accepted() {
+        let stub = StubServer::spawn(202, SEND_PREVIOUSLY_ACCEPTED_BODY.to_string());
+        let config = stub.config();
+        let keyed = super::trigger_run_keyed(
+            &config,
+            &test_http(),
+            &dag_fixture_un_step(),
+            &serde_json::Map::new(),
+            None,
+            "sync-binding-7",
+            None,
+        )
+        .await
+        .expect("le 202 de rejouage devait rendre Ok(KeyedRun)");
+        assert!(
+            keyed.already_accepted,
+            "un corps status PreviouslyAccepted doit rendre already_accepted vrai : {keyed:?}"
+        );
+        assert_eq!(
+            keyed.handle.run_key, "sync-binding-7",
+            "la clé rendue est celle fournie, jamais un UUID généré"
+        );
+        assert_eq!(
+            keyed.handle.invocation_id, "inv_test123",
+            "l'invocationId lu dans le corps est restitué (le même qu'à la première émission)"
+        );
+        let requests = stub.requests();
+        let premiere = requests
+            .first()
+            .expect("la requête de rejouage doit avoir été capturée");
+        assert_eq!(
+            captured_run_key(premiere),
+            Some("sync-binding-7"),
+            "l'URI porte la clé fournie sous la forme /DagInterpreter/{{run_key}}/run/send : {}",
+            premiere.uri
+        );
+    }
+
+    /// Amendement 2026-11-24 : « première émission → faux ». Un corps `status: "Accepted"` rend
+    /// `already_accepted` faux, même `RunHandle` que `trigger_run` (mêmes requête et corps
+    /// `RunInput`), avec la clé fournie dans l'URI.
+    #[tokio::test]
+    async fn trigger_run_keyed_premiere_emission_already_accepted_faux() {
+        let stub = StubServer::spawn(202, SEND_ACCEPTED_BODY.to_string());
+        let config = stub.config();
+        let keyed = super::trigger_run_keyed(
+            &config,
+            &test_http(),
+            &dag_fixture_un_step(),
+            &serde_json::Map::new(),
+            Some("sub-42"),
+            "liaison-42",
+            None,
+        )
+        .await
+        .expect("le 202 de première émission devait rendre Ok(KeyedRun)");
+        assert!(
+            !keyed.already_accepted,
+            "un corps status Accepted doit rendre already_accepted faux : {keyed:?}"
+        );
+        assert_eq!(keyed.handle.run_key, "liaison-42");
+        assert_eq!(keyed.handle.invocation_id, "inv_test123");
+        let requests = stub.requests();
+        let requete = requests
+            .first()
+            .expect("la première émission doit avoir été capturée");
+        assert_eq!(captured_run_key(requete), Some("liaison-42"));
+        let corps: serde_json::Value =
+            serde_json::from_slice(&requete.body).expect("le corps capturé doit être un JSON");
+        assert!(
+            corps.get("dag").is_some() && corps.get("vars").is_some() && corps.get("trigger").is_some(),
+            "même corps RunInput que trigger_run : dag, vars et trigger, rien d'autre"
+        );
+    }
+
+    /// Amendement 2026-11-24 : « clé invalide refusée AVANT requête ». Toute clé hors de la
+    /// grammaire `[A-Za-z0-9_-]` sur 1 à 128 octets rend `InvalidConfig` (`MRD-WORKFLOW-007`)
+    /// sans octet envoyé — preuve par le serveur témoin : le listener vivant n'a capté
+    /// **aucune** requête (un appel réseau partiel eût été `001`/`002`, jamais `007`).
+    #[tokio::test]
+    async fn trigger_run_keyed_cle_invalide_refusee_avant_requete() {
+        let stub = StubServer::spawn(202, SEND_ACCEPTED_BODY.to_string());
+        let config = stub.config();
+        let http = test_http();
+        let dag = dag_fixture_un_step();
+        // Hors grammaire : vide, trop longue (129 octets), espace, deux-points, point, ASCII non
+        // autorisé.
+        let trop_longue = "a".repeat(129);
+        let cles_incorrectes = ["", &trop_longue, "deux mots", "a:b", "a.b", "aé"];
+        for cle in cles_incorrectes {
+            let resultat =
+                super::trigger_run_keyed(&config, &http, &dag, &serde_json::Map::new(), None, cle, None)
+                    .await;
+            assert!(
+                matches!(resultat, Err(WorkflowError::InvalidConfig(_))),
+                "la clé {cle:?} devait être refusée par InvalidConfig (007) : {resultat:?}"
+            );
+        }
+        assert!(
+            stub.requests().is_empty(),
+            "aucune requête ne doit avoir atteint l'ingress pour une clé invalide"
+        );
+    }
+
+    /// Amendement 2026-11-24 : « la fonction publique `trigger_run` refuse toujours une clé »
+    /// (`workflow#AC-4` inchangé) — sa signature n'offre aucun passage de clé et chaque appel
+    /// génère un UUID v4 neuf : deux appels aux mêmes entrées ne peuvent jamais résoudre vers la
+    /// même exécution.
+    #[tokio::test]
+    async fn trigger_run_generera_toujours_une_cle_neuve() {
+        let stub = StubServer::spawn(202, SEND_ACCEPTED_BODY.to_string());
+        let config = stub.config();
+        let http = test_http();
+        let dag = dag_fixture_un_step();
+        let premier = trigger_run(&config, &http, &dag, &serde_json::Map::new(), None)
+            .await
+            .expect("le premier 202 devait rendre Ok(RunHandle)");
+        let second = trigger_run(&config, &http, &dag, &serde_json::Map::new(), None)
+            .await
+            .expect("le second 202 devait rendre Ok(RunHandle)");
+        assert_ne!(
+            premier.run_key, second.run_key,
+            "deux appels trigger_run ne partagent jamais une clé : la réutilisation est réservée \
+             à trigger_run_keyed (pub(crate)), la surface publique refuse toute clé fournie"
+        );
+        for handle in [&premier, &second] {
+            let cle = Uuid::parse_str(&handle.run_key).expect("la clé de trigger_run est un UUID v4");
+            assert_eq!(
+                cle.get_version(),
+                Some(Version::Random),
+                "la clé générée est un UUID v4 aléatoire, jamais une clé déduite de l'entrée"
+            );
+        }
+    }
+
+    // ---------------------------------------------------------------------------
+    // trigger_run_named et workflow_name_or_none (lot correctif C1, case 17,
+    // amendement 2026-11-26 de ./client.sdd, DSD `events#FR-8`)
+    // ---------------------------------------------------------------------------
+
+    /// Scenario « un run nommé porte son nom » : le premier corps capturé, celui de
+    /// `trigger_run_named` avec `deploy`, porte `"workflow":"deploy"` ; le corps du `trigger_run`
+    /// appelé ensuite n'a **pas** la clé `workflow` (`trigger_run` inchangée).
+    #[tokio::test]
+    async fn trigger_run_named_porte_son_nom_dans_le_corps() {
+        let stub = StubServer::spawn(202, SEND_ACCEPTED_BODY.to_string());
+        let config = stub.config();
+        let http = test_http();
+        let dag = dag_fixture_un_step();
+        let named = super::trigger_run_named(&config, &http, &dag, &serde_json::Map::new(), None, "deploy")
+            .await
+            .expect("le 202 du run nommé devait rendre Ok(RunHandle)");
+        assert_eq!(
+            named.invocation_id, "inv_test123",
+            "l'invocationId lu dans le corps est restitué, comme dans trigger_run"
+        );
+        trigger_run(&config, &http, &dag, &serde_json::Map::new(), None)
+            .await
+            .expect("le trigger_run de contraste devait rendre Ok(RunHandle)");
+        let requests = stub.requests();
+        assert_eq!(requests.len(), 2, "deux appels = deux requêtes capturées");
+        let avec_nom = requests
+            .first()
+            .expect("la requête du run nommé doit avoir été capturée");
+        let corps: serde_json::Value =
+            serde_json::from_slice(&avec_nom.body).expect("le corps capturé doit être un JSON");
+        assert_eq!(
+            corps.get("workflow"),
+            Some(&serde_json::Value::String("deploy".to_string())),
+            "le corps de trigger_run_named porte le nom de la définition : {corps}"
+        );
+        let sans_nom = requests
+            .get(1)
+            .expect("la requête de trigger_run doit avoir été capturée");
+        let corps: serde_json::Value =
+            serde_json::from_slice(&sans_nom.body).expect("le corps capturé doit être un JSON");
+        assert!(
+            corps.get("workflow").is_none(),
+            "trigger_run est inchangée : aucune clé workflow dans son corps : {corps}"
+        );
+    }
+
+    /// Scenario « un nom de workflow invalide est refusé avant requête » : vide, `a/b`, un
+    /// caractère de contrôle et 129 octets rendent `InvalidConfig` (`MRD-WORKFLOW-007`) sans
+    /// octet envoyé — preuve par le serveur témoin : le listener vivant n'a capté **aucune**
+    /// requête (un appel réseau partiel eût été `001`/`002`, jamais `007`).
+    #[tokio::test]
+    async fn trigger_run_named_nom_invalide_refuse_avant_requete() {
+        let stub = StubServer::spawn(202, SEND_ACCEPTED_BODY.to_string());
+        let config = stub.config();
+        let http = test_http();
+        let dag = dag_fixture_un_step();
+        let trop_long = "a".repeat(129);
+        let noms_incorrects = ["", "a/b", "a\u{7}b", &trop_long];
+        for nom in noms_incorrects {
+            let resultat =
+                super::trigger_run_named(&config, &http, &dag, &serde_json::Map::new(), None, nom).await;
+            assert!(
+                matches!(resultat, Err(WorkflowError::InvalidConfig(_))),
+                "le nom {nom:?} devait être refusé par InvalidConfig (007) : {:?}",
+                resultat.as_ref().err()
+            );
+        }
+        assert!(
+            stub.requests().is_empty(),
+            "aucune requête ne doit avoir atteint l'ingress pour un nom invalide"
+        );
+    }
+
+    /// Amendement 2026-11-26 : `workflow_name_or_none` rend le nom s'il est valide (mêmes règles
+    /// que `trigger_run_named` : 1 à 128 octets, sans caractère de contrôle ni `/`), `None` sinon.
+    #[test]
+    fn workflow_name_or_none_rend_le_nom_seulement_valide() {
+        assert_eq!(super::workflow_name_or_none("deploy"), Some("deploy"));
+        let juste_128 = "a".repeat(128);
+        assert_eq!(
+            super::workflow_name_or_none(&juste_128),
+            Some(juste_128.as_str()),
+            "128 octets est la borne haute incluse"
+        );
+        assert_eq!(super::workflow_name_or_none(""), None, "le nom vide est invalide");
+        assert_eq!(
+            super::workflow_name_or_none("a/b"),
+            None,
+            "un `/` est un séparateur de chemin, jamais un nom"
+        );
+        assert_eq!(
+            super::workflow_name_or_none("a\u{7}b"),
+            None,
+            "un caractère de contrôle rend le nom invalide"
+        );
+        let trop_long = "a".repeat(129);
+        assert_eq!(
+            super::workflow_name_or_none(&trop_long),
+            None,
+            "129 octets dépasse la borne haute"
+        );
+    }
+
+    /// Amendement 2026-11-26 : `trigger_run_keyed` écrit `workflow` dans le corps `RunInput` quand
+    /// il en reçoit un (`Some("deploy")` → clé présente), et n'en écrit pas la clé avec `None`
+    /// (`skip_serializing_if` de `RunInput`, case 16).
+    #[tokio::test]
+    async fn trigger_run_keyed_ecrit_workflow_dans_le_corps() {
+        let stub = StubServer::spawn(202, SEND_ACCEPTED_BODY.to_string());
+        let config = stub.config();
+        let http = test_http();
+        let dag = dag_fixture_un_step();
+        super::trigger_run_keyed(
+            &config,
+            &http,
+            &dag,
+            &serde_json::Map::new(),
+            None,
+            "binding-7",
+            Some("deploy"),
+        )
+        .await
+        .expect("le 202 avec nom devait rendre Ok(KeyedRun)");
+        super::trigger_run_keyed(
+            &config,
+            &http,
+            &dag,
+            &serde_json::Map::new(),
+            None,
+            "binding-8",
+            None,
+        )
+        .await
+        .expect("le 202 sans nom devait rendre Ok(KeyedRun)");
+        let requests = stub.requests();
+        assert_eq!(requests.len(), 2, "deux émissions = deux requêtes capturées");
+        let avec_nom = requests
+            .first()
+            .expect("la requête avec nom doit avoir été capturée");
+        let corps: serde_json::Value =
+            serde_json::from_slice(&avec_nom.body).expect("le corps capturé doit être un JSON");
+        assert_eq!(
+            corps.get("workflow"),
+            Some(&serde_json::Value::String("deploy".to_string())),
+            "le nom fourni à trigger_run_keyed est écrit dans RunInput : {corps}"
+        );
+        let sans_nom = requests
+            .get(1)
+            .expect("la requête sans nom doit avoir été capturée");
+        let corps: serde_json::Value =
+            serde_json::from_slice(&sans_nom.body).expect("le corps capturé doit être un JSON");
+        assert!(
+            corps.get("workflow").is_none(),
+            "workflow None n'est pas écrit (skip_serializing_if de RunInput) : {corps}"
         );
     }
 

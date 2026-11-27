@@ -104,9 +104,10 @@ Scenario: la migration suit l'ordre d'enregistrement attendu
     (après l'index, amendement 2026-10-15 arbitré par Sébastien) ; sous feature `lymaille` elle en contient
     cinq de plus, `m20261103_000001_create_lymaille_tables`, `m20261104_000001_lymaille_lot2`,
     `m20261113_000001_lymaille_provenance`, `m20261114_000001_lymaille_session_events` puis
-    `m20261122_000001_lymaille_toolset_provenance` (amendements du 2026-11-03 au 2026-11-22), cette dernière **fermant la liste**
+    `m20261122_000001_lymaille_toolset_provenance` (amendements du 2026-11-03 au 2026-11-22), cette dernière **fermant le bloc `lymaille`**
     (après celle de `matrix`, amendement 2026-11-02 de `/src/migration/mod.sdd`) — soit de quatre à onze selon `workflow`,
-    `matrix` et `lymaille`
+    `matrix` et `lymaille`. Les features `dashboards`, `events` et `triggers` ajoutent ensuite, dans cet ordre et après toutes les précédentes,
+    `m20261124_000001_create_dashboards`, `m20261124_000002_create_events` et `m20261124_000003_create_triggers` (amendement du 2026-11-24)
 
 Done when:
   Les trois `Scenario` ont au moins un test nommé distinct et vert (dans ./m20260930_000001_index_api_tokens_subject.rs

@@ -1,0 +1,185 @@
+Spec: dispatch — remise des événements aux consommateurs et purge
+
+Platform: Rust/miryad-core/lib — SeaORM, restate-sdk (via `workflow::periodic`) ; feature `events` (implique `workflow`)
+
+Purpose:
+  Le dispatcher (DSD `miryad-core/events`, `FR-3`, `FR-5`, `DEC-2`) : à chaque tick de l'objet Restate périodique (`/src/workflow/periodic.sdd`, clé `events:dispatch`), il remet chaque événement **non encore traité** à chaque consommateur
+    enregistré — **au moins une fois** —, enregistre l'état de remise, puis purge les événements remis à tous et plus anciens que la rétention. Les consommateurs (`triggers`, `notifications`) sont idempotents : un rejeu après crash est sans effet.
+    Contient aussi le trait `EventConsumer`. Fichier neuf.
+
+Owns:
+  ./dispatch.rs
+
+Can modify:
+  /tests/events_dispatch.rs
+
+References:
+  /dsd/miryad-core/events.md — `FR-3`, `FR-5`, `DEC-2`, `AC-3`, `AC-5`, `OI-3`
+  /src/workflow/periodic.sdd — `PeriodicJob`, `start_periodic` ; ./config.sdd — `current()` ; ./entity.sdd, ./delivery.sdd — les tables ; ./error.sdd — `EventsFailure`
+
+Exposes:
+  `EventConsumer` — `pub trait` (`Send + Sync + 'static`, `#[async_trait]`) : `fn name(&self) -> &'static str` ; `async fn handle(&self, db: &DatabaseConnection, event: &Event) -> Result<Delivery, String>` — le message d'erreur est **journalisé** par le dispatcher
+    (type, identifiant, consommateur, message), jamais rendu ailleurs ; il ne contient jamais la charge utile.
+  `Delivery` — `pub enum { Done, Deferred { until: DateTimeUtc } }`, `Clone`, `Copy`, `Debug`, `PartialEq`, `Eq` : remis, ou à reprendre à `until` sans que cela compte comme un essai.
+  `DispatchReport` — `pub struct { delivered: u32, failed: u32, deferred: u32, abandoned: u32, purged: u64 }`, `Clone`, `Copy`, `Debug`, `PartialEq`, `Eq`.
+  `dispatch_once(db: &DatabaseConnection) -> Result<DispatchReport, EventsFailure>` — un cycle : pour **chaque** consommateur configuré, dans une transaction, deux sélections de `batch_size` au plus, `FOR UPDATE SKIP LOCKED` :
+    (1) les événements **sans ligne** de remise pour ce consommateur, `ORDER BY id` ; (2) les événements dont la ligne est `pending` et `next_attempt_at <= maintenant`, `ORDER BY next_attempt_at, id`. Puis `handle` sur chacun, valider, et purger (`FR-5`).
+  `pub(crate) fn retry_delay(attempts: i32, base_secs: i64, max_secs: i64) -> i64` — `min(base × 2^(attempts-1), max)` en arithmétique saturante.
+  `EventsDispatcher` — `pub struct`, `EventsDispatcher::new(db: DatabaseConnection) -> Self`, implémente `workflow::periodic::PeriodicJob` : préfixe `"events"` ; `interval("events:dispatch")` = `Ok(Some(tick_secs))`, toute autre clé → `Ok(None)` ;
+    `tick` appelle `dispatch_once`, journalise le rapport (`debug`) ou l'erreur (`error`, sans charge utile) et rend toujours `Ok`.
+  `start_dispatcher(config: &WorkflowConfig, http: &reqwest::Client) -> Result<(), WorkflowError>` — `start_periodic(config, http, "events:dispatch")`, idempotent, à appeler au démarrage de chaque réplique.
+
+Must:
+  Écrire la ligne de remise (insertion ou mise à jour) selon l'issue : `Ok(Done)` → `delivered`, `settled_at` posé ; `Ok(Deferred { until })` → `pending`, `next_attempt_at = until`, `attempts` **inchangé** ; `Err` → `attempts + 1` ; si `attempts >= max_attempts` → `abandoned`,
+    `settled_at` posé, `tracing::error!` (type, identifiant, consommateur) ; sinon `pending`, `next_attempt_at = maintenant + retry_delay`.
+  Un échec ou un report ne retarde **jamais** un événement jamais essayé, quel que soit leur nombre (`FR-7`) : c'est la raison des deux sélections.
+  La purge supprime d'abord les lignes de remise puis les événements, pour les événements dont `created_at < maintenant − retention_secs` **et** qui ont une ligne **soldée** pour **chacun** des consommateurs configurés ; au plus 1 000 événements par cycle ; un événement
+    en attente n'est **jamais** purgé. Sans consommateur configuré, rien n'est purgé.
+  Deux répliques qui exécutent `dispatch_once` en parallèle ne remettent jamais le même événement au même consommateur simultanément (`SKIP LOCKED`).
+  `handle` reçoit la connexion **ordinaire**, pas la transaction de remise : garantie au moins une fois, le consommateur est idempotent. Un crash avant le commit provoque une seconde remise, jamais zéro.
+  Ne jamais journaliser une charge utile.
+
+Must not:
+  Contenir de logique de consommateur. Ordonner les consommateurs entre eux (`OI-3`). Supprimer un événement en attente. Dépendre de `triggers` ou `notifications`.
+
+Raises:
+  `EventsFailure::Invalid` : `005` ; `EventsFailure::Db` : tout `DbErr`.
+
+Depends on:
+  ./config.sdd, ./entity.sdd, ./delivery.sdd, ./error.sdd, /src/workflow/periodic.sdd, /src/workflow/client.sdd (`WorkflowConfig`), @sea_orm, @async_trait, @tracing.
+
+Tasks:
+  [ ] Tests d'abord (un par `Scenario`, **PostgreSQL réel** via `MIRYAD_TEST_PG_URL` dans /tests/events_dispatch.rs — `FOR UPDATE SKIP LOCKED` n'existe pas ailleurs ; consommateurs factices ; sans PostgreSQL, tests `#[ignore]` documentés, voir la question
+    de portée de `../dashboards/migration.sdd`), puis ./dispatch.rs.
+      État 2026-11-25 — huit des neuf `Scenario` prouvés énoncé par énoncé sur `MockDatabase`
+      (journal d'énoncés : `NOT EXISTS` de la sélection, lignes de remise insérées seulement au
+      succès, ordre lignes-puis-événements de la purge, `LIMIT 1000`, `SELECT` de candidats unique),
+      rouges constatés d'abord sur un stub temporaire de `dispatch_once` (six échecs pour la bonne
+      raison — remise absente ; « sans consommateur » et le `005` inline sont vertueux sur le stub
+      par construction, aucun comportement observable attendu). Chaque scénario pose la cellule de
+      ./config.sdd dans un **processus fils dédié** (patron de `src/lymaille/secret.rs`, variable
+      `MIRYAD_TEST_PG_URL` jamais affichée). Le `005` sans configuration est verrouillé inline dans
+      ./dispatch.rs. Compléments PostgreSQL réels branchés sur `MIRYAD_TEST_PG_URL` (schéma
+      éphémère, DDL miroir nu de ./migration.sdd — les scénarios n'éprouvent aucune migration).
+      Batteries ciblées vertes : `events` (tests et clippy `-D warnings`), défaut,
+      `--all-features`, `cargo fmt --check`.
+      Soldé de fait, constaté le 2026-11-26 : **`EventsDispatcher` et `start_dispatcher` bloqués par ./periodic.rs** — ÉTEINT
+      2026-11-25 : `/src/workflow/periodic.rs` livré par son propre cycle, les deux exports sont
+      implémentés dans ./dispatch.rs (`CLE_DISPATCH = "events:dispatch"`). Le Scenario « le
+      dispatcher est une tâche périodique » est prouvé : `prefix()` inline dans ./dispatch.rs ;
+      `interval("events:dispatch")` `Some(7 s)` (tick posé, distinct du défaut 5) et
+      `interval("events:autre")` `None` dans un processus fils de /tests/events_dispatch.rs — la
+      cellule du fils est posée avec `tick_secs: 7` par `EventsConfig::with_limits` hors `limites()`
+      (les autres corps du fichier gardent tick 5, la `OnceLock` est par processus). S'y ajoute la
+      preuve inline du `POST /Periodic/events:dispatch/start` capté par mini-serveur. Choix
+      consigné : configuration pas encore posée, `interval` de la clé de dispatch rend `None` —
+      un tick sur cellule vide ne journaliserait que `MRD-EVENTS-005`, et `configure` précède le
+      démarrage de l'endpoint. La case reste `[ ]` : sa clôture attend le banc PostgreSQL des
+      autres `[?]` de ce fichier et la synthèse `validator`.
+      `[?]` **Compléments PostgreSQL non exécutés** : `MIRYAD_TEST_PG_URL` absente de
+      l'environnement du cycle — les branches PG réelles des scénarios (évaluation effective de
+      `NOT EXISTS`/`EXISTS`, `FOR UPDATE SKIP LOCKED`) sautent avec trace `stderr`, et le scénario
+      `#[ignore]` « deux répliques » n'a jamais tourné. Choix provisoire : les lancer sur un banc
+      (`MIRYAD_TEST_PG_URL=… cargo test --no-default-features --features events -- --ignored` et
+      sans `--ignored`) avant de passer la case `[x]`. Options : (a) banc au cycle de clôture
+      (retenu) ; (b) valoir la voie `MockDatabase` seule (laisse `SKIP LOCKED` sans preuve).
+          Arbitré 2026-11-26 (développeur principal) : le banc se joue avant la livraison, sur le code quasi final.
+      Arbitré 2026-11-26 (développeur principal), traité par la retouche du lot 1 (cette spec, `Tasks`) : **Deux preuves bon marché absentes du journal `MockDatabase`** (constat `validator` du
+      2026-11-25) : `FOR UPDATE SKIP LOCKED` est dans le code mais jamais asserté au journal (les 5
+      occurrences des tests sont des commentaires), et le `SELECT` de purge est asserté par
+      `contains("EXISTS")` sans compter les deux sous-requêtes — un `EXISTS` unique passerait. Une
+      ligne chacun, au prochain touché de /tests/events_dispatch.rs, ou l'on attend le banc PG ?
+      Choix provisoire : les ajouter au prochain touché.
+      Soldé de fait, constaté le 2026-11-26 : **Flottant `--all-features` relevé par le `validator`** : premier run du cycle → un échec
+      lib non nominé (1816 passés, 1 échoué), puis onze runs sans échec (dont quatre complets). Rien
+      dans ce commit n'est un candidat évident ; antériorité à établir avant la clôture du lot
+      (rejeu en boucle avec capture, ou `--test-threads=1`). À ne pas enterrer.
+      État 2026-11-25 (validation du cycle `workflow/periodic`) : aucune récurrence sur les runs
+      `--all-features` depuis (1826 lib, 0 échec, plusieurs passes) ; la traque continue à la clôture.
+      Clos 2026-11-25 (batterie de clôture) : le flottant est nominé — c'est
+      `dashboards::scripted::cache::tests::scenario_des_demandes_concurrentes_partagent_une_execution`,
+      prémisse d'arrivée simultanée du test, sans aucun rapport avec ./dispatch.rs ; corrigé en `ecfef66`
+      (barrière d'arrivées, production inchangée, 190 runs sans échec).
+      Arbitré 2026-11-26 (développeur principal), traité par la retouche du lot 1 (./mod.sdd, `Tasks`) : **Permetteurs de ./config.rs devenus utilisés** : `consumers()` est désormais consommé
+      par ./dispatch.rs (le `limits()` et le `current()` par ./emit.rs) ; les `#[allow(dead_code)]`
+      « appelants à venir » que ./emit.sdd recommandait de retirer « à la validation du cycle de
+      ./dispatch.sdd » sont superflus, mais ./config.rs est **hors du `Can modify`** de cette spec.
+      Choix provisoire : ne pas y toucher (clippy `events` et `--all-features` : zéro avertissement,
+      l'`unused_allow` ne se déclenche pas) ; les retirer dans une modification autonome de
+      ./config.rs. Options : (a) hors périmètre, consignation ici (retenu) ; (b) élargir le
+      `Can modify` de cette spec à ./config.rs (élargissement non arbitré).
+  [x] Retouche du lot 1 (arbitrée le 2026-11-26), dans /tests/events_dispatch.rs : asserter au journal `MockDatabase` la clause `FOR UPDATE SKIP LOCKED` de la sélection, et que le `SELECT` de purge porte une sous-requête `EXISTS` **par
+    consommateur** (deux consommateurs, deux `EXISTS`). Si la case corrective du suivi des essais réécrit ces requêtes, les assertions portent sur leur nouvelle forme.
+    Close par la case 14 du lot correctif C1 (2026-11-26) : les sélections et la purge réécrites, les assertions portent la nouvelle forme — verrouillées par la synthèse validator de la case 14 (« les assertions Retouche du lot 1 (SKIP LOCKED, EXISTS × 2) sont tenues au journal ») ; vérifiées présentes au diff (deux sélections @FOR UPDATE @SKIP @LOCKED filtrées au journal, @matches("EXISTS") == nombre de consommateurs, `delivered` et @abandoned bornés par chaque @EXISTS).
+  [x] Lot correctif C1, case 14 (2026-11-26) : après les cases 1, 9 et 13. Tests d'abord, puis ./dispatch.rs ; adapter **au minimum** /src/triggers/consumer.rs (`Ok(Delivery::Done)`) et les consommateurs factices de /tests/events_config.rs (modifiables pour cette case).
+    Validé 2026-11-26 (synthèse validator PASS après un FAIL rentré : `Delivery`/@DispatchReport enrichi, deux sélections @FOR UPDATE SKIP LOCKED (FR-7), écriture d'issue conforme — @Deferred sans essai, @abandoned au plafond avec @tracing::error! et plus jamais rappelé, @retry_delay saturant vérifié à l'essai 1000, purge @EXISTS par consommateur sur lignes soldées ; les deux @#[allow(dead_code)] de ./delivery.rs retirés comme l'exigeait leur clause, docs de @dispatch_once alignées, relance `--ignored` du test « deux répliques » corrigée ; les assertions « Retouche du lot 1 » (SKIP LOCKED, EXISTS × 2) sont tenues au journal ; fmt + tests + clippy `-D warnings` verts sur `events`, `triggers`, défaut, `--all-features`).
+      Ratifié 2026-11-27 (développeur principal) : Ratifié en cycle : ./config.rs touché de 8 lignes sous @cfg(test) (consommateur factice du @mod tests, adapté à la nouvelle signature du trait) — hors liste de la case, mécaniquement imposé par la compilation des tests `events`. Choix provisoire : conserver, précédent consigné des adaptations minimales. Choix provisoire confirmé.
+      [?] Le validator : les branches PostgreSQL réelles (« deux répliques », « échéances PG », relances `--ignored` désormais correctes) n'ont pas tourné — `MIRYAD_TEST_PG_URL` absente ; le banc de clôture avant livraison est leur dernière pièce (arbitrage (a) du 2026-11-26).
+
+Done when:
+  Les `Scenario` sont verts sur `events` et `--all-features` (ceux qui exigent PostgreSQL passent sous `MIRYAD_TEST_PG_URL`) ; la spec est relue et approuvée avant ./dispatch.rs.
+
+Scenario: chaque événement est remis une fois à chaque consommateur
+  Given trois événements et deux consommateurs factices `a` et `b`
+  When `dispatch_once` est appelée
+  Then chaque consommateur a reçu les trois événements dans l'ordre des `id`, six lignes de remise existent, `delivered` vaut 6
+
+Scenario: un second cycle ne remet rien
+  Given le scénario précédent
+  When `dispatch_once` est appelée de nouveau
+  Then aucun consommateur n'est appelé et `delivered` vaut 0
+
+Scenario: un échec ne bloque pas les autres événements
+  Given un consommateur qui échoue sur le premier événement et réussit sur les deux autres
+  When `dispatch_once` est appelée, puis une seconde fois
+  Then le premier cycle remet 2 événements (`failed` vaut 1) et écrit une ligne `pending` à `attempts` 1 ; le second, l'échéance passée, la remet quand le consommateur réussit
+
+Scenario: un consommateur ne dépend pas de l'autre
+  Given un consommateur `a` qui échoue toujours et un `b` qui réussit
+  When `dispatch_once` est appelée
+  Then `b` a reçu et enregistré tous les événements, `a` aucun
+
+Scenario: un crash entre handle et l'écriture de remise provoque une seconde remise
+  Given un consommateur qui réussit mais dont la transaction de remise est annulée
+  When `dispatch_once` est appelée deux fois
+  Then le consommateur reçoit l'événement deux fois (au moins une fois), jamais zéro
+
+Scenario: deux répliques ne remettent pas le même événement en parallèle
+  Given deux appels simultanés de `dispatch_once` et un consommateur lent
+  When ils s'exécutent ensemble
+  Then chaque événement n'est passé au consommateur qu'une fois par les deux appels réunis
+
+Scenario: la purge respecte la rétention et la remise à tous
+  Given trois événements anciens : un remis à tous les consommateurs, un remis à un seul, un non remis ; un quatrième récent remis à tous
+  When `dispatch_once` purge
+  Then seul le premier est supprimé (avec ses lignes de remise) ; les trois autres restent ; une ligne `abandoned` compte comme soldée
+
+Scenario: sans consommateur, rien n'est purgé
+  Given aucun consommateur configuré et un événement ancien
+  When `dispatch_once` est appelée
+  Then l'événement reste
+
+Scenario: le dispatcher est une tâche périodique
+  Given `EventsDispatcher`
+  When `prefix()`, `interval("events:dispatch")` et `interval("events:autre")` sont lus
+  Then `"events"`, `Ok(Some(tick_secs))` et `Ok(None)`
+
+Scenario: des échecs plus nombreux qu'un lot ne bloquent pas un événement neuf
+  Given `batch_size` 2, trois événements dont le consommateur échoue toujours, puis un quatrième qui réussit
+  When `dispatch_once` est appelée jusqu'à deux fois
+  Then le quatrième est remis
+
+Scenario: un échec est abandonné au dernier essai
+  Given `max_attempts` 2 et un consommateur qui échoue toujours
+  When les deux essais ont eu lieu, puis un cycle de plus
+  Then la ligne est `abandoned`, `abandoned` a valu 1, et le consommateur n'est plus appelé
+
+Scenario: un report n'est pas un essai
+  Given un consommateur qui rend `Deferred` à 10 s
+  When le cycle est rejoué avant puis après cette échéance
+  Then rien avant, un appel après, et `attempts` vaut toujours 0
+
+Scenario: le délai double puis plafonne
+  Given `retry_delay` avec une base de 5 s et un plafond de 3 600 s
+  When les essais 1, 2, 3, 11 et 1 000 sont calculés
+  Then 5, 10, 20, 3 600, 3 600

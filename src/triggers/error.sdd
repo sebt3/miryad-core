@@ -1,0 +1,66 @@
+Spec: error — erreurs `MRD-TRIGGERS-*` des déclencheurs de workflow
+
+Platform: Rust/miryad-core/lib — feature `triggers` (implique `events`, donc `workflow`)
+
+Purpose:
+  L'unique énumération d'erreurs de `src/triggers/` (DSD `miryad-core/triggers`) : un code `MRD-TRIGGERS-NNN` par cas, un message **fixe et borné** (jamais une variable de run, une charge utile ni le corps d'une réponse Restate), et l'enveloppe qui laisse
+    traverser un `DbErr`. Même forme que `../dashboards/error.sdd` et `../events/error.sdd`. Fichier neuf.
+
+Owns:
+  ./error.rs
+
+References:
+  /dsd/miryad-core/triggers.md — `FR-1`..`FR-4`, `DEC-3`, `DEC-4` ; ../events/error.sdd — précédent de forme ; ./mod.sdd — ré-export plat
+
+Exposes:
+  `TriggersError` — enum `pub`, `#[derive(Clone, Debug, PartialEq, Eq)]`, `#[non_exhaustive]`, `Error` et `Display` (`"MRD-TRIGGERS-NNN: <message fixe>"`) : `001 InvalidSource` · `002 InvalidInterval` · `003 UnknownWorkflow` (aucune définition de ce nom pour ce propriétaire) ·
+    `004 NotConfigured` · `005 AlreadyConfigured` · `006 InvalidRegistration` (liaison interne mal nommée ou dupliquée) · `007 ImmutableField { field: &'static str }` · `008 InvalidName` · `009 RunRejected` (Restate a refusé ou est injoignable) ·
+    `010 DefinitionUnavailable` (au tir : la définition a disparu ou est illisible) · `011 UnknownOwner` (au tir : le propriétaire n'a plus de compte) · `012 Internal`.
+  `TriggersError::code(&self) -> &'static str` et `message(&self) -> String` (borné à 200 octets).
+  `TriggersFailure` — enum `pub`, `#[non_exhaustive]`, `Debug` : `Invalid(TriggersError)` et `Db(sea_orm::DbErr)` ; `From` des deux ; `Display`, `Error`.
+  `pub(crate) fn to_hook_error(&TriggersError) -> HookError` — `message` = le `Display`, `code` = `"trigger_invalid"` (`HookError` ne porte jamais de code `MRD-*`, `/.specdd/bootstrap.project.md`).
+
+Must:
+  Un message n'embarque jamais de variable de run, de charge utile d'événement, de `vars`, ni le corps d'une réponse Restate (`RunRejected` est un message fixe ; le détail est journalisé par l'appelant).
+  Un code n'est attribué qu'une fois, jamais réutilisé. `#[non_exhaustive]` sur les deux enums.
+
+Must not:
+  Porter un `DbErr` dans `TriggersError`. Contenir `unwrap`, `expect`, `panic!`.
+
+Tasks:
+  [x] Tests d'abord (un par `Scenario`), puis ./error.rs.
+    Validé 2026-11-25 — synthèse validateur au vert : les quatre `Scenario` prouvés, douze codes
+    deux à deux distincts, `Display` préfixé, messages ≤ 200 octets sans charge utile, `DbErr` nu,
+    conversion `HookError` testée.
+      Ratifié 2026-11-26 (développeur principal) : wording des 12 messages fixes non figé par la spec ; choix provisoire : anglais
+          minimal aligné sur `../events/error.rs` et `../dashboards/error.rs` (`invalid trigger
+          source`, `triggers are not configured`, …). Options : français, ou wording figé dans
+          la spec. Recommandation : garder l'anglais minimal — le contrat observable est le
+          code, la borne de 200 octets et l'absence de contenu variable.
+      Ratifié 2026-11-26 (développeur principal) : le Scenario « `RunRejected` ne cite jamais le corps Restate » ne comporte aucun champ
+          dans la variante : le test verrouille la stabilité du texte entre instances et
+          l'absence de marque de charge utile, seule forme observable sans entrée de RunRejected.
+          Choix provisoire retenu ; rien à arbitrer si cette lecture convient.
+
+Done when:
+  Les `Scenario` sont verts sur `triggers` et `--all-features` ; la spec est relue et approuvée avant ./error.rs.
+
+Scenario: chaque variante porte son code et un message fixe
+  Given une instance de chaque variante
+  When `code()` et `Display` sont lus
+  Then le code vaut `MRD-TRIGGERS-NNN` avec le numéro listé
+
+Scenario: RunRejected ne cite jamais le corps Restate
+  Given une `RunRejected`
+  When `message()` est lu
+  Then il est fixe et ne contient aucun texte venu de Restate
+
+Scenario: un DbErr traverse sans être recodé
+  Given un `DbErr::Custom("x")`
+  When il est converti en `TriggersFailure`
+  Then la variante est `Db` et le texte est celui du `DbErr`
+
+Scenario: la conversion en HookError ne porte pas de code MRD
+  Given une `InvalidInterval`
+  When `to_hook_error` est appelée
+  Then le `code` vaut `"trigger_invalid"` et le `message` commence par `MRD-TRIGGERS-002`

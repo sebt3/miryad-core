@@ -49,6 +49,20 @@ jobs:
             args: "--no-default-features --features lymaille,matrix"
           - name: lymaille-pg
             args: "--no-default-features --features lymaille-pg"
+          - name: events
+            args: "--no-default-features --features events"
+          - name: triggers
+            args: "--no-default-features --features triggers"
+          - name: notifications
+            args: "--no-default-features --features notifications"
+          - name: feeds
+            args: "--no-default-features --features feeds"
+          - name: embedding
+            args: "--no-default-features --features embedding"
+          - name: dashboards
+            args: "--no-default-features --features dashboards"
+          - name: dashboards-lymaille
+            args: "--no-default-features --features dashboards,lymaille"
           - name: all-features
             args: "--all-features"
     steps:
@@ -119,6 +133,20 @@ jobs:
             args: "--no-default-features --features lymaille,matrix"
           - name: lymaille-pg
             args: "--no-default-features --features lymaille-pg"
+          - name: events
+            args: "--no-default-features --features events"
+          - name: triggers
+            args: "--no-default-features --features triggers"
+          - name: notifications
+            args: "--no-default-features --features notifications"
+          - name: feeds
+            args: "--no-default-features --features feeds"
+          - name: embedding
+            args: "--no-default-features --features embedding"
+          - name: dashboards
+            args: "--no-default-features --features dashboards"
+          - name: dashboards-lymaille
+            args: "--no-default-features --features dashboards,lymaille"
           - name: all-features
             args: "--all-features"
     steps:
@@ -198,4 +226,24 @@ jobs:
         run: |
           out=$(cargo tree --no-default-features --features mcp -e normal -i jsonschema) || exit 1
           if [ -z "$out" ]; then echo "la feature mcp ne tire pas jsonschema : sortie vide" ; exit 1 ; fi
+          echo "$out"
+
+      - name: cargo tree -i sqlx-postgres doit être vide avec events seul
+        shell: bash
+        run: |
+          out=$(cargo tree --no-default-features --features events -e normal -i sqlx-postgres 2>/dev/null) || true
+          if [ -n "$out" ]; then echo "sqlx-postgres est dans le graphe sous la seule feature events (il n'entre que par embedding) :" ; echo "$out" ; exit 1 ; fi
+
+      - name: la feature embedding implique sqlx-postgres
+        shell: bash
+        run: |
+          out=$(cargo tree --no-default-features --features embedding -e normal -i sqlx-postgres) || exit 1
+          if [ -z "$out" ]; then echo "la feature embedding ne tire pas sqlx-postgres : sortie vide" ; exit 1 ; fi
+          echo "$out"
+
+      - name: la feature dashboards implique ts-rs
+        shell: bash
+        run: |
+          out=$(cargo tree --no-default-features --features dashboards -e normal -i ts-rs) || exit 1
+          if [ -z "$out" ]; then echo "la feature dashboards ne tire pas ts-rs : sortie vide" ; exit 1 ; fi
           echo "$out"

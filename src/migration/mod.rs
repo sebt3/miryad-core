@@ -43,11 +43,37 @@ impl sea_orm_migration::MigratorTrait for Migrator {
             .chain(crate::matrix::store::migrations())
             .collect();
         // Amendement 2026-11-02 (`lymaille`) : fin de liste, après les entrées `matrix`
-        // éventuelles, jamais avant une entrée existante.
+        // éventuelles, jamais avant une entrée existante. Le type est annoté : sous `dashboards`
+        // un second `collect()` enchaîne dessus et l'inférence ne remonte plus le `dyn` depuis
+        // l'expression de retour (même raison que l'annotation `matrix` ci-dessus).
         #[cfg(feature = "lymaille")]
-        let migrations = migrations
+        let migrations: Vec<Box<dyn sea_orm_migration::MigrationTrait>> = migrations
             .into_iter()
             .chain(crate::lymaille::migrations())
+            .collect();
+        // Amendement 2026-11-24 (`dashboards`) : fin de liste, après les entrées `lymaille`
+        // éventuelles, jamais avant une entrée existante. Le type est annoté : sous `events`
+        // un second `collect()` enchaîne dessus et l'inférence ne remonte plus le `dyn` depuis
+        // l'expression de retour (même raison que l'annotation `matrix` ci-dessus).
+        #[cfg(feature = "dashboards")]
+        let migrations: Vec<Box<dyn sea_orm_migration::MigrationTrait>> = migrations
+            .into_iter()
+            .chain(crate::dashboards::migrations())
+            .collect();
+        // Amendement 2026-11-24 (`events`) : fin de liste, après les entrées `dashboards`
+        // éventuelles, jamais avant une entrée existante. Le type est annoté : sous `triggers`
+        // un second `collect()` enchaîne dessus (même raison que ci-dessus).
+        #[cfg(feature = "events")]
+        let migrations: Vec<Box<dyn sea_orm_migration::MigrationTrait>> = migrations
+            .into_iter()
+            .chain(crate::events::migrations())
+            .collect();
+        // Amendement 2026-11-24 (`triggers`) : fin de liste, après l'entrée `events` (la feature
+        // l'implique), jamais avant une entrée existante.
+        #[cfg(feature = "triggers")]
+        let migrations: Vec<Box<dyn sea_orm_migration::MigrationTrait>> = migrations
+            .into_iter()
+            .chain(crate::triggers::migrations())
             .collect();
         migrations
     }
@@ -141,6 +167,15 @@ mod tests {
             "m20261113_000001_lymaille_provenance",
             "m20261114_000001_lymaille_session_events",
             "m20261122_000001_lymaille_toolset_provenance",
+        ]);
+        #[cfg(feature = "dashboards")]
+        stems.push("m20261124_000001_create_dashboards");
+        #[cfg(feature = "events")]
+        stems.push("m20261124_000002_create_events");
+        #[cfg(feature = "triggers")]
+        stems.extend([
+            "m20261124_000003_create_triggers",
+            "m20261127_000001_create_trigger_firings",
         ]);
         stems
     }
@@ -372,8 +407,19 @@ mod tests {
         // 2026-10-06, en fin de liste) ; sous `lymaille`, c'est la cinquième migration du module
         // — la provenance des toolsets (amendements 2026-11-02, 2026-11-03, du 2026-11-13 issue
         // #73, du 2026-11-14 issue #81 lot 3 et du 2026-11-22 migration lymaille 0.4.0), ajoutée
-        // après toutes les autres en fin de liste. C'est elle que `down(Some(1))` défait.
-        let expected_last = if cfg!(feature = "lymaille") {
+        // après toutes les autres en fin de liste ; sous `dashboards`, c'est la migration du
+        // module (amendement 2026-11-24, ajoutée après `lymaille`) ; sous `events`, c'est la
+        // migration du module events, ajoutée en fin de liste après `dashboards` (amendement
+        // 2026-11-24) ; sous `triggers`, c'est la seconde migration du module triggers — la
+        // table des tirs — ajoutée après la sienne en fin de liste (amendements 2026-11-24 et
+        // 2026-11-26). C'est elle que `down(Some(1))` défait.
+        let expected_last = if cfg!(feature = "triggers") {
+            "m20261127_000001_create_trigger_firings"
+        } else if cfg!(feature = "events") {
+            "m20261124_000002_create_events"
+        } else if cfg!(feature = "dashboards") {
+            "m20261124_000001_create_dashboards"
+        } else if cfg!(feature = "lymaille") {
             "m20261122_000001_lymaille_toolset_provenance"
         } else if cfg!(feature = "matrix") {
             "m20261006_000001_create_matrix_store"
@@ -500,7 +546,20 @@ mod tests {
                 .expect("has_table probe succeeds"),
             "les tables miryad_matrix_* existent après up"
         );
-        let expected_last: &str = if cfg!(feature = "lymaille") {
+        let expected_last: &str = if cfg!(feature = "triggers") {
+            // La seconde migration du module triggers (la table des tirs) est ajoutée après
+            // toutes les autres en fin de liste (amendement 2026-11-26, après la sienne du
+            // 2026-11-24) : elle ferme le tracking.
+            "m20261127_000001_create_trigger_firings"
+        } else if cfg!(feature = "events") {
+            // Celle du module events ferme la liste sous `events` sans `triggers` (amendement
+            // 2026-11-24, après `dashboards`).
+            "m20261124_000002_create_events"
+        } else if cfg!(feature = "dashboards") {
+            // La migration du module dashboards est ajoutée après toutes les autres en fin de
+            // liste (amendement 2026-11-24) : elle devient la dernière entrée du tracking.
+            "m20261124_000001_create_dashboards"
+        } else if cfg!(feature = "lymaille") {
             // La dernière entrée du module est la provenance des toolsets (migration lymaille
             // 0.4.0 du 2026-11-22), ajoutée après le journal en fin de liste — même alignement que
             // `down_one_step_undoes_the_last_applied_entry` (précédent : alignements #73).
@@ -513,7 +572,11 @@ mod tests {
             Some(expected_last),
             "la dernière entrée du tracking est la dernière ajoutée en fin de liste"
         );
-        #[cfg(not(feature = "lymaille"))]
+        #[cfg(all(
+            not(feature = "lymaille"),
+            not(feature = "dashboards"),
+            not(feature = "events")
+        ))]
         {
             Migrator::down(&db, Some(1))
                 .await
@@ -553,6 +616,71 @@ mod tests {
         }
     }
 
+    /// Remonte les migrations des modules ajoutés en fin de liste après `lymaille`
+    /// (`dashboards`, `events`, `triggers` — amendements 2026-11-24, dans cet ordre d'ajout),
+    /// une par une en ordre inverse, sans toucher au module lymaille. Func séparée pour la
+    /// limite `too_many_lines` du harnais, même raison que les sondes compactes ci-dessous.
+    #[cfg(all(
+        feature = "lymaille",
+        any(feature = "dashboards", feature = "events", feature = "triggers")
+    ))]
+    async fn undo_module_tails(db: &sea_orm::DatabaseConnection, manager: &SchemaManager<'_>) {
+        async fn has_table(manager: &SchemaManager<'_>, name: &str) -> bool {
+            manager.has_table(name).await.expect("has_table probe succeeds")
+        }
+        async fn has_column(manager: &SchemaManager<'_>, table: &str, column: &str) -> bool {
+            manager
+                .has_column(table, column)
+                .await
+                .expect("has_column probe succeeds")
+        }
+        let expected_last = if cfg!(feature = "triggers") {
+            // Sous `triggers`, la seconde migration du module (la table des tirs, amendement
+            // 2026-11-26) ferme le tracking, ajoutée après la sienne du 2026-11-24.
+            "m20261127_000001_create_trigger_firings"
+        } else if cfg!(feature = "events") {
+            "m20261124_000002_create_events"
+        } else {
+            "m20261124_000001_create_dashboards"
+        };
+        assert_eq!(
+            dedicated_versions(db).await.last().map(String::as_str),
+            Some(expected_last),
+            "sous les modules ajoutés après `lymaille`, c'est la dernière ajoutée en fin de \
+             liste qui ferme le tracking"
+        );
+        let queueued: Vec<(&str, &str)> = vec![
+            #[cfg(feature = "triggers")]
+            (
+                "m20261127_000001_create_trigger_firings",
+                "miryad_trigger_firings",
+            ),
+            #[cfg(feature = "triggers")]
+            ("m20261124_000003_create_triggers", "miryad_workflow_triggers"),
+            #[cfg(feature = "events")]
+            ("m20261124_000002_create_events", "miryad_events"),
+            #[cfg(feature = "dashboards")]
+            ("m20261124_000001_create_dashboards", "miryad_dashboards"),
+        ];
+        for (stem, table) in queueued {
+            Migrator::down(db, Some(1))
+                .await
+                .expect("down Some(1) défait la migration du module ajouté après lymaille");
+            assert!(
+                !dedicated_versions(db).await.iter().any(|v| v == stem),
+                "le pas retire bien l'entrée {stem} du tracking"
+            );
+            assert!(
+                !has_table(manager, table).await,
+                "le pas retire la table {table} avant celles du module lymaille"
+            );
+        }
+        assert!(
+            has_column(manager, "miryad_lymaille_catalog_toolsets", "managed_by").await,
+            "ces pas ne touchent pas encore le module lymaille"
+        );
+    }
+
     /// Scenario (amendement 2026-11-02, étendu lot 2 le 2026-11-03, provenance le 2026-11-13,
     /// journal d'événements le 2026-11-14 et provenance des toolsets le 2026-11-22) : « sous
     /// lymaille, le Migrator applique aussi les tables du module ». Les tables `miryad_lymaille_*`
@@ -560,7 +688,9 @@ mod tests {
     /// `down(Some(1))` défait d'abord la dernière migration du module — la provenance des toolsets,
     /// qui ne retire que ses trois colonnes — puis le journal d'événements (sa table), puis la
     /// provenance (ses colonnes), puis le lot 2, sans toucher aux tables historiques ni à celles
-    /// du lot 1.
+    /// du lot 1. Sous `dashboards`, puis `events`, puis `triggers` (amendements 2026-11-24, fin
+    /// de liste après `lymaille`, dans cet ordre d'ajout), les modules ajoutés après lui sont
+    /// défaits avant ses cinq migrations, en ordre inverse.
     #[cfg(feature = "lymaille")]
     #[tokio::test]
     async fn lymaille_tables_are_applied_last_and_removed_first() {
@@ -589,12 +719,18 @@ mod tests {
             has_table(&manager, "miryad_lymaille_mcp_servers").await,
             "les tables du lot 2 existent aussi après up"
         );
+        #[cfg(not(any(feature = "dashboards", feature = "events", feature = "triggers")))]
         assert_eq!(
             dedicated_versions(&db).await.last().map(String::as_str),
             Some("m20261122_000001_lymaille_toolset_provenance"),
             "la cinquième migration du module (provenance des toolsets, migration lymaille 0.4.0 \
              du 2026-11-22) est la dernière entrée du tracking"
         );
+        #[cfg(all(
+            feature = "lymaille",
+            any(feature = "dashboards", feature = "events", feature = "triggers")
+        ))]
+        undo_module_tails(&db, &manager).await;
         Migrator::down(&db, Some(1))
             .await
             .expect("down Some(1) défait la dernière migration du module en premier");
@@ -645,6 +781,65 @@ mod tests {
         );
         assert!(
             has_table(&manager, "miryad_api_tokens").await,
+            "les tables historiques ne sont pas touchées"
+        );
+    }
+
+    /// Scenario (amendement 2026-11-24) : « sous dashboards, le Migrator applique aussi les
+    /// tables du module ». La table `miryad_dashboards` existe après les historiques (et les
+    /// entrées `matrix`/`lymaille` éventuelles — dashboards s'ajoute en fin de liste après
+    /// toutes), et `down(Some(1))` la défait en premier sans toucher aux tables historiques.
+    /// Sous `events` puis `triggers` (amendement 2026-11-24, fin de liste après `dashboards`),
+    /// ces deux migrations ferment la liste avant elle : elles sont défaits d'abord, et la
+    /// remontée de `miryad_dashboards` intervient au deuxième ou troisième pas.
+    #[cfg(feature = "dashboards")]
+    #[tokio::test]
+    async fn dashboards_table_is_applied_last_and_removed_first() {
+        let db = fresh_db().await;
+        Migrator::up(&db, None)
+            .await
+            .expect("up applies the historical migrations and the dashboards module");
+        let manager = SchemaManager::new(&db);
+        assert!(
+            manager
+                .has_table("miryad_dashboards")
+                .await
+                .expect("has_table probe succeeds"),
+            "la table miryad_dashboards existe après up"
+        );
+        #[cfg(not(feature = "events"))]
+        assert_eq!(
+            dedicated_versions(&db).await.last().map(String::as_str),
+            Some("m20261124_000001_create_dashboards"),
+            "la migration du module dashboards est la dernière entrée du tracking"
+        );
+        #[cfg(feature = "triggers")]
+        Migrator::down(&db, Some(1))
+            .await
+            .expect("down Some(1) défait d'abord la seconde migration du module triggers (la table des tirs, amendement 2026-11-26)");
+        #[cfg(feature = "triggers")]
+        Migrator::down(&db, Some(1))
+            .await
+            .expect("down Some(1) défait ensuite la migration du module triggers");
+        #[cfg(feature = "events")]
+        Migrator::down(&db, Some(1))
+            .await
+            .expect("down Some(1) défait ensuite la migration du module events");
+        Migrator::down(&db, Some(1))
+            .await
+            .expect("down Some(1) défait la migration dashboards en premier");
+        assert!(
+            !manager
+                .has_table("miryad_dashboards")
+                .await
+                .expect("has_table probe succeeds"),
+            "down retire miryad_dashboards avant les historiques"
+        );
+        assert!(
+            manager
+                .has_table("miryad_api_tokens")
+                .await
+                .expect("has_table probe succeeds"),
             "les tables historiques ne sont pas touchées"
         );
     }

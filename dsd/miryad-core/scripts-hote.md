@@ -10,7 +10,7 @@ l'identité de celui qui le regarde.
 
 - **Ouverte le 2026-11-03**, spécifiée et réalisée (voir « SpecDD Realization »). Sous la feature `lymaille` (donc `db`).
 - Couvre le registre des modules d'hôte, leur contrôle d'autorité, l'exécuteur de script.
-- **Non-goal :** les widgets, tableaux de bord et pages de l'application `vanyline` ; le rendu de l'interface ; toute interprétation de HTML ou de code
+- **Non-goal :** les widgets de domaine et les pages de l'application `vanyline` ; le rendu de l'interface (le backend générique des tableaux de bord relève de `miryad-core/dashboards`, amendement du 2026-11-24) ; toute interprétation de HTML ou de code
   exécutable fourni par un LLM (l'application ne reçoit que des descriptions déclaratives).
 - **Non-goal :** les `fs` et `shell` de `lymaille`, jamais activés (`miryad-core/lymaille#OI-1`).
 
@@ -50,7 +50,7 @@ peut accorder que ce que son propriétaire peut utiliser), `FR-10` (identité du
 - **FR-6 - Retiré le 2026-11-11 (user instruction)** : la lecture seule imposée aux scripts était une erreur de relecture ; un script agit sous les droits de son spectateur, sans mode d'effets propre (`DEC-3`).
 
 - **FR-7 - MUST:** Les `ScriptLimits` (durée, opérations Rhai, taille du résultat) sont fournies par l'application avec des défauts (5 s, 1 000 000 opérations, 256 KiB, arbitrage du 2026-11-11) ; un dépassement est une erreur
-  typée `MRD-LYMAILLE-*`, jamais une troncature silencieuse. Cache et concurrence restent à l'hôte.
+  typée `MRD-LYMAILLE-*`, jamais une troncature silencieuse. Concurrence et politique de cache restent à l'hôte ; le mécanisme de cache des widgets scriptés est porté par `miryad-core/dashboards#FR-8`.
     - **Source:** user instruction, 2026-11-03
     - **Verified by:** `AC-5`
 
@@ -107,6 +107,6 @@ Réalisée : `SpecDD /src/lymaille/host_module.sdd`, `/src/lymaille/script_runne
   l'ouverture du lot, pas avant.
 - **OI-3:** **Soldé le 2026-11-05 (user instruction)** : fonction de bibliothèque seule (`ScriptRunner::run`) ; aucune route REST ni outil MCP dans la crate, donc pas de question de parité
   (`miryad-core#FR-1`). L'hôte l'expose à sa guise.
-- **OI-4:** **Soldé le 2026-11-05 (user instruction)** : aucun cache dans la crate (`FR-7`). Le résultat dépend du principal et du contenu : une clé de cache correcte est celle de l'hôte.
+- **OI-4:** **Soldé le 2026-11-05 (user instruction)** : aucun cache dans `ScriptRunner` (`FR-7`). Le résultat dépend du principal et du contenu : une clé de cache correcte inclut l'utilisateur. **Amendé le 2026-11-24 (user instruction) :** le mécanisme (trait et implémentation mémoire) vit dans `miryad-core/dashboards#FR-8`, la politique reste à l'hôte ; `ScriptRunner` lui-même reste sans cache.
 - **OI-5:** **Soldé le 2026-11-11 (user instruction)** : les rôles MCP et toolsets sont montés dans un script comme dans une session, sans filtre d'outils ni lecture seule (`FR-6` retiré). Les modules natifs de `lymaille` (mémoire, todo) ne sont pas montés.
 - **OI-6:** **Ouverte le 2026-11-11** : un contexte `H_…` fourni par l'hôte (`LymailleHost`) n'a pas de type en base, donc pas de `script_grants` : `ScriptRunner::run` échoue fermé (`Forbidden("script grants unavailable")`). **Arbitré le 2026-11-11 (user instruction)** : on garde l'échec fermé ; ouvrir `resolve_context` pour qu'il rende le type d'un contexte hôte attend un besoin constaté de `vanyline` (widgets exécutés sous un contexte d'hôte).

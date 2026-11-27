@@ -1,0 +1,124 @@
+Spec: emit — émission transactionnelle d'un événement
+
+Platform: Rust/miryad-core/lib — SeaORM ; feature `events`
+
+Purpose:
+  L'API d'émission (DSD `miryad-core/events`, `FR-1`, `FR-2`, `FR-4`) : `emit` écrit l'événement **dans la connexion de l'émetteur**, qui est sa transaction. L'événement existe si et seulement si la donnée qui l'a produit existe
+    (boîte d'envoi). Générique sur `ConnectionTrait` (`miryad-core#CON-7`) : l'émetteur passe sa `DatabaseTransaction`. Fichier neuf.
+
+Owns:
+  ./emit.rs
+
+References:
+  /dsd/miryad-core/events.md — `FR-1`, `FR-2`, `FR-4`, `AC-1`, `AC-2`, `AC-4`
+  ./config.sdd — `current()` (types déclarés, bornes) ; ./model.sdd — `NewEvent`, validations ; ./entity.sdd — la table ; ./error.sdd — `EventsFailure`
+
+Exposes:
+  `emit<C: ConnectionTrait>(db: &C, event: NewEvent) -> Result<i64, EventsFailure>` — rend l'identifiant de l'événement inséré ; `dedup_key` nulle.
+  `emit_once<C: ConnectionTrait>(db: &C, event: NewEvent, dedup_key: &str) -> Result<bool, EventsFailure>` (amendement 2026-11-26, DSD `FR-8`) — mêmes validations ; insère avec `ON CONFLICT (dedup_key) DO NOTHING` : `true` si la ligne est écrite, `false` si la clé existait
+    (`DbErr::RecordNotInserted` vaut `false`). `dedup_key` vide ou de plus de 255 octets : `InvalidScope` (`004`) avant écriture. La transaction de l'appelant reste utilisable après un conflit.
+  `pub(crate) async fn emit_once_avec<C: ConnectionTrait>(config: &EventsConfig, db: &C, event: NewEvent, dedup_key: &str) -> Result<bool, EventsFailure>` (arbitré 2026-11-27) — le corps d'`emit_once`, configuration en paramètre :
+    mêmes validations (2) à (4), même écriture, même trace. `emit_once` est la lecture de `current()` suivie de cet appel : il n'existe qu'**une** écriture dédupliquée dans la crate (./run_finished.sdd est son second appelant).
+
+Must:
+  Valider dans l'ordre, un seul code rendu : (1) configuration posée (`NotConfigured` `005`) ; (2) `kind` déclaré dans `EventKinds` (`UnknownKind` `001`) ; (3) `validate_scope` (`004`) ; (4) `validate_payload(payload, max_payload_bytes)` (`003`) ;
+    puis insérer la ligne avec `created_at` à l'instant courant. Rien n'est écrit si une validation échoue.
+  Ne jamais ouvrir ni valider une transaction : la connexion reçue porte la durée de vie de l'événement ; une transaction annulée par l'émetteur n'en laisse aucun.
+  Ne jamais appeler un consommateur : la remise est le travail du dispatcher (./dispatch.sdd).
+  Ne jamais journaliser la charge utile (`tracing` : type et portée seulement, au niveau `debug`).
+
+Must not:
+  Écrire hors de `miryad_events`. Accepter un type non déclaré « par tolérance ». Recoder un `DbErr` : il traverse par `EventsFailure::Db`.
+
+Raises:
+  `EventsFailure::Invalid` : `001`, `003`, `004`, `005` ; `EventsFailure::Db` : tout `DbErr`.
+
+Depends on:
+  ./config.sdd, ./model.sdd, ./entity.sdd, ./error.sdd, @sea_orm, @chrono.
+
+Tasks:
+  [ ] Tests d'abord (un par `Scenario`, `MockDatabase` ou PostgreSQL réel pour le scénario transactionnel, `MIRYAD_TEST_PG_URL` ; la cellule de ./config.sdd en processus dédié, `/tests/events_config.rs`), puis ./emit.rs.
+      État 2026-11-25 — cinq des six `Scenario` prouvés énoncé par énoncé, rouges constatés d'abord :
+      « avant configuration l'erreur est typée » inline dans ./emit.rs (cellule jamais posée du
+      processus de test de la libraire, journal vide) ; « un événement déclaré s'écrit », « un type
+      non déclaré est refusé avant toute écriture », « les validations rendent un seul code dans
+      l'ordre » et « une charge utile trop grosse ou non objet est refusée » en fonctions nommées de
+      /tests/events_config.rs (protocole de l'en-tête du binaire, `MockDatabase` backend `Postgres`,
+      journal d'énoncés prouvant écritures et absence d'écritures, absence de `BEGIN`/`COMMIT`, trace
+      `debug` à type et portée seulement). Le sixième, « une transaction annulée ne laisse aucun
+      événement (PostgreSQL) », est codé et branché dans la séquence mais **non exécuté ici** :
+      aucune base PostgreSQL disponible dans l'environnement du cycle (`MIRYAD_TEST_PG_URL` absente,
+      la fonction saute avec une trace `stderr`). Batteries ciblées vertes : `events` (tests et
+      clippy), défaut, `--all-features`, `fmt`. Synthèse `validator` du 2026-11-25 : PASS sur les
+      cinq `Scenario` exécutables — ordre des validations strictement conforme, journal d'énoncés
+      prouvant l'absence d'écriture et l'absence de transaction, trace sans charge utile vérifiée
+      par capture, scénario PG correct et complet (schéma éphémère, DDL miroir de ./migration.sdd,
+      rollback puis comptage à zéro) avec saut tracé et non silencieux. Case à passer `[x]` après
+      exécution du scénario transactionnel sous `MIRYAD_TEST_PG_URL`.
+      `[?]` **Scénario transactionnel sans `#[ignore]`** : il exige la cellule posée, ne peut donc
+      pas vivre en test inline `#[ignore]` (le processus de la libraire ne pose jamais la cellule) ;
+      choix provisoire : fonction de la séquence du binaire dédié qui saute avec trace `stderr` quand
+      `MIRYAD_TEST_PG_URL` est absente et s'exécute sinon. Options : (a) séquence avec saut documenté
+      (retenu, seul conforme au protocole « un seul poseur » de l'en-tête) ; (b) second `#[test]`
+      poseur sous `--ignored` (contredit le protocole). Recommandation : valoir (a) et exécuter le
+      scénario avant clôture.
+          Arbitré 2026-11-26 (développeur principal) : le banc se joue avant la livraison, sur le code quasi final.
+      Arbitré 2026-11-26 (développeur principal), traité par la retouche du lot 1 (cette spec, `Tasks`) : **DDL nu en attendant ./migration.rs** : la migration du module n'est pas close (pas de
+      `migration::migrations()` nommable) ; le scénario transactionif pose `miryad_events` par un DDL
+      nu miroir du `Must` « up pose » de ./migration.sdd. Choix provisoire : le miroir, ce scénario
+      n'éprouve aucune migration ; basculer sur `migration::migrations()` au cycle de ./migration.sdd.
+      Options : (a) miroir (retenu) ; (b) attendre ./migration.sdd (bloque le scénario). Recommandation
+      : (a), bascule consignée au cycle de la migration.
+      Arbitré 2026-11-26 (développeur principal), traité par la retouche du lot 1 (./mod.sdd, `Tasks`) : **Permetteurs de ./config.rs devenus utilisés** : `kinds()`, `limits()` et `current()`
+      portent un `#[allow(dead_code)]` « appelants à venir (./emit.sdd) » ; ./emit.rs est cet appelant,
+      les attributs sont désormais superflus mais ./config.rs est hors du périmètre de ./emit.sdd.
+      Choix provisoire : ne pas y toucher ; les retirer à la validation du cycle de ./dispatch.sdd.
+  [x] Retouche du lot 1 (arbitrée le 2026-11-26), dans /tests/events_config.rs (modifiable pour cette case) : le scénario transactionnel PostgreSQL pose les tables par le `Migrator` public de la crate au lieu d'un DDL recopié. Il reste sauté
+    avec trace quand `MIRYAD_TEST_PG_URL` est absente.
+    Validé 2026-11-26 (synthèse validator PASS, case 24 : DDL recopié (table + deux index) remplacé par @Migrator::up — assemblage @events::migrations() vérifié dans /src/migration/mod.rs ; corps du scénario intact (schéma éphémère, @search_path, @emit en tx, rollback, comptage) ; trace de saut préexistante sous l'exemption @print_stderr des binaires de test (idiome @tooling.sdd) ; aucun autre miroir DDL touché ; fmt + tests + clippy `-D warnings` verts sur `events` et `--all-features`).
+      [?] Le validator : la voie @Migrator::up sur schéma éphémère n'a jamais tourné (`MIRYAD_TEST_PG_URL` absente) — à rejouer au banc de clôture avant livraison, avec les relances `--ignored` des autres specs (arbitrage (a) du 2026-11-26).
+      Ratifié 2026-11-27 (développeur principal) : Le validator : le @Migrator pose en toile de fond @miryad_event_deliveries et les tables `workflow` là où le DDL nu ne posait que `miryad_events` — sémantiquement neutre pour le comptage du scénario (`emit` n'écrit jamais ailleurs, @Must not), mais élargissement assumé à valider. Choix provisoire : conserver. Choix provisoire confirmé.
+  [x] Lot correctif C1, case 11 (2026-11-26) : après la case 10. Tests d'abord, puis ./emit.rs ; le scénario neuf vit dans /tests/events_config.rs (modifiable pour cette case).
+    Validé 2026-11-26 (synthèse validator PASS : @emit_once sur la voie @Insert/@OnConflict de sea-orm sans SQL nu, `RecordNotInserted` cartographié `false` comme en PG réel (relu au source sea-orm 2.0.4), clé bornée à 255 octets → @InvalidScope avant écriture, `emit` inchangé ; miroir DDL aligné sur la case 8 avec l'index unique ; journal asserté sur les deux énoncés ; fmt + tests + clippy `-D warnings` verts sur `events`, défaut, `--all-features`).
+      Ratifié 2026-11-27 (développeur principal) : Le validator : le rang de la validation de clé dans l'étape `004` (avant @validate_scope) n'est pas dicté par la spec — sans effet observable, même code rendu. Choix provisoire : clé d'abord, consigné en commentaire. Choix provisoire confirmé.
+      Soldé 2026-11-27 (développeur principal) : Le validator : @MAX_DEDUP_KEY_BYTES dit « borne de la colonne » — @varchar(255) compte des caractères en PostgreSQL, la borne en octets est plus stricte (rejet conservateur, jamais d'acceptation fautive). Commentaire à reformuler au prochain passage, ou arbitrer une borne en caractères. Commentaire à reformuler : case C2-10 de ./../workflow/mod.sdd.
+      [?] Le validator : le `true`/`false` de @emit_once n'est prouvé contre PostgreSQL réel que par le banc — un rejeu sur la même clé dans la séquence PG serait l'éprouvage direct de FR-8 à brancher au banc de livraison.
+      Soldé 2026-11-27 (développeur principal) : Le validator : le @pub use emit::emit_once de la surface plate manque encore dans /src/events/mod.rs (l'@Exposes de ./mod.sdd l'attend) — à boucler par la case 18 de ./mod.sdd, pas par un détour de cette case. Livré par la case 18.
+
+Done when:
+  Les `Scenario` sont verts sur `events` et `--all-features` ; la spec est relue et approuvée avant ./emit.rs.
+
+Scenario: un événement déclaré s'écrit
+  Given le type `feeds.entry.created` déclaré, une portée `feed/42` et une charge utile `{"entry": 7}`
+  When `emit` est appelée
+  Then l'identifiant de la ligne est rendu et la ligne porte les trois valeurs et un `created_at`
+
+Scenario: un type non déclaré est refusé avant toute écriture
+  Given un type absent de `EventKinds`
+  When `emit` est appelée
+  Then `UnknownKind` (`001`) et aucune ligne n'est écrite
+
+Scenario: les validations rendent un seul code dans l'ordre
+  Given un type inconnu avec une portée vide, puis un type connu avec une portée vide et une charge utile non objet
+  When `emit` est appelée sur chacun
+  Then les codes sont `001` puis `004`
+
+Scenario: une charge utile trop grosse ou non objet est refusée
+  Given une charge utile `[1]`, puis un objet de plus de `max_payload_bytes`
+  When `emit` est appelée
+  Then les deux rendent `PayloadInvalid` (`003`)
+
+Scenario: une transaction annulée ne laisse aucun événement (PostgreSQL)
+  Given une transaction dans laquelle `emit` réussit puis qui est annulée
+  When la table est lue
+  Then elle ne contient aucune ligne
+
+Scenario: avant configuration l'erreur est typée
+  Given un processus où ./config.sdd n'est pas posée
+  When `emit` est appelée
+  Then `NotConfigured` (`005`)
+
+Scenario: une clé de déduplication rejouée n'écrit qu'une fois
+  Given le type déclaré et la clé `run-finished:k1`
+  When `emit_once` est appelée deux fois
+  Then `true` puis `false`, et l'énoncé porte la clause de conflit sur `dedup_key`

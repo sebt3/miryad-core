@@ -44,6 +44,11 @@ impl ActiveModelBehavior for ActiveModel {}
 /// distincte ; mis à plat sous `crate::users::User`.
 pub type User = Entity;
 
+/// `subject` **réservé** des runs de liaisons internes (./user.sdd `Exposes`, amendement
+/// 2026-11-24, DSD `miryad-core/triggers#DEC-3`) : il ne désigne aucun utilisateur — aucune
+/// ligne de `miryad_users` ne peut le porter, [`resolve_user`] le refuse.
+pub const SYSTEM_SUBJECT: &str = "miryad:system";
+
 /// Get-or-create par `subject`. Pas de vraie contrainte `ON CONFLICT` portable entre `SQLite`/
 /// `Postgres` exploitée ici — en cas de course (deux premiers logins concurrents du même
 /// `subject`), l'`insert` échoue sur la contrainte unique et on retombe sur un `find` pour
@@ -56,11 +61,20 @@ pub type User = Entity;
 /// `MRD-REST-003` côté REST). Quand l'insertion échoue et que la relecture de rebond ne trouve
 /// toujours aucune ligne, le `DbErr` de l'`INSERT` d'origine est propagé verbatim, sans code
 /// `MRD-*` (arbitré 2026-09-29 : plus aucun `DbErr::RecordNotFound` synthétisé « vanished »).
+///
+/// Un `subject` égal à [`SYSTEM_SUBJECT`] est refusé d'emblée par un `DbErr::Custom` nu, avant
+/// toute requête, sans création de ligne (amendement 2026-11-24, DSD `triggers#DEC-3`).
 pub async fn resolve_user<C: ConnectionTrait>(
     db: &C,
     subject: &str,
     email: Option<&str>,
 ) -> Result<Model, DbErr> {
+    if subject == SYSTEM_SUBJECT {
+        return Err(DbErr::Custom(
+            "subject réservé miryad:system : ne désigne aucun utilisateur, aucune ligne ne peut le porter"
+                .to_string(),
+        ));
+    }
     if let Some(existing) = Entity::find().filter(Column::Subject.eq(subject)).one(db).await? {
         return Ok(existing);
     }
@@ -251,6 +265,38 @@ mod tests {
             .await
             .expect("second resolve succeeds");
         assert_eq!(first.id, second.id);
+    }
+
+    /// Amendement 2026-11-24 (`SYSTEM_SUBJECT`, DSD `triggers#DEC-3`) : valeur exacte de la
+    /// constante — le `subject` **réservé** des runs de liaisons internes.
+    #[test]
+    fn system_subject_vaut_miryad_system() {
+        assert_eq!(SYSTEM_SUBJECT, "miryad:system");
+    }
+
+    /// Amendement 2026-11-24 (`SYSTEM_SUBJECT`, DSD `triggers#DEC-3`) : `resolve_user`
+    /// (get-or-create) refuse un `subject` égal à `SYSTEM_SUBJECT` par `DbErr::Custom`, **sans
+    /// créer de ligne** — le subject réservé ne désigne aucun utilisateur et aucune ligne de
+    /// `miryad_users` ne peut le porter. `DbErr` nu, sans code `MRD-*`
+    /// (`.specdd/bootstrap.project.md` : un `DbErr` de passage traverse nu).
+    #[tokio::test]
+    async fn resolve_user_refuse_system_subject_sans_creer_de_ligne() {
+        let db = test_db().await;
+        let resultat = resolve_user(&db, SYSTEM_SUBJECT, Some("system@example.invalid")).await;
+        assert!(
+            matches!(&resultat, Err(DbErr::Custom(_))),
+            "le subject réservé doit être refusé par DbErr::Custom, DbErr nu sans code MRD : \
+             {resultat:?}"
+        );
+        let ligne = Entity::find()
+            .filter(Column::Subject.eq(SYSTEM_SUBJECT))
+            .one(&db)
+            .await
+            .expect("la relecture par subject doit réussir");
+        assert!(
+            ligne.is_none(),
+            "aucune ligne de miryad_users ne doit porter le subject réservé"
+        );
     }
 
     /// `Scenario` : « insertion en échec sans ligne trouvée propage l'erreur d'insertion

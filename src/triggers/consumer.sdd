@@ -1,0 +1,167 @@
+Spec: consumer — consommateur d'événements qui lance les workflows liés
+
+Platform: Rust/miryad-core/lib — SeaORM, reqwest ; feature `triggers`
+
+Purpose:
+  Le consommateur `triggers` du journal d'événements (DSD `miryad-core/triggers`, `FR-1`, `FR-3`, `FR-4`, `DEC-2`, `DEC-3`, `DEC-4`) : pour chaque événement remis par `../events/dispatch.sdd`, il lance — sous le `subject` du propriétaire de la liaison — la définition de workflow
+    de chaque liaison `event` enabled qui correspond. Le `run_key` est **dérivé** de (liaison, événement) : un rejeu après crash n'exécute pas un second run (Restate : `PreviouslyAccepted`). Fichier neuf.
+
+Owns:
+  ./consumer.rs
+
+References:
+  /dsd/miryad-core/triggers.md — `FR-3`, `FR-4`, `DEC-2`, `DEC-4`, `AC-1`, `AC-3`, `AC-4`
+  ../events/audience.sdd — `audience_of` ; ./firing.sdd — la cadence ; ../events/dispatch.sdd — `EventConsumer`, `Delivery` ; ./entity.sdd — les liaisons ; ./model.sdd — `event_run_key`, `event_vars` ; ./config.sdd — `current()` ; ./error.sdd — `TriggersError`
+  /src/workflow/client.sdd — `trigger_run_keyed`, `KeyedRun` ; /src/workflow/definition.sdd — la table des définitions (`steps`) ; /src/users/user.sdd — `miryad_users.subject`
+
+Exposes:
+  `TriggersConsumer` — `pub struct`, `TriggersConsumer::new() -> Self`, implémente `events::EventConsumer` : `name() = "triggers"` ; `handle(db, event)` :
+    1. configuration posée, sinon `Err("triggers not configured")` (la remise sera retentée) ;
+    1b. (amendement 2026-11-26, DSD `FR-5`) calculer **une fois** l'audience de l'événement (`events::audience`, règle de son type) ; `DbErr` → `Err` à message fixe ; seules les liaisons dont `owner_id` est dans l'audience sont candidates (audience vide : `Ok(Done)`, sans lecture de liaison) ;
+    2. lire les liaisons `source_kind = 'event'`, `enabled`, `event_kind = event.kind` et dont `scope_prefix` est absent ou préfixe de `event.scope`, `ORDER BY id` ;
+    3. pour **chacune** : résoudre le `subject` du propriétaire (`UnknownOwner` `011` si le compte a disparu), lire la définition `(owner_id, workflow_name)` (`DefinitionUnavailable` `010` si absente ou illisible), construire `event_vars` et `event_run_key(binding.id, event.id)`,
+        appeler `trigger_run_keyed(…, Some(subject), run_key)` ; une réponse `already_accepted` est un **succès** (rejeu) ;
+    4. rendre, par ordre de priorité : `Ok(Delivery::Deferred { until })` si au moins une liaison est reportée (`until` = la plus proche ; les échecs retentables seront rejoués avec elle, sans essai compté) ; sinon `Err(<message fixe>)` si au moins une liaison a échoué
+        **de façon retentable** (Restate injoignable ou rejeté `009`, `DbErr` autre que de décodage) ; sinon `Ok(Delivery::Done)`. Un échec **permanent** (`010` — définition absente ou illisible : `DbErr::Json`, `DbErr::Type`, `DbErr::TryIntoErr` — et `011`) est journalisé
+        et ne fait pas échouer la remise.
+    5. **Cadence** (DSD `FR-8`), pour les événements de type `workflow.run.finished` seulement, avant l'étape 3 de chaque liaison : une ligne ./firing.sdd (liaison, événement) existe → liaison déjà servie, ignorée ; sinon, dernier `fired_at` de la liaison tel que `fired_at + CADENCE_SECS`
+        (`pub(crate) const i64 = 10`) soit **strictement postérieur** à l'instant courant → liaison reportée à cette échéance ; la comparaison porte sur les instants complets, jamais sur des secondes entières (arbitré 2026-11-27). Sinon tirer, et au succès (accepté ou rejoué) insérer la ligne. Les autres types ne lisent ni n'écrivent cette table.
+  `pub(crate) fn echeance_cadence(fired_at: DateTimeUtc, now: DateTimeUtc) -> Option<DateTimeUtc>` — la décision de cadence, pure : `Some(fired_at + CADENCE_SECS)` si cette échéance est strictement postérieure à `now`, `None` sinon.
+  Couture `pub(crate) lancer_pour_evenement(db, config, event)` : `handle` est la lecture de `current()` suivie de cet appel.
+
+Must:
+  Traiter **toutes** les liaisons correspondantes même si l'une échoue : une liaison en échec ne prive jamais les autres. Ne jamais lancer deux fois le même run pour (liaison, événement) : la clé est déterministe (`./model.sdd`).
+  Lancer sous le `subject` du **propriétaire de la liaison**, jamais celui de l'émetteur de l'événement ni `SYSTEM_SUBJECT`. Ne lancer que la définition **du propriétaire** (jamais celle d'un autre).
+  Ne jamais journaliser ni rendre dans une erreur la charge utile de l'événement, les `vars` ni le corps d'une réponse Restate.
+  Lire les liaisons sous le filtre `enabled` : une liaison désactivée entre l'émission et la remise ne tire pas.
+
+Must not:
+  Écrire dans les tables d'`events`, ou dans une table de `triggers` autre que celle de ./firing.sdd. Attendre la complétion d'un run. Contourner `trigger_run_keyed` (pas d'UUID neuf : ce serait un doublon au rejeu).
+
+Raises:
+  Aucune erreur typée vers l'appelant : `handle` rend `Result<(), String>` (message fixe), les codes `009`, `010`, `011`, `012` sont journalisés.
+
+Depends on:
+  ../events/dispatch.sdd, ./entity.sdd, ./model.sdd, ./config.sdd, ./error.sdd, /src/workflow/client.sdd, /src/workflow/definition.sdd, /src/users/user.sdd, @sea_orm, @async_trait, @tracing.
+
+Tasks:
+  [ ] Tests d'abord (un par `Scenario` ; `MockDatabase`, et un serveur HTTP factice pour l'ingress Restate qui rend `Accepted` ou `PreviouslyAccepted`), puis ./consumer.rs.
+      État 2026-11-25 (implementer) : les sept `Scenario` sont verts inline (huit tests), sur
+      `triggers` et `--all-features` (tests, clippy, fmt ; défaut vert). Branches PG : aucune
+      n'est contractée ici — la lecture des liaisons est prouvée sur `MockDatabase` + journal
+      d'énoncés (le `WHERE` et l'`ORDER BY id` sont vérifiés dans le journal). Validator à
+      confirmer avant `[x]`.
+    Validation 2026-11-25 — `validator` au vert sur les sept `Scenario` : tri retentable/permanent
+    conforme, journal prouvé, non-fuite assertée. Case laissée `[ ]` pending arbitrages : le `[?]`
+    « re-filtre Rust égal au WHERE » est faux sur `scope_prefix` (le WHERE ne le porte pas — filtre
+    Rust seul, comportement conforme à l'`Exposes`) ; l'assertion `ORDER BY` ne vérifie pas la
+    colonne `id` ; le `WorkflowError` hors réponse classé `009` retentable est un choix conservateur
+    à ratifier.
+        Arbitré 2026-11-26 (développeur principal), inscrit au contrat : couture interne `pub(crate) lancer_pour_evenement(db, config, event)` : `handle` est
+            la lecture de `current()` suivie de cet appel ; les scénarios à configuration posée
+            s'exercent sur la couture (la cellule `OnceLock` du processus de test ne peut être
+            posée qu'une fois et figerait une seule `ingress_url` — protocole consigné dans
+            `/tests/triggers_config.rs`), le cas « configuration absente » étant prouvé sur
+            `handle` dans la cellule vierge. Patron des coutures `tick_a_l_abri`
+            (`/src/workflow/periodic.rs`) et `run_invocation` (`/src/workflow/dispatcher.rs`).
+            Recommandation : ratifier la couture, ou l'ajouter à l'`Exposes` au clos.
+        Ratifié 2026-11-26 (développeur principal) : re-filtre défensif en Rust (`source_kind`, `enabled`, `event_kind`, préfixe de
+            portée) identique au `WHERE` émis : la sélection SQL est contractuelle, le re-filtre
+            est ce qui rend les scénarios de filtrage prouvables sur `MockDatabase` (qui
+            n'applique pas les filtres) ; comportement inchangé sur base réelle. Recommandation :
+            conserver les deux.
+        Ratifié 2026-11-26 (développeur principal) : un `WorkflowError` qui n'est pas une réponse Restate (`InvalidConfig` — clé ou URL
+            invalides, inatteignable par construction des clés de ./model.sdd) est traité comme
+            retentable et journalisé sous `009` ; la spec ne tranche pas. Option : le traiter en
+            permanent (classe `012`). Recommandation : garder retentable, plus conservateur.
+        Ratifié 2026-11-26 (développeur principal) : wording des deux messages fixes rendus par `handle` : `"triggers not configured"`
+            (citation exacte de la spec) et `"trigger run dispatch failed"` (choix provisoire,
+            la spec dit seulement « message fixe »).
+        Ratifié 2026-11-26 (développeur principal) : `#[derive(Default)]` sur `TriggersConsumer` pour satisfaire le lint de harnais
+            `new_without_default` (`pedantic`) ; sans effet observable hors `new()`.
+  [x] Lot correctif C1, case 21 (2026-11-26) : après les cases 13, 14, 17 et 20. Tests d'abord (les `Scenario` neufs ; les existants gagnent une audience), puis ./consumer.rs. La configuration d'`events` est passée en paramètre de la couture `lancer_pour_evenement`, la cellule restant unique par processus.
+    Validé 2026-11-26 (synthèse validator PASS : audience calculée une fois @audience_of hors cellule (@Option<&EventsConfig> en paramètre de la couture, lettre de la tâche — verdict (a)), vide → @Ok(Done) sans lecture de liaison, @DbErr → message fixe ; priorité @Deferred (plus proche échéance) > @Err retentable > @Done au rendu ; cadence @CADENCE_SECS sur @RUN_FINISHED_KIND seul — ligne de tir existante ignorée, report exact à @fired_at + 10 s, @INSERT au succès, écritures bornées à @miryad_trigger_firings ; les trois `Scenario` neufs assertés au type @Delivery::Done et au journal, les sept existants enrichis d'audience sans dénaturation ; fmt + tests + clippy `-D warnings` verts sur `triggers`, `events`, défaut, `--all-features`).
+      Ratifié 2026-11-27 (développeur principal) : Ratifié en cycle (destination déjà arbitrée) : l'allow inconditionnel d'@audience_of devient @cfg_attr(not(feature = "triggers"), allow(dead_code)) — prescription littérale de la « Retouche du lot 1 » de ./../events/mod.sdd, appliquée par anticipation puisque cette case ouvre le fichier ; la chaîne @EventKinds::audience/@EntreeType reste tenue sans extension (constat validator : @events seul vert). La tâche `[ ]` de retouche de ./../events/mod.sdd reste ouverte pour ses autres items. Choix provisoire confirmé.
+      Ratifié 2026-11-27 (développeur principal) : Le validator : wording @ERREUR_AUDIENCE « trigger audience query failed » — la spec dit seulement « message fixe » ; ratification à porter au dossier comme pour les deux messages antérieurs. Choix provisoire : conserver. Choix provisoire confirmé.
+      Soldé 2026-11-27 (développeur principal) : Le validator (non bloquant) : la priorité @Deferred > @Err retentable (mélange cadence + échec Restate sur deux liaisons) est conforme au code mais sans `Scenario` ni test. À inscrire aux `Scenario` à la prochaine ouverture de la spec par le développeur principal.
+      Arbitré 2026-11-27 (développeur principal) : inscrit, voir la case C2-7.
+      Ratifié 2026-11-27 (développeur principal) : Le validator : le filtre d'audience joue en mémoire (patron du re-filtre @scope_prefix ratifié) — le `WHERE` contractuel du point 2 ne nomme pas l'audience ; note de perf seulement (toutes les liaisons correspondantes sont chargées avant filtrage). Choix provisoire : conserver. Choix provisoire confirmé.
+
+  [ ] Lot correctif C2, case 2 (2026-11-27) : définition illisible. Tests d'abord (les `Scenario` « une définition illisible est une liaison cassée » et « une panne à la lecture de la définition fait réessayer »), puis ./consumer.rs. La classification est celle
+    de ./schedule.rs (`definition_illisible`), rendue `pub(crate)` et réutilisée, jamais recopiée ; ./schedule.rs est modifiable pour ce seul changement de visibilité.
+  [ ] Lot correctif C2, case 3 (2026-11-27) : cadence. Après la case 2. Tests d'abord (le `Scenario` « la cadence compare des instants »), puis `echeance_cadence` dans ./consumer.rs ; le `Scenario` « la fin de run est cadencée sans rien perdre » reste vert.
+
+  [ ] Lot correctif C2, case 7 (2026-11-27) : après la case 3. Tests seuls (le `Scenario` « un report prime sur un échec retentable »), dans ./consumer.rs `mod tests`. Verrou d'un comportement existant : vert d'emblée attendu ; un rouge arrête la case et pose la question.
+
+Done when:
+  Les `Scenario` sont verts sur `triggers` et `--all-features` ; la spec est relue et approuvée avant ./consumer.rs.
+
+Scenario: un événement lance le workflow lié sous le subject du propriétaire
+  Given un type dont l'audience contient `ana`, une liaison `event` `feeds.entry.created` du propriétaire `ana` (subject `s-ana`) sur la définition `rapport`, et un événement correspondant d'`id` 42
+  When `handle` est appelé
+  Then une requête `POST …/DagInterpreter/trg-e{id}-42/run/send` part avec le `trigger` `s-ana` et des `vars` portant `event.id = 42`, et `handle` rend `Ok(Done)`
+
+Scenario: un rejeu ne lance pas un second run
+  Given le scénario précédent et un ingress qui répond `PreviouslyAccepted`
+  When `handle` est appelé de nouveau sur le même événement
+  Then `handle` rend `Ok` et la même clé a été envoyée
+
+Scenario: seules les liaisons correspondantes tirent
+  Given des liaisons : de type différent, désactivée, de `scope_prefix` non préfixe, et une qui correspond
+  When `handle` est appelé
+  Then une seule requête part
+
+Scenario: une liaison cassée ne bloque pas les autres
+  Given deux liaisons correspondantes dont la première vise une définition disparue
+  When `handle` est appelé
+  Then la seconde est lancée, la première est journalisée (`010`) et `handle` rend `Ok`
+
+Scenario: une définition illisible est une liaison cassée
+  Given deux liaisons correspondantes, la lecture de la définition de la première rendant `DbErr::Type`, puis `DbErr::Json`, puis `DbErr::TryIntoErr`
+  When `handle` est appelé dans chaque cas
+  Then la seconde est lancée, la première est journalisée (`010`) et `handle` rend `Ok(Done)`
+
+Scenario: une panne à la lecture de la définition fait réessayer
+  Given une liaison correspondante dont la lecture de définition rend un `DbErr` de connexion
+  When `handle` est appelé
+  Then il rend `Err` à message fixe et aucun run n'est lancé
+
+Scenario: Restate injoignable fait réessayer la remise
+  Given un ingress injoignable
+  When `handle` est appelé
+  Then il rend `Err` à message fixe sans corps Restate, pour que le dispatcher retente
+
+Scenario: la charge utile ne fuit pas
+  Given un événement dont la charge utile contient `secret` et un échec de lancement
+  When le journal et l'erreur rendue sont lus
+  Then `secret` n'y figure pas
+
+Scenario: un propriétaire sans compte est une liaison cassée
+  Given une liaison dont le propriétaire n'a plus de ligne `miryad_users`
+  When `handle` est appelé
+  Then `011` est journalisé, aucun run n'est lancé et `handle` rend `Ok`
+
+Scenario: hors de l'audience, une liaison ne tire pas
+  Given deux liaisons sur le même type, de propriétaires `ana` et `ben`, une audience réduite à `ana`, puis un type sans règle
+  When `handle` est appelé sur un événement de chaque type
+  Then un seul run part pour le premier, aucun pour le second, et les deux rendent `Ok(Done)`
+
+Scenario: la fin de run est cadencée sans rien perdre
+  Given une liaison sur `workflow.run.finished` qui a tiré il y a 3 s, et un nouvel événement
+  When `handle` est appelé, puis rappelé 8 s plus tard
+  Then `Deferred` à 7 s sans requête, puis un run et `Ok(Done)`
+
+Scenario: une remise reprise ne consomme pas deux fois la cadence
+  Given deux liaisons correspondantes dont une a déjà sa ligne de tir pour cet événement
+  When `handle` est appelé
+  Then seule l'autre est tirée
+
+Scenario: la cadence compare des instants
+  Given un tir à 12:00:00.999
+  When `echeance_cadence` est appelée à 12:00:10.000, puis à 12:00:10.999
+  Then `Some(12:00:10.999)`, puis `None`
+
+Scenario: un report prime sur un échec retentable
+  Given un événement `workflow.run.finished`, une liaison cadencée (tir il y a 3 s) et une liaison libre dont le lancement échoue
+  When `handle` est appelé
+  Then il rend `Ok(Deferred)` à l'échéance de la liaison cadencée, jamais `Err`

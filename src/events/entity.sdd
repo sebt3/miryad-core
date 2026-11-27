@@ -1,0 +1,67 @@
+Spec: entity — entité SeaORM `miryad_events`
+
+Platform: Rust/miryad-core/lib — SeaORM ; feature `events`
+
+Purpose:
+  L'entité de la boîte d'envoi (DSD `miryad-core/events`, `FR-1`, `FR-2`) : un événement est une ligne **append-only** écrite dans la transaction de l'émetteur (./emit.sdd) et lue par le dispatcher (./dispatch.sdd). Ce n'est **pas** une
+    `MiryadResource` : aucune route REST ni outil MCP en v1 (le journal n'est pas une surface applicative ; l'accès d'un utilisateur à ses notifications est la Solution `notifications`). Son `Model` est l'événement public, ré-exporté
+    sous le nom `Event`. Fichier neuf.
+
+Owns:
+  ./entity.rs
+
+References:
+  /dsd/miryad-core/events.md — `FR-1`, `FR-2`, `FR-4` ; ./migration.sdd — le DDL mappé ici un-à-un ; ./delivery.sdd — l'état de remise, entité sœur
+  /src/workflow/definition.sdd — précédent d'entité interne de la crate
+
+Exposes:
+  `Model` — `pub struct`, `DeriveEntityModel`, `#[sea_orm(table_name = "miryad_events")]`, `Clone`, `Debug`, `PartialEq`, `Serialize`, `Deserialize` : `id: i64` (`primary_key`, auto-incrément) ; `kind: String` ; `scope: String` ;
+    `payload: serde_json::Value` (colonne JSON) ; `created_at: DateTimeUtc` ; `dedup_key: Option<String>` (amendement 2026-11-26, absent de la sérialisation : `#[serde(skip)]`).
+  `Entity`, `Column`, `PrimaryKey`, `Relation` (vide), `ActiveModel` : générés par SeaORM.
+
+Must:
+  Ne porter aucune colonne de remise : l'état de remise vit dans `miryad_event_deliveries` (./delivery.sdd), un événement ne change jamais après son écriture.
+  Ne déclarer aucun `impl MiryadResource`.
+
+Must not:
+  Contenir de logique, de hook ni de relation. Exposer l'entité à REST ou à MCP.
+
+Depends on:
+  ./migration.sdd (schéma), @sea_orm, @serde, @serde_json.
+
+Tasks:
+  [x] Tests d'abord (un par `Scenario`, `MockDatabase`), puis ./entity.rs.
+      Validé 2026-11-25 — synthèse validateur au vert : les trois `Scenario` prouvés énoncé par énoncé
+      (cinq colonnes exactes et table `miryad_events`, aller-retour serde, sonde de non-ressource gagée par
+      témoin sur `workflow::definition::Entity`), `MockDatabase` non mobilisé (aucun Scenario n'émet de
+      requête), batteries ciblées vertes.
+      Ratifié 2026-11-26 (développeur principal) : la consigne de cycle attendait un helper `event_row_to_new` dans ./entity.rs ; il n'est à l'`Exposes`
+      d'aucune spec et le `Must not` d'ici (« aucun logique ») l'interdirait. Choix provisoire : ne pas l'implémenter —
+      ./dispatch.sdd passe `&Event` (le `Model` lui-même) aux consommateurs, aucune conversion nulle part n'est
+      contractuelle. Options : (a) ne rien ajouter, recommandation ; (b) l'ajouter sous spec amendée au préalable.
+      Ratifié 2026-11-26 (développeur principal) : Scenario « l'entité n'est pas une ressource applicative » : le `Then` délègue au Scenario « aucune
+      surface applicative » de ./mod.sdd, tâche non close à ce jour. Choix provisoire : preuve locale par sonde de
+      résolution de méthode (inhérente sous bound `MiryadResource`, repli par défaut), avec témoin de soundesse sur
+      `workflow::definition::Entity` ; ne remplace pas le Scenario de ./mod.sdd, qui reste dû par sa propre tâche.
+  [x] Lot correctif C1, case 10 (2026-11-26) : après la case 8. Tests d'abord, puis ./entity.rs ; adapter **au minimum** les littéraux de /src/events/emit.rs et des tests qui construisent un `Model` (modifiables pour cette case).
+    Validé 2026-11-26 (synthèse validator PASS : `dedup_key` @Option<String> @#[serde(skip)] en sixième colonne, round-trip fidèle au `Then` amendé, troisième `Scenario` intact ; ./emit.rs limité au littéral @ActiveModel, hunks de ./../triggers/consumer.rs et ./../triggers/model.rs strictement `cfg(test)` ; fmt + tests + clippy `-D warnings` verts sur `events`, `triggers`, défaut, `--all-features`).
+      Ratifié 2026-11-27 (développeur principal) : Implementer, tranché par le validator : @dedup_key posé par @NotSet dans ./emit.rs (et non @Set(None)) — l'@INSERT rendu reste identique à celui d'avant la case, @Set(None) casserait les miroirs DDL des tests d'intégration qui ne portent pas encore la colonne. Choix provisoire : @NotSet ; la case 11 posera la valeur via l'API. La case 11 a porté la clé par l'API.
+      Soldé 2026-11-27 (développeur principal) : Le validator : les miroirs DDL « schéma neuf » de /tests/events_dispatch.rs et /tests/events_config.rs (cycle non clos) ne portent pas `dedup_key` — à amener à la case 11 avec le portage API de la clé, ou plus tôt si le développeur principal préfère aligner maintenant. Miroirs alignés par la case 11.
+
+Done when:
+  Les `Scenario` sont verts sur `events` et `--all-features` ; la spec est relue et approuvée avant ./entity.rs.
+
+Scenario: le modèle mappe les six colonnes
+  Given `Entity`
+  When ses colonnes sont listées
+  Then elles sont exactement `id`, `kind`, `scope`, `payload`, `created_at`, `dedup_key`, et la table est `miryad_events`
+
+Scenario: aller-retour d'un événement
+  Given un `Model` complet
+  When il est sérialisé puis désérialisé
+  Then la valeur est identique à `dedup_key` près, qui revient `None`
+
+Scenario: l'entité n'est pas une ressource applicative
+  Given le graphe de la crate
+  When on cherche un `impl MiryadResource` pour `Entity`
+  Then il n'y en a pas (vérifié par l'absence de montage REST/MCP, Scenario de ./mod.sdd)

@@ -214,6 +214,9 @@ impl<'a> StepContext<'a> {
                     dag: dag.clone(),
                     vars: vars.clone(),
                     trigger: self.run.trigger.clone(),
+                    // Case 16 (2026-11-26) : `None` sous toutes features — un enfant (`depth > 0`)
+                    // n'émet jamais sa fin de run, son nom n'a donc pas d'emploi ici.
+                    workflow: None,
                 }),
             )
             .header(

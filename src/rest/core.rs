@@ -239,10 +239,12 @@ pub(crate) async fn create<E: RestEntity>(
     let mut active = mark_all_set::<E>(body.into_active_model());
     // Le hook métier s'exécute avant le PK-stripping/l'injection du propriétaire ci-dessous, pour
     // que ces deux invariants de sécurité restent les derniers mots — un hook buggé ne peut pas
-    // les contourner en mutant l'ActiveModel.
+    // les contourner en mutant l'ActiveModel. Son `Err` est converti par `RestError::from`
+    // (amendement 2026-11-26 : panne de base → `Database`, rejet applicatif → `Application` sans
+    // transformation ni code `MRD-*`).
     active = E::before_create(db, active, principal)
         .await
-        .map_err(RestError::Application)?;
+        .map_err(RestError::from)?;
     // La BD attribue l'id — jamais une PK choisie par le client.
     active.not_set(primary_key_column::<E>());
     // Un utilisateur ne peut jamais créer une ressource au nom de quelqu'un d'autre, même en le
@@ -293,10 +295,12 @@ pub(crate) async fn update<E: RestEntity>(
     // avant les deux invariants ci-dessous, à la position symétrique de `before_create` dans
     // create() : ces deux invariants restent les derniers mots — un hook buggé ou hostile ne peut
     // ni déplacer la cible ni transférer la propriété (amendement `rest/core.sdd` 2026-09-23).
-    // `existing` n'est prêté qu'en lecture seule, `Err` traverse en Application sans code `MRD-*`.
+    // `existing` n'est prêté qu'en lecture seule ; son `Err` est converti par `RestError::from`
+    // (amendement 2026-11-26 : panne de base → `Database`, rejet applicatif → `Application` sans
+    // code `MRD-*`).
     active = E::before_update(db, active, &existing, principal)
         .await
-        .map_err(RestError::Application)?;
+        .map_err(RestError::from)?;
     // Force la PK depuis le chemin — ignore toute divergence dans le corps de la requête, y compris
     // celle que poserait le hook.
     active.set(primary_key_column::<E>(), sea_orm::Value::from(id));
@@ -355,10 +359,11 @@ pub(crate) async fn delete<E: RestEntity>(
     // Le hook métier de la suppression s'exécute après `can_write` (statué sur `existing`) et avant
     // toute émission de `DELETE` : un `Err` interrompt là, `delete_by_id` n'est jamais atteint
     // (amendement `rest/core.sdd` 2026-09-23). Aucun ActiveModel n'existe ici, `existing` est prêté
-    // en lecture seule ; `Err` traverse en Application sans code `MRD-*`.
+    // en lecture seule ; son `Err` est converti par `RestError::from` (amendement 2026-11-26 :
+    // panne de base → `Database`, rejet applicatif → `Application` sans code `MRD-*`).
     E::before_delete(db, &existing, principal)
         .await
-        .map_err(RestError::Application)?;
+        .map_err(RestError::from)?;
 
     // Depuis l'arbitrage `rest/core.sdd` 2026-09-27, le résultat SQL est lu : la ligne relue a
     // disparu entre la relecture et le `DELETE` (course tolérée, pas de verrou) quand
@@ -1185,6 +1190,83 @@ mod tests {
                     HookError::with_code("WIDGET-DB", format!("db read failed: {erreur}"))
                 })?;
                 Ok(active)
+            }
+        }
+    }
+
+    /// Fixture du scenario « un hook dont la base échoue rend une erreur de base, sans écriture »
+    /// (amendement 2026-11-26, lot correctif C1) : les trois hooks lisent une table de référence
+    /// jamais créée et propagent la `DbErr` par `?` — le `HookError` porte alors la panne de base
+    /// (constructeur `From<DbErr>` de `../../resource.sdd`), ce n'est pas un rejet applicatif.
+    /// `Public` aux deux politiques : RBAC rend son verdict sans requête et seul le hook échoue.
+    mod db_failing {
+        use super::journal_ref;
+        use crate::resource::{AccessPolicy, HookError, MiryadResource};
+        use sea_orm::entity::prelude::*;
+        use serde::{Deserialize, Serialize};
+
+        #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, DeriveEntityModel)]
+        #[sea_orm(table_name = "db_failings")]
+        pub struct Model {
+            #[sea_orm(primary_key)]
+            pub id: i32,
+            pub label: String,
+        }
+
+        #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+        pub enum Relation {}
+
+        impl ActiveModelBehavior for ActiveModel {}
+
+        impl MiryadResource for Entity {
+            fn resource_name() -> &'static str {
+                "db_failings"
+            }
+            fn read_policy() -> AccessPolicy {
+                AccessPolicy::Public
+            }
+            fn write_policy() -> AccessPolicy {
+                AccessPolicy::Public
+            }
+            fn owner_column() -> Option<Column> {
+                None
+            }
+
+            async fn before_create<C>(
+                db: &C,
+                active: ActiveModel,
+                _principal: &crate::auth::AuthPrincipal,
+            ) -> Result<ActiveModel, HookError>
+            where
+                C: sea_orm::ConnectionTrait,
+            {
+                journal_ref::Entity::find().one(db).await?;
+                Ok(active)
+            }
+
+            async fn before_update<C>(
+                db: &C,
+                active: ActiveModel,
+                _existing: &Self::Model,
+                _principal: &crate::auth::AuthPrincipal,
+            ) -> Result<ActiveModel, HookError>
+            where
+                C: sea_orm::ConnectionTrait,
+            {
+                journal_ref::Entity::find().one(db).await?;
+                Ok(active)
+            }
+
+            async fn before_delete<C>(
+                db: &C,
+                _existing: &Self::Model,
+                _principal: &crate::auth::AuthPrincipal,
+            ) -> Result<(), HookError>
+            where
+                C: sea_orm::ConnectionTrait,
+            {
+                journal_ref::Entity::find().one(db).await?;
+                Ok(())
             }
         }
     }
@@ -3616,6 +3698,106 @@ mod tests {
             db_guard::Entity::find().all(&db).await.expect("lisible").len(),
             0,
             "le refus du hook interrompt avant l'écriture"
+        );
+    }
+
+    /// Scenario « un hook dont la base échoue rend une erreur de base, sans écriture » —
+    /// `before_create` (amendement 2026-11-26, lot C1) : la `DbErr` propagée par `?` dans le hook
+    /// traverse par `RestError::from` et rend `RestError::Database` (`MRD-REST-003`), plus
+    /// `Application` ; la table de l'entité reste vide, l'`INSERT` n'est jamais émis.
+    #[tokio::test]
+    async fn hook_panque_base_create_rend_database_sans_ecriture() {
+        let db = migrated_db().await;
+        create_entity_table(&db, db_failing::Entity).await;
+        // La table `journal_refs` n'est pas créée : la lecture du hook échoue en base.
+
+        let result = create::<db_failing::Entity>(
+            &db,
+            &principal("alice"),
+            db_failing::Model {
+                id: 0,
+                label: "tarte".to_string(),
+            },
+        )
+        .await;
+        match result {
+            Err(RestError::Database(err)) => assert!(
+                err.to_string().contains("journal_refs"),
+                "le `DbErr` du hook traverse intact : {err}"
+            ),
+            other => panic!("la panne de base du hook rend Database, pas {other:?}"),
+        }
+        assert_eq!(
+            db_failing::Entity::find().all(&db).await.expect("lisible").len(),
+            0,
+            "aucune ligne écrite : l'INSERT n'est jamais atteint"
+        );
+    }
+
+    /// Scenario « un hook dont la base échoue rend une erreur de base, sans écriture » —
+    /// `before_update` (amendement 2026-11-26, lot C1) : même panne, même rendu `Database`, et la
+    /// ligne relue garde son libellé, l'`UPDATE` n'est jamais émis.
+    #[tokio::test]
+    async fn hook_panque_base_update_rend_database_sans_ecriture() {
+        let db = migrated_db().await;
+        create_entity_table(&db, db_failing::Entity).await;
+        let seeded = db_failing::Entity::insert(db_failing::ActiveModel {
+            id: NotSet,
+            label: Set("tarte".to_string()),
+        })
+        .exec(&db)
+        .await
+        .expect("seed");
+
+        let result = update::<db_failing::Entity>(
+            &db,
+            &principal("alice"),
+            seeded.last_insert_id,
+            db_failing::Model {
+                id: seeded.last_insert_id,
+                label: "modifiée".to_string(),
+            },
+        )
+        .await;
+        assert!(
+            matches!(result, Err(RestError::Database(_))),
+            "la panne de base du hook rend Database : {result:?}"
+        );
+        let unchanged = db_failing::Entity::find_by_id(seeded.last_insert_id)
+            .one(&db)
+            .await
+            .expect("lisible")
+            .expect("la ligne existe encore");
+        assert_eq!(unchanged.label, "tarte", "aucune écriture n'a été émise");
+    }
+
+    /// Scenario « un hook dont la base échoue rend une erreur de base, sans écriture » —
+    /// `before_delete` (amendement 2026-11-26, lot C1) : même panne, même rendu `Database`, et la
+    /// ligne reste en base, le `DELETE` n'est jamais émis.
+    #[tokio::test]
+    async fn hook_panque_base_delete_rend_database_sans_ecriture() {
+        let db = migrated_db().await;
+        create_entity_table(&db, db_failing::Entity).await;
+        let seeded = db_failing::Entity::insert(db_failing::ActiveModel {
+            id: NotSet,
+            label: Set("tarte".to_string()),
+        })
+        .exec(&db)
+        .await
+        .expect("seed");
+
+        let result = delete::<db_failing::Entity>(&db, &principal("alice"), seeded.last_insert_id).await;
+        assert!(
+            matches!(result, Err(RestError::Database(_))),
+            "la panne de base du hook rend Database : {result:?}"
+        );
+        assert!(
+            db_failing::Entity::find_by_id(seeded.last_insert_id)
+                .one(&db)
+                .await
+                .expect("lisible")
+                .is_some(),
+            "aucune suppression émise : la ligne est intacte"
         );
     }
 }

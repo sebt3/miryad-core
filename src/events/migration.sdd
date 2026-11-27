@@ -1,0 +1,91 @@
+Spec: migration — tables `miryad_events` et `miryad_event_deliveries` (`m20261124_000002_create_events`)
+
+Platform: Rust/miryad-core/lib — sea-orm-migration ; feature `events`
+
+Purpose:
+  Pose les deux tables du journal d'événements (DSD `miryad-core/events`, `FR-2`, `FR-3`, préfixe `miryad_` de `miryad-core#CON-6`) par **une** migration que le module garde hors de `src/migration/` (même forme que
+    `../dashboards/migration.sdd`) : `pub(crate) fn migrations() -> Vec<Box<dyn MigrationTrait>>`, assemblée par `/src/migration/mod.sdd` sous `#[cfg(feature = "events")]` en fin de liste, **après** les entrées `dashboards`. Contrat de
+    schéma immuable, avec **une exception actée le 2026-11-26** (0.5.0 non publiée, `/AGENTS.md`) : la migration est modifiée en place (suivi des essais, clé de déduplication, DSD `DEC-3`, `FR-8`). Fichier neuf.
+
+Owns:
+  ./migration.rs
+
+References:
+  /dsd/miryad-core/events.md — `FR-2`, `FR-3`, `FR-5` ; ../dashboards/migration.sdd — précédent de forme, mêmes règles ; /src/migration/mod.sdd — assemblage
+  ./entity.sdd, ./delivery.sdd — les entités qui mappent ces colonnes
+
+Must:
+  `migrations()` rend exactement une entrée, `m20261124_000002_create_events`.
+  `up` pose, `if_not_exists`, `miryad_events` : `id` `big_integer`, `not_null`, `auto_increment`, clé primaire ; `kind` chaîne de 128 `not_null` ; `scope` chaîne de 255 `not_null` ; `payload` `json` (`ColumnDef::json()`, jamais `json_binary`)
+    `not_null` ; `created_at` `timestamp_with_time_zone` `not_null` ; `dedup_key` chaîne de 255 **nullable** ; puis l'index `ix_miryad_events_created_at` sur (`created_at`) et l'index **unique** `uq_miryad_events_dedup_key` sur (`dedup_key`).
+  `up` pose ensuite `miryad_event_deliveries` : `event_id` `big_integer` `not_null`, `consumer` chaîne de 64 `not_null`, `state` chaîne de 16 `not_null`, `attempts` entier `not_null`, `next_attempt_at` `timestamp_with_time_zone` `not_null`,
+    `settled_at` `timestamp_with_time_zone` **nullable**, **clé primaire composite** (`event_id`, `consumer`) ; puis l'index `ix_miryad_event_deliveries_due` sur (`consumer`, `state`, `next_attempt_at`).
+  Aucun défaut côté serveur : le peuplement incombe à ./emit.sdd et ./dispatch.sdd.
+  `down` supprime `miryad_event_deliveries` puis `miryad_events` (`DROP TABLE` sans `IF EXISTS`).
+
+Must not:
+  Poser une clé étrangère (la purge supprime les deux tables explicitement et dans l'ordre). Utiliser `jsonb`. Modifier une autre table.
+
+Returns:
+  `migrations()` : un `Vec` d'une entrée.
+
+Depends on:
+  @sea_orm_migration, ./entity.sdd, ./delivery.sdd (relues seulement).
+
+Tasks:
+  [ ] Tests d'abord (un par `Scenario`, sur PostgreSQL réel via `MIRYAD_TEST_PG_URL` ; sans PostgreSQL, tests `#[ignore]` documentés — voir la question de portée des tests SQLite de `../dashboards/migration.sdd`), puis ./migration.rs.
+      État 2026-11-25 — ./migration.rs écrit test-first : les quatre `Scenario` sont des tests
+      `#[ignore]` documentés (schéma `t_<16 hex>`, sonde `pg_indexes`, pattern de
+      `../dashboards/migration.rs`) et le registre du premier `Must` est verrouillé par un test
+      normal `migrations_rend_une_entree_nommee` — la spec ne porte pas de `Scenario` pour ce
+      point, contrairement à `../dashboards/migration.sdd`, mais la consigne de cycle l'exige
+      testable en lib. Rouges constatés d'abord (échec de compilation pour raison exacte :
+      `super::Migration` et `super::migrations` inexistants, 7 erreurs au total), puis vert : batteries ciblées `events` (823 tests, 4
+      ignorés), défaut (605), `--all-features` (1818, 21 ignorés), clippy muet sur ces trois
+      graphes, `cargo fmt --check` vert. La clé primaire composite s'émet par
+      `TableCreateStatement::primary_key(&mut Index::create())`, vérifié au source de `sea-query`
+      1.0.2 (`src/table/create.rs:250`, `index.primary = true`), même idiomatisme que
+      `src/lymaille/migration.rs` — pas de `execute_unprepared`.
+      `[?]` **Non exécuté faute de PostgreSQL** : `MIRYAD_TEST_PG_URL` absente de l'environnement
+      du cycle — les quatre `Scenario` d'exécution réelle (`up` pose les deux tables et l'index,
+      clé de remise composite, `down` défait dans l'ordre, `up` rejouable) restent à rejouer sur
+      le banc : `MIRYAD_TEST_PG_URL=postgres://… cargo test --no-default-features --features events
+      -- --ignored events::migration`. La case tient jusqu'à cette exécution (`Done when`).
+          Arbitré 2026-11-26 (développeur principal) : le banc se joue avant la livraison, sur le code quasi final.
+      Recommandation : banc au cycle de clôture, comme celui de `../dashboards/migration.sdd`.
+      Ratifié 2026-11-26 (développeur principal) : **Une ligne hors `Owns`** : `pub(crate) mod migration;` ajouté dans ./mod.rs — requis
+      pour compiler les tests inline d'ici, et déjà à l'`Exposes` de ./mod.sdd (déclaration
+      listée, amendement 2026-11-24) ; la consigne de cycle l'autorise expressément. ./mod.rs
+      reste la propriété de ./mod.sdd ; rien d'autre n'y a été touché au cycle 1. Choix
+      provisoire : conserver la ligne.
+  [x] Lot correctif C1, case 8 (2026-11-26) : tests d'abord (les `Scenario` PostgreSQL restent `#[ignore]`, le verrou du nom est exécutable), puis ./migration.rs.
+    Validé 2026-11-26 (synthèse validator PASS : migration modifiée en place selon l'exception actée — `dedup_key` + index unique, table des remises refaite `state`/`attempts`/`next_attempt_at`/`settled_at` avec l'index de due, `down` intact, pas de jsonb ni FK ; les cinq `Scenario` ont chacun leur test `#[ignore]` documenté, verrou du nom exécutable vert ; fmt + tests + clippy `-D warnings` verts sur `events`, défaut, `--all-features`).
+      Soldé 2026-11-27 (développeur principal) : Implementer et validator : la phrase de tâche promet « le verrou du nom et du SQL rendu est exécutable » — aucun patron de verrou du SQL rendu n'existe dans la crate (grep `PostgresQueryBuilder`/`IntoStatementBuilder` vide ; les migrations existantes verrouillent par sonde sur base réelle). Patron non inventé, consigne tenue. Options : (a) corriger la phrase de tâche ; (b) arbitrer un patron de verrou du SQL rendu pour toutes les migrations. Choix provisoire : (a) implicite, le nom seul est verrouillé. Le [?] banc PostgreSQL (cinq scénarios `#[ignore]`) reste ouvert jusqu'au banc de livraison, arbitré (a) du 2026-11-26. Phrase de tâche corrigée (option (a)). Le banc PostgreSQL ci-dessous reste ouvert.
+
+Done when:
+  Les `Scenario` sont verts sur `events` et `--all-features` (ceux qui exigent PostgreSQL passent sous `MIRYAD_TEST_PG_URL`) ; la spec est relue et approuvée avant ./migration.rs.
+
+Scenario: up pose les deux tables et l'index
+  Given une base PostgreSQL vide
+  When `up` est exécutée
+  Then `miryad_events` et `miryad_event_deliveries` existent, avec leurs colonnes, et les trois index existent
+
+Scenario: la clé de remise est composite
+  Given les tables posées
+  When deux lignes de remise de même (`event_id`, `consumer`) sont insérées
+  Then la seconde échoue sur la clé primaire ; deux consommateurs différents pour un même événement sont acceptés
+
+Scenario: down défait dans l'ordre
+  Given les tables posées
+  When `down` est exécutée
+  Then les deux tables n'existent plus
+
+Scenario: up est rejouable
+  Given les tables posées
+  When `up` est exécutée de nouveau
+  Then elle réussit sans modification
+
+Scenario: la clé de déduplication est unique mais facultative
+  Given les tables posées
+  When deux événements sans `dedup_key`, puis deux de même `dedup_key`, sont insérés
+  Then les deux premiers sont acceptés et le quatrième échoue

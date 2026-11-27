@@ -56,6 +56,12 @@ Must:
     Écart consigné (2026-11-03, remonté) : sous `lymaille`, un `down` complet traverse le `down` du lot 1 lymaille, qui dropperait
     strictement ses tables internes `context_types`/`contexts` supprimées par le `up` du lot 2 — la remontée au-delà du lot 2
     rend un @DbErr « no such table » ; les tests de remontée complète du graphe `lymaille` ne franchissent plus cette frontière.
+  **Amendement 2026-11-24 (`dashboards`)** : sous `#[cfg(feature = "dashboards")]`, @migrations **ajoute en fin de liste** (après les entrées `lymaille` éventuelles, jamais avant une entrée existante) la migration rendue par
+    `crate::dashboards::migrations()` (`../dashboards/migration.sdd` ; une entrée, `m20261124_000001_create_dashboards`, table `miryad_dashboards`) : le module garde sa migration hors de `src/migration/`, l'hôte l'assemble ici.
+    Même table de suivi `seaql_migrations_miryad_core` ; `down` la défait en tête (ordre inverse). Aucune exception de modification en place n'est ouverte pour cette migration.
+  **Amendement 2026-11-24 (`events`, `triggers`)** : sous `#[cfg(feature = "events")]` puis `#[cfg(feature = "triggers")]`, @migrations ajoute **en fin de liste, dans cet ordre exact**, après les entrées `dashboards` éventuelles, `crate::events::migrations()`
+    (`../events/migration.sdd` : `m20261124_000002_create_events`, tables `miryad_events` et `miryad_event_deliveries`) puis `crate::triggers::migrations()` (`../triggers/migration.sdd` : `m20261124_000003_create_triggers` puis `m20261127_000001_create_trigger_firings`, tables `miryad_workflow_triggers` et `miryad_trigger_firings`). Même table de suivi ;
+    `down` les défait en tête (ordre inverse). Aucune exception de modification en place.
   Ordre d'application = ordre du @Vec écrit ici, vérifié au source de sea-orm-migration 2.0.2 :
     @get_migration_files préserve l'ordre de @migrations, @exec_up_with itère les pending dans cet
     ordre, aucun tri ni graphe de dépendance n'existe (@MigrationOrder a disparu en 2.x) — toute
@@ -281,6 +287,70 @@ Tasks:
     **Après** ../matrix/store/migration.rs.
     Validé 2026-10-15 (Claude) : liste étendue en fin sous `matrix`, test inline vert ; spec 0930 amendée en conséquence.
 
+  [ ] Amendement 2026-11-24 (`dashboards`) : @migrations ajoute `crate::dashboards::migrations()` en fin de liste sous `#[cfg(feature = "dashboards")]` (paragraphe de `Must` ci-dessus) ; le Scenario « @migrations enregistre exactement les
+    entrées internes » gagne l'entrée `m20261124_000001_create_dashboards` sous cette feature. Tests d'abord, puis ./mod.rs. Dépend de ../dashboards/migration.sdd.
+    Arbitré 2026-11-26 (développeur principal), traité par la retouche du lot 1 (../dashboards/mod.sdd, `Tasks`) : Effet induit consigné (rappel annoncé par le `[?]` de `../dashboards/mod.sdd`, qui notait que
+    cette case consommatrice ne mentionnait pas le retrait de l'`allow(unused_imports)`) : depuis
+    l'assemblage, le `pub(crate) use migration::migrations` de `../dashboards/mod.rs` porte un
+    `#[allow(unused_imports)]` et le `migrations()` de `../dashboards/migration.rs` un
+    `#[allow(dead_code)]`, tous deux devenus superflus (consommés hors `cfg(test)`). Retraits non
+    opérés ici : hors de l'`Owns` de cette spec (`./mod.rs` seul), aucun warning n'en résulte (des
+    `allow` superflus ne sonnent pas). Choix provisoire : les retirer dans un cycle autorisé par
+    `../dashboards/mod.sdd` et `../dashboards/migration.sdd`, sur la foi de leurs commentaires qui
+    visaient déjà ce clos.
+    Fermeture consignée 2026-11-25 : le cycle autorisé a eu lieu — le `#[allow(unused_imports)]` est retiré de
+    `../dashboards/mod.rs` (l'import est consommé hors `cfg(test)` par `crate::dashboards::migrations()` appelé ici,
+    clippy vert sous `dashboards` comme sous `dashboards,lymaille`) ; le `[?]` de `../dashboards/mod.sdd` est fermé en
+    conséquence. Le `#[allow(dead_code)]` de `../dashboards/migration.rs`, lui aussi devenu superflu, reste à retirer
+    dans un cycle autorisé par cette spec fille — hors du présent périmètre.
+    Arbitré 2026-11-26 (développeur principal), inscrit au contrat : Second fichier hors `Owns` touché par nécessité (alignement de test seul, contrat inchangé) :
+    l'inline de `./m20260930_000001_index_api_tokens_subject.rs` (« la migration suit l'ordre
+    d'enregistrement attendu ») codait en dur la fin de liste et devenait rouge sous `dashboards` ;
+    l'amendement ajoute le `push` gated et la mention `dashboards` dans le message, sur le modèle
+    des alignements consignés `matrix`/`lymaille` du même test. Sa spec fille
+    (`./m20260930_000001_index_api_tokens_subject.sdd`) n'amende pas son texte de `Scenario` ;
+    alignement à ratifier par un passage du développeur principal sur cette spec fille.
+  [ ] Amendement 2026-11-24 (`events`, `triggers`) : @migrations ajoute `crate::events::migrations()` puis `crate::triggers::migrations()` en fin de liste, sous leur feature respective (paragraphe de `Must` ci-dessus) ; le Scenario d'énumération gagne `m20261124_000002_create_events` sous `events` et `m20261124_000003_create_triggers` sous `triggers`. Tests d'abord, puis ./mod.rs. Dépend de ../events/migration.sdd et ../triggers/migration.sdd.
+    État 2026-11-25 (implementer) : chaînage posé en fin de liste — `events` après les entrées
+    `dashboards` éventuelles, puis `triggers` après `events` (la feature l'implique), dans cet
+    ordre exact ; les annotations de type du `let dashboards` (devenu non terminal) et des deux
+    `let` neufs suivent le précédent `matrix`/`lymaille`. Tests d'abord : `registered_stems`
+    gagne les deux noms ; alignements inline des chaînes de `expected_last`
+    (`down_one_step_undoes_the_last_applied_entry`,
+    `matrix_store_tables_are_applied_last_and_removed_first` — sa sonde de défaite est gardée
+    `not(events)` en plus de `not(lymaille)`/`not(dashboards)` —,
+    `lymaille_tables_are_applied_last_and_removed_first` dont le bloc de tête devient une file
+    `triggers`→`events`→`dashboards` défaite en ordre inverse avec sonde de table par palier,
+    extraite en fonction propre `undo_module_tails` gatée `all(lymaille, any(dashboards, events,
+    triggers))` pour la limite `too_many_lines` du harnais, et
+    `dashboards_table_is_applied_last_and_removed_first` dont la dernière-entrée et la remontée
+    sont gatées sous `events`/`triggers`). Rouge constaté d'abord sous `--features events`
+    (sept tests de l'énumération sur la liste sans `m20261124_000002`), vert après chaînage.
+    Batterie ciblée : défaut (607), `events` (838), `triggers` (883), `lymaille` (1081),
+    `dashboards,lymaille` (1145), `--all-features` — tests et clippy `-D warnings`, `fmt`.
+    Case laissée `[ ]` : la ratification de l'alignement `m20260930_000001` attend Sébastien —
+    le validateur confirme (2026-11-25) que le diff est limité au bloc `mod tests` et que le
+    contrat de la migration (`up`/`down`) est inchangé.
+    Arbitré 2026-11-26 (développeur principal), traité par la retouche du lot 1 (../events/mod.sdd et ../dashboards/mod.sdd, `Tasks`) : Deux fichiers hors `Owns` touchés par nécessité d'assemblage, retraits autorisés par la
+    consigne du lot (précédent `21865d8` et fermeture consignée du cycle `dashboards`) : le
+    `#[allow(unused_imports)]` du ré-export `migrations` est retiré de `../events/mod.rs` et de
+    `../triggers/mod.rs` (consommés hors `cfg(test)` par `crate::events::migrations()` /
+    `crate::triggers::migrations()` appelés ici, clippy vert sous `events` et `triggers`) ; le
+    `#[allow(dead_code)]` de `../triggers/migration.rs` est retiré — sa justification déclarée
+    (« la chaîne est morte jusqu'à la tâche `[ ]` d'assemblage ») est éteinte par la présente
+    case. Son symétrique `../events/migration.rs` garde le sien : la consigne ne nommait que
+    `../triggers/migration.rs` ; même motif de retrait à programmer dans un cycle autorisé par
+    `../events/migration.sdd`, sur le modèle du `#[allow(dead_code)]` de
+    `../dashboards/migration.rs` restant lui aussi à retirer. Le `[?]` des `allows` de
+    `../triggers/mod.sdd` est fermé pour ce qui concerne l'assemblage.
+    Arbitré 2026-11-26 (développeur principal), inscrit au contrat : Second fichier hors `Owns` touché par nécessité (alignement de test seul, contrat
+    inchangé) : l'inline de `./m20260930_000001_index_api_tokens_subject.rs` (« la migration suit
+    l'ordre d'enregistrement attendu ») codait en dur la fin de liste et devenait rouge sous
+    `events` ; l'amendement ajoute les deux `push` gatés et la mention des deux features dans le
+    message, sur le modèle des alignements consignés `matrix`/`lymaille`/`dashboards` du même
+    test. Sa spec fille (`./m20260930_000001_index_api_tokens_subject.sdd`) n'amende pas son
+    texte de `Scenario` ; alignement à ratifier par un passage du développeur principal sur
+    cette spec fille — c'est l'attente qui tient cette case `[ ]`.
 Done when:
   Les dix `Scenario` (neuf originaux, un pour l'amendement 2026-09-23) sont chacun vérifiés par au
     moins un test nommé distinct identifié dans `Tasks`, la batterie de /tooling.sdd passe verte sur

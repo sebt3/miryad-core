@@ -1,0 +1,75 @@
+Spec: migration — table `miryad_dashboards` (`m20261124_000001_create_dashboards`)
+
+Platform: Rust/miryad-core/lib — sea-orm-migration ; feature `dashboards`
+
+Purpose:
+  Pose la table interne `miryad_dashboards` (DSD `miryad-core/dashboards`, `FR-5`, `DEC-2`, préfixe `miryad_` de `miryad-core#CON-6`) par **une** migration, que le module garde hors de `src/migration/`
+    (précédent `matrix::store::migrations()` et `lymaille::migrations()`) : `pub(crate) fn migrations() -> Vec<Box<dyn MigrationTrait>>`, assemblée par `/src/migration/mod.sdd` sous `#[cfg(feature = "dashboards")]`,
+    en fin de liste, même table de suivi `seaql_migrations_miryad_core`. Contrat de schéma committé et immuable (`/AGENTS.md`, « Conventions de code ») : une correction passe par la migration suivante. Aucune
+    exception de modification en place n'est ouverte pour cette feature. Fichier neuf, conception.
+
+Owns:
+  ./migration.rs
+
+References:
+  /dsd/miryad-core/dashboards.md — `FR-5`, `DEC-2`
+  /src/migration/mod.sdd — assemble `migrations()` ; /src/lymaille/migration.sdd — précédent de forme (liste de migrations d'un module, `down` symétrique)
+  /src/migration/m20260923_000001_create_workflow_definitions.sdd — précédent de table interne (`id` autoincrémenté, colonnes sans défaut serveur, index uniques, absence de clé étrangère)
+  ./entity.sdd — l'entité qui mappe ces colonnes un-à-un
+
+Must:
+  `migrations()` rend exactement une entrée, nommée `m20261124_000001_create_dashboards`.
+  `up` pose la table `miryad_dashboards` avec `if_not_exists`, huit colonnes dans cet ordre : `id` entier, `not_null`, `auto_increment`, clé primaire ; `owner_id` entier `not_null` ; `screen` chaîne de 255 `not_null` ;
+    `kind` chaîne de 32 `not_null` ; `title` chaîne de 200 `not_null` ; `body` `json` (`ColumnDef::json()`, jamais `json_binary()`) `not_null` ; `created_at` et `updated_at` `timestamp_with_time_zone` `not_null`.
+    Aucun défaut serveur : le peuplement de `created_at` et `updated_at` incombe au hook de ./entity.sdd.
+  `up` pose ensuite exactement deux index, chacun `if_not_exists` : `uq_miryad_dashboards_owner_screen_custom` — UNIQUE sur (`owner_id`, `screen`) **partiel** `WHERE kind = 'custom'` : une seule personnalisation
+    par écran et par propriétaire, les tableaux `complementary` pouvant être plusieurs ; `ix_miryad_dashboards_screen` sur (`screen`), qui sert la suppression par écran. L'index partiel s'émet par
+    `Index::create().unique().and_where(…)` si `sea-query` 1.0.x l'expose, sinon par `execute_unprepared("CREATE UNIQUE INDEX IF NOT EXISTS … WHERE kind = 'custom'")`, SQL valide à l'identique sur PostgreSQL ;
+    la méthode retenue est consignée dans `Tasks` après vérification du source.
+  `down` ne fait qu'un `DROP TABLE miryad_dashboards` (les index tombent avec la table), sans `IF EXISTS`.
+
+Must not:
+  Poser une clé étrangère (`owner_id` ne référence pas `miryad_users` : le propriétaire disparu laisse la ligne, comme `miryad_workflow_definitions.owner_id`). Poser un défaut côté serveur. Utiliser `jsonb`.
+    Modifier une autre table. Créer ou référencer une table de `lymaille` : la feature `dashboards` n'implique pas `lymaille`.
+
+Returns:
+  `migrations()` : un `Vec` d'une entrée.
+
+Depends on:
+  @sea_orm_migration (`MigrationTrait`, `SchemaManager`), ./entity.sdd (colonnes mappées, relue seulement).
+
+Tasks:
+  [ ] Tests d'abord (un par `Scenario`, sur PostgreSQL réel via `MIRYAD_TEST_PG_URL`, comme le store Matrix — SQLite n'est pas un hôte supporté, DSD `miryad-core/embedding#DEC-2` ; pas de PostgreSQL disponible :
+    tests `#[ignore]` documentés, lancement explicite), puis ./migration.rs.
+    Vérifier au source de `sea-query` 1.0.x si `Index::create().unique().and_where(…)` existe et consigner ici la méthode retenue.
+    Fait 2026-11-24 (implementer + validator GO sur tout ce qui est prouvable sans PG : contrat lu au source — une entrée @m20261124_000001_create_dashboards, huit colonnes dans l'ordre exact, @body en @json, aucun défaut serveur, @down sans @if_exists ; méthode d'index retenue : `Index::create().unique().and_where(Expr::col(Kind).eq("custom"))`, vérifié au source `sea-query` 1.0.2 — @ConditionalStatement sur @IndexCreateStatement (`src/index/create.rs:380`), @WHERE rendu par @prepare_filter du constructeur Postgres (`src/backend/postgres/index.rs:73`) — pas de repli @execute_unprepared ; test normal « @migrations rend une entrée » vert, les quatre autres compilent et sont `#[ignore]`).
+    [?] Non exécuté faute de PostgreSQL : `MIRYAD_TEST_PG_URL` absente dans l'environnement du lot — les quatre `Scenario` d'exécution réelle (`up` pose table/colonnes/index, unique partiel `custom`, `down` défait, `up` rejouable) restent à rejouer sur le banc : `MIRYAD_TEST_PG_URL=postgres://… cargo test --no-default-features --features dashboards -- --ignored dashboards::migration`. La case tient jusqu'à cette exécution (`Done when`).
+        Arbitré 2026-11-26 (développeur principal) : le banc se joue avant la livraison, sur le code quasi final.
+
+Done when:
+  Les `Scenario` sont verts sur `dashboards` et `--all-features` (ceux qui exigent PostgreSQL passent sous `MIRYAD_TEST_PG_URL`) ; la spec est relue et approuvée avant ./migration.rs.
+
+Scenario: up pose la table, les colonnes et les index
+  Given une base PostgreSQL vide
+  When `up` est exécutée
+  Then `has_table("miryad_dashboards")` est vrai, les huit colonnes existent, et les deux index existent
+
+Scenario: une seule personnalisation par écran et par propriétaire
+  Given deux lignes `kind = 'custom'` de même (`owner_id`, `screen`)
+  When la seconde est insérée
+  Then l'insertion échoue sur l'index unique partiel ; deux lignes `complementary` de même couple sont acceptées
+
+Scenario: down défait strictement
+  Given la table posée
+  When `down` est exécutée
+  Then `has_table("miryad_dashboards")` est faux
+
+Scenario: up est rejouable
+  Given la table posée
+  When `up` est exécutée de nouveau
+  Then elle réussit sans modification (`if_not_exists`)
+
+Scenario: migrations rend une entrée
+  Given `migrations()`
+  When le nom de l'entrée est lu
+  Then il vaut `m20261124_000001_create_dashboards`

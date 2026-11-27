@@ -1,0 +1,78 @@
+Spec: mod — agrégation du module `triggers`, gating
+
+Platform: Rust/miryad-core/lib — feature `triggers` (implique `events`, donc `workflow` et `db`)
+
+Purpose:
+  Contrat d'agrégation de `src/triggers/` : les déclencheurs de workflow par horaire ou par événement (DSD `miryad-core/triggers`). Déclaré par `/src/lib.rs` sous `#[cfg(feature = "triggers")]` ; la feature `triggers = ["events"]` (`/tooling.sdd`, amendement du 2026-11-24).
+    Le module n'implémente pas d'horloge : il s'appuie sur `/src/workflow/periodic.sdd` (objet Restate périodique) et sur `../events/` (dispatcher). Contrat volontairement mince : tout le comportement est chez les enfants. Fichier neuf.
+
+Owns:
+  ./mod.rs
+
+References:
+  /dsd/miryad-core/triggers.md — l'ensemble ; /tooling.sdd — feature et combinaison `triggers` ; /src/lib.sdd — gating racine ; /src/migration/mod.sdd — assemble `migrations()`
+  ./error.sdd ./model.sdd ./entity.sdd ./migration.sdd ./config.sdd ./consumer.sdd ./schedule.sdd ./firing.sdd — enfants
+
+Exposes:
+  Déclarations, ordre alphabétique : `pub mod config; pub mod consumer; pub mod entity; pub mod error; pub mod firing; pub mod model; pub mod schedule;` et `pub(crate) mod migration;`.
+  Ré-exports plats : `TriggersError`, `TriggersFailure` (de `error`) ; `MIN_INTERVAL_SECS`, `MAX_INTERVAL_SECS`, `validate_name`, `validate_source`, `slot_of`, `schedule_run_key`, `event_run_key`, `internal_run_key`, `event_vars`, `schedule_vars` (de `model`) ;
+    `InternalBinding`, `TriggersConfig`, `configure` (de `config`) ; `TriggersConsumer` (de `consumer`) ; `TriggersJob`, `sync_chains`, `start_triggers` (de `schedule`).
+  `pub(crate) fn migrations() -> Vec<Box<dyn MigrationTrait>>` ré-exporté de `migration` pour `/src/migration/mod.rs`.
+
+Must:
+  Ne contenir aucune logique : déclarations, gating et ré-exports. Exposer exactement les noms listés ; ne jamais rendre `pub` le module `migration`.
+  Ne pas déclarer de route : la ressource `workflow_triggers` se monte par le CRUD générique de la crate, comme les autres ressources.
+
+Must not:
+  Se compiler sans la feature `triggers`. Contenir une horloge, une boucle ou un `tokio::spawn` : l'horloge est `workflow::periodic`.
+
+Depends on:
+  les enfants listés en `References`.
+
+Tasks:
+  [ ] Tests d'abord (un témoin de compilation qui nomme chaque ré-export plat, sous `cfg(feature = "triggers"))`), puis ./mod.rs.
+      État 2026-11-25 (implementer) : les deux `Scenario` sont verts (témoin de surface plate +
+      résolution `events::EventConsumer` sous `triggers`) sur `triggers` et `--all-features`
+      (tests, clippy, fmt ; défaut vert — la feature éteinte ne compile rien d'ici). Déclarations
+      complètes posées, doc de module reprise (« seule l'erreur » était périmé). Validator à
+      confirmer avant `[x]`.
+    Validation 2026-11-25 — `validator` au vert : parité exacte des vingt-deux ré-exports avec
+    l'`Exposes`, deux témoins complets, doc cohérente. Case laissée `[ ]` : le `[?]` des quatorze
+    `allow(dead_code)` devenus consommés (quatre dans `/src/workflow/client.rs`, dix dans ./config.rs,
+    commentaire « appelants à venir » périmé) est dû — cycle de retrait à programmer.
+      Soldé de fait, constaté le 2026-11-26 : la déclaration `#[cfg(feature = "triggers")] pub mod triggers;` est posée dans
+          `/src/lib.rs` dès le premier commit (scaffolding compilable, mêmes conditions que le
+          précédent `events`, commit `d13b057`) ; la tâche d'amendement de `/src/lib.sdd`
+          (doc de crate, `all_features_surface` nommant les deux modules) reste un cycle à part.
+          Choix provisoire : déclaration seule, sans amender la doc de crate.
+        Arbitré 2026-11-26 (développeur principal), traité par la retouche du lot 1 (./mod.sdd, `Tasks`) : `allows` devenus consommés, non retirés ici hors du périmètre `Owns` de cette spec :
+            quatre `#[allow(dead_code)]` de `/src/workflow/client.rs` (`status` de
+            `IngressSendResponse`, `KeyedRun`, `valider_cle_run`, `trigger_run_keyed`) —
+            consommés depuis ./consumer.rs ; six à dix `#[allow(dead_code)]` des accesseurs et de
+            `current` de ./config.rs — consommés depuis ./consumer.rs et ./schedule.rs. Leur
+            retrait relève des cycles `/src/workflow/client.sdd` et ./config.sdd ; la tâche de ce
+            cycle ne les nomme pas, ils restent donc avec leur commentaire d'origine.
+            L'état réel vérifié : ./error.rs ne porte plus aucun `allow` (`to_hook_error`
+            consommé au cycle entity) ; ./entity.rs, ./model.rs, ./consumer.rs et ./schedule.rs
+            n'en portent aucun.
+        Soldé de fait, constaté le 2026-11-26 : `#[allow(dead_code)]` de ./migration.rs et `#[allow(unused_imports)]` du ré-export
+            `migrations` ici restent nécessaires et justifiés : la tâche d'assemblage de
+            `/src/migration/mod.sdd` est `[ ]` (amendement 2026-11-24) — même forme que
+            `../events/mod.rs`, à retirer au clos de cette case.
+  [x] Retouche du lot 1 (arbitrée le 2026-11-26) : retirer les `#[allow(dead_code)]` superflus de ./config.rs et de /src/workflow/client.rs (`status`, `KeyedRun`, `valider_cle_run`, `trigger_run_keyed`), avec leurs commentaires « à venir ».
+    Ces deux fichiers sont modifiables pour cette seule case. Aucun changement de comportement. Un item qui reste mort sous une combinaison de `/tooling.sdd` (consommateur présent sous une autre feature seulement) porte `#[cfg_attr(not(feature = "…"), allow(dead_code))]` avec un commentaire à jour, jamais un `allow` inconditionnel.
+    Validé 2026-11-26 (synthèse validator PASS, case 26 : dix allows de ./config.rs retirés — appelants de production vérifiés au source, le fichier n'est compilé que sous `triggers` ; ./../workflow/client.rs — @status retiré (lu dans le corps de @trigger_run_keyed, prouvé empiriquement par clippy `workflow` seul vert), @KeyedRun/@valider_cle_run/@trigger_run_keyed/@workflow_name_or_none en @cfg_attr(not(feature = "triggers"), allow(dead_code)) unique, consolidé sans doublon ; attributs et commentaires uniquement au diff, plus aucun allow inconditionnel ni commentaire « à venir » ; fmt + tests + clippy `-D warnings` verts sur `triggers`, `workflow` seul, `events`, défaut, `--all-features`).
+      Soldé 2026-11-27 (développeur principal) : Le validator : le paragraphe « Arbitré 2026-11-26, traité par la retouche du lot 1 » de ./config.sdd décrit les allows au présent (« portés avec @#[allow(dead_code)]… à retirer ») — action close, libellé à aligner par le développeur principal hors cycle. Choix provisoire : rien touché. Libellé de ./config.sdd aligné.
+
+Done when:
+  Le témoin compile sous `triggers` et `--all-features` ; la spec est relue et approuvée avant ./mod.rs.
+
+Scenario: la surface plate existe sous triggers
+  Given la combinaison `triggers`
+  When le témoin nomme chaque ré-export plat
+  Then il compile
+
+Scenario: triggers implique events
+  Given la combinaison `triggers`
+  When un chemin `events::EventConsumer` est écrit
+  Then il résout (la feature `triggers` active `events`)

@@ -223,6 +223,11 @@ Handles:
   La cible exécutable `miryad` (`./bin/miryad.rs`) : crate cible distincte, hors de portée
     des attributs de la racine.
 
+  **Amendement 2026-11-24 (`dashboards`, DSD `miryad-core/dashboards`)** : la racine déclare un module gated de plus, `#[cfg(feature = "dashboards")] pub mod dashboards;` (./dashboards/mod.sdd) ; sans la feature, ni
+    `jsonschema` (hors `mcp`) ni les types de tableaux n'entrent dans le graphe. Le tableau de la doc de crate nomme la feature `dashboards` (hors `default`, implique `db`) et le croisement `dashboards` + `lymaille` (service de widget scripté),
+    sans le présenter comme une feature.
+  **Amendement 2026-11-24 (`events`, `triggers`)** : la racine déclare deux modules gated de plus, `#[cfg(feature = "events")] pub mod events;` (./events/mod.sdd) et `#[cfg(feature = "triggers")] pub mod triggers;` (./triggers/mod.sdd) ; le tableau de la doc de crate nomme les features
+    `events` (implique `workflow`) et `triggers` (implique `events`), hors `default`. Sans elles, aucune table `miryad_events*` ni `miryad_workflow_triggers` n'existe dans le schéma.
 Tasks:
   [x] Amendement du 2026-09-23 (@workflow) : convertir le nouveau `Scenario` en un test nommé
     distinct, `workflow_gated_compiles` — même méthode que `mcp_gated_compiles`, sous
@@ -305,11 +310,42 @@ Tasks:
   [x] Montée de `matrix-sdk` en 0.19 (arbitré le 2026-11-18) : ajouter `#![recursion_limit = "256"]` à ./lib.rs (voir le `Must` amendé) ; test d'abord : sous `./Cargo.toml` en 0.19 (tâche de `/miryad-core.sdd`), `cargo check --no-default-features --features matrix` est rouge (« queries overflow the depth limit », `src/matrix/client.rs`), puis vert avec l'attribut. Périmètre : ./lib.rs seul.
     Validé 2026-11-18 (implementer Qwen `qwen3.8-flash-next`, validator Sonnet GO, batterie 17+17, fmt, `cargo tree`, `specdd lint` verts ; banc live Matrix rejoué 7/7 sous `matrix-sdk` 0.19 contre Palpo/MAS ; PostgreSQL réel non joué) ; rouge d'abord (« queries overflow the depth limit »), vert avec l'attribut.
 
+  [x] Amendement 2026-11-24 (`dashboards`) : déclarer `#[cfg(feature = "dashboards")] pub mod dashboards;` dans ./lib.rs et amender la doc de crate (paragraphe de `Must` ci-dessus) ; adapter les tests de surface (`all_features_surface`
+    nomme `dashboards`, un test de surface sous `dashboards` seul). Tests d'abord, puis ./lib.rs. Dépend de ./dashboards/mod.sdd et de la tâche de features de /tooling.sdd.
+    Validé 2026-11-25 (validateur : tableau de doc conforme, assertions réellement exécutées, doc
+    events/triggers non anticipée ; commits `dfee96d` et `f114bd0`). Corrections post-validation
+    consignées sur `tests::dashboards_gated_surface` : la collecte du `///` de la déclaration saute
+    désormais la ligne d'attribut `#[cfg(feature = "dashboards")]` (elle s'arrêtait sur celle-ci,
+    `mod_doc` était vide et l'assert « aucun rendu » vacue) ; garde anti-vacuité ajoutée (bloc non
+    vide) ; l'assert teste la doc corrigée (`backend seul` et `sans rendu`). Rouge d'abord rejoué :
+    avec l'ancienne doc (« définitions et rendu ») le test échoue, doc corrigée rétablie il passe.
+    La ratification de l'alignement `m20260930_000001` attend Sébastien mais ne concerne que
+    `/migration/mod.sdd`, pas cette tâche.
+  [x] Amendement 2026-11-24 (`events`, `triggers`) : déclarer `#[cfg(feature = "events")] pub mod events;` et `#[cfg(feature = "triggers")] pub mod triggers;` dans ./lib.rs et amender la doc de crate ; adapter les tests de surface (`all_features_surface` nomme les deux ; un test sous `events` seul, un sous `triggers` seul). Tests d'abord, puis ./lib.rs. Dépend de ./events/mod.sdd, ./triggers/mod.sdd et de la tâche de features de /tooling.sdd.
+    Validé 2026-11-25 (synthèse validateur au vert : déclarations en place, lignes du tableau
+    conformes aux implications du `Cargo.toml`, tests de surface mordants — anti-vacuité du piège
+    dashboards corrigée — `all_features_surface` nommant les deux ; commit `dbda08b`).
+    Arbitré 2026-11-26 (développeur principal), inscrit au contrat : Le `Done when` de cette spec dit « exactement treize `Scenario` » ; la spec en porte quinze
+        depuis les amendements 2026-10-06 et 2026-10-19, non répercutés. Corriger le compte du
+        `Done when` à la prochaine main éditoriale sur cette spec.
+    État 2026-11-25 (implementer) : les deux déclarations gated étaient déjà posées (`d13b057`
+    events, `253b768` triggers, consignées `[?]` sous `./events/mod.sdd` et `./triggers/mod.sdd`
+    pour la doc restée à faire) ; ce cycle amende la doc de crate — deux lignes au tableau des
+    features : `events` (hors défaut, implique `workflow`, aucune dépendance lourde de plus) et
+    `triggers` (hors défaut, implique `events`), conformes aux `Cargo.toml` (`events = ["workflow"]`,
+    `triggers = ["events"]`) — et les tests de surface. Tests d'abord : `events_gated_surface` et
+    `triggers_gated_surface` (modèle `dashboards_gated_surface` corrigé : la collecte du `///` de la
+    déclaration saute les lignes `#[cfg]`, garde anti-vacuité), rouges d'abord constatés sous
+    `--no-default-features --features events` puis `… --features triggers` (panique « le tableau …
+    doit nommer » — ligne absente), verts après ajout des deux lignes ; `all_features_surface`
+    nomme les deux modules par `witness_events` et `witness_triggers` sous `cfg` respectifs.
+    Batterie ciblée : défaut, `events`, `triggers` (tests et clippy `-D warnings` au vert), `fmt`,
+    plus `--all-features`. Case laissée `[ ]` : le passage à `[x]` relève de `spec-dd` après
+    synthèse `validator`.
 Done when:
-  La spec porte exactement treize `Scenario` (douze originaux, un pour l'amendement @workflow du
-    2026-09-23) et est validée par au moins treize tests nommés et distincts, un par scenario, dont
+  Chaque `Scenario` de la spec est validé par au moins un test nommé distinct, dont
     la correspondance est listée dans `Tasks` ; les scenario traduisibles en tests Rust passent sur
-    chaque combinaison de la matrice de features (les huit de /tooling.sdd) ; `cargo doc` ne
+    chaque combinaison de la matrice de features (celles de /tooling.sdd) ; `cargo doc` ne
     rapporte aucun lien intra-doc non résolu sur les combinaisons de `/tooling.sdd` ; @query et
     @HookError sont documentés conformément aux décisions de Sébastien ; la spec est approuvée par
     Sébastien.

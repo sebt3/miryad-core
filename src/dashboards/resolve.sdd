@@ -1,0 +1,91 @@
+Spec: resolve — résolution du tableau effectif et suppression par écran
+
+Platform: Rust/miryad-core/lib — SeaORM ; feature `dashboards` (implique `db`)
+
+Purpose:
+  Les fonctions de bibliothèque qui lisent et suppriment des tableaux **par écran** (DSD `miryad-core/dashboards`, `FR-4`, `FR-6`) : `resolve` rend le tableau effectif (la personnalisation du propriétaire pour cet écran,
+    sinon le défaut de l'hôte), `reset` rend les défauts (supprime la personnalisation), `delete_by_screen` retire tous les tableaux d'un écran (la cascade « supprimer un projet » est un appel de l'hôte, la crate ne
+    pose aucune clé étrangère). Aucune route : la route de résolution est à l'hôte (DSD `DEC-4`). Portage de `app/src/dashboards/resolve.rs` de `vanyline`, sans la traduction nom → identifiant (domaine). Fichier neuf.
+
+Owns:
+  ./resolve.rs
+
+References:
+  /dsd/miryad-core/dashboards.md — `FR-3`, `FR-4`, `FR-6`, `DEC-1`, `DEC-2`, `AC-3`, `AC-5`
+  ./config.sdd — `current()`, `DashboardDefaults` ; ./entity.sdd — la table ; ./validate.sdd — `validate_definition` ; ./model.sdd — `Resolved` ; ./error.sdd — `DashboardsFailure`
+  `vanyline` `app/src/dashboards/resolve.sdd` — spec portée (scénarios « défaut sans ligne », « personnalisation », corruption non silencieuse)
+
+Exposes:
+  `resolve<C: ConnectionTrait>(db: &C, owner_id: i32, screen: &str) -> Result<Resolved, DashboardsFailure>` — générique sur `ConnectionTrait` (`miryad-core#CON-7`).
+  `reset<C: ConnectionTrait>(db: &C, owner_id: i32, screen: &str) -> Result<u64, DashboardsFailure>` — supprime la ligne `custom` de ce propriétaire pour cet écran ; rend le nombre de lignes supprimées (`0` ou `1`).
+  `delete_by_screen<C: ConnectionTrait>(db: &C, screen: &str) -> Result<u64, DashboardsFailure>` — supprime **tous** les tableaux de cet écran (`custom` et `complementary`, tous propriétaires) ; rend le nombre supprimé.
+
+Must:
+  `resolve` : valide `screen` (`014`) ; cherche la ligne `owner_id = $1 AND screen = $2 AND kind = 'custom'` ; **trouvée** → `Origin::Custom`, `DashboardView { id: Some(id), kind: Custom, … }`, après `validate_definition` en défense en
+    profondeur ; **absente** → `DashboardDefaults::default_for(screen)` : `Origin::Default`, `id: None`, `kind: Default`, après la même validation (un défaut invalide est une faute de l'hôte, rendue en `Invalid`) ; **aucun défaut**
+    → `NoDefault` (`010`), journalisé en `tracing::error!`.
+  Une ligne stockée qui ne passe plus `validate_definition` (corruption, bornes resserrées depuis son écriture) est une **erreur** `Invalid`, journalisée en `tracing::error!`, jamais un retour silencieux au défaut : la corruption
+    se voit.
+  Traiter l'absence de personnalisation comme le chemin **normal** : aucune erreur, aucune écriture. `resolve` est en lecture seule (aucun insert au premier passage).
+  Résoudre sur l'`owner_id` **passé par l'appelant** : la crate n'infère aucune identité ; une ligne d'un autre propriétaire n'est jamais rendue. Ne jamais fusionner, trier ni compléter une personnalisation avec le défaut (tout ou rien).
+  Ne jamais rendre une ligne `complementary` : un tableau complémentaire s'ouvre par l'API générique de la ressource.
+  `reset` et `delete_by_screen` valident `screen` (`014`) ; `delete_by_screen` n'est jamais restreinte à un propriétaire ; `reset` l'est toujours.
+
+Must not:
+  Écrire dans `resolve`. Contenir de logique de domaine (projets, sandboxes) ou de route. Recoder un `DbErr` : il traverse par `DashboardsFailure::Db`.
+
+Raises:
+  `DashboardsFailure::Invalid` : `010`, `012`, `014`, `001`..`009` (définition stockée ou par défaut invalide) ; `DashboardsFailure::Db` : tout `DbErr`.
+
+Depends on:
+  ./config.sdd, ./entity.sdd, ./validate.sdd, ./model.sdd, ./error.sdd, @sea_orm, @tracing.
+
+Tasks:
+  [x] Tests d'abord (un par `Scenario`, connexion `MockDatabase` de SeaORM ou PostgreSQL réel via `MIRYAD_TEST_PG_URL` pour ceux qui exigent l'index ; configuration en processus dédié, `/tests/dashboards_config.rs`
+    rattaché à ./config.sdd), puis ./resolve.rs.
+    Validé 2026-11-25 (implementer + validator GO : contrat lu au source — @validate_screen premier dans les trois fonctions, SELECT borné @custom, défense en profondeur sur la ligne et sur le défaut, @NoDefault et corruption journalisées en @tracing::error!, lecture seule prouvée par le journal d'énoncés @MockDatabase, @DbErr nu ; 8 scénarios exercés au binaire + verrou d'ordre inline ; batterie ciblée `dashboards`/défaut/`--all-features` et `fmt` verts).
+    [?] Renforcement PostgreSQL des scénarios @reset et @delete_by_screen non exécuté : @MIRYAD_TEST_PG_URL absente ; les deux #[ignore] de ./resolve.rs sont à rejouer sur le banc (`MIRYAD_TEST_PG_URL=postgres://… cargo test --no-default-features --features dashboards -- --ignored dashboards::resolve`). La voie exécutée (journaux d'énoncés + compteurs) couvre les 8 `Scenario` ; qualifié par le validator : le comportement de la crate (le SQL émis) est prouvé, l'évaluation du @WHERE par le serveur est de la sémantique PostgreSQL.
+        Arbitré 2026-11-26 (développeur principal) : le banc se joue avant la livraison, sur le code quasi final.
+
+Done when:
+  Les `Scenario` sont verts sur `dashboards` et `--all-features` ; la spec est relue et approuvée avant ./resolve.rs.
+
+Scenario: sans personnalisation le défaut est rendu
+  Given aucune ligne pour le propriétaire et un défaut fourni pour l'écran `"home"`
+  When `resolve(db, 1, "home")` est appelée
+  Then `origin` vaut `Default`, `dashboard.id` est `None`, `kind` vaut `Default` et rien n'a été écrit
+
+Scenario: une personnalisation prime, tout ou rien
+  Given une ligne `custom` du propriétaire 1 sur `"home"` à 1 widget, et un défaut à 3 widgets
+  When `resolve(db, 1, "home")` est appelée
+  Then `origin` vaut `Custom`, `id` vaut celui de la ligne, et les widgets sont ceux de la ligne seule
+
+Scenario: la ligne d'un autre propriétaire n'est jamais rendue
+  Given une ligne `custom` du propriétaire 2 sur `"home"` et aucune pour le propriétaire 1
+  When `resolve(db, 1, "home")` est appelée
+  Then le défaut est rendu
+
+Scenario: un écran sans défaut est une erreur du serveur
+  Given aucune ligne et aucun défaut pour `"inconnu"`
+  When `resolve` est appelée
+  Then `NoDefault` (`010`) est rendu et journalisé
+
+Scenario: une ligne corrompue se voit
+  Given une ligne `custom` dont un widget a un type inconnu du registre
+  When `resolve` est appelée
+  Then `Invalid(UnknownWidgetType)` (`003`) est rendu et journalisé, jamais le défaut
+
+Scenario: reset rend les défauts
+  Given une ligne `custom` du propriétaire 1 sur `"home"` et une du propriétaire 2
+  When `reset(db, 1, "home")` puis `resolve(db, 1, "home")` sont appelées
+  Then `reset` rend `1`, `resolve` rend `Default`, et la ligne du propriétaire 2 est intacte
+
+Scenario: delete_by_screen retire tous les propriétaires et tous les genres, et eux seuls
+  Given sur l'écran `"project/p"` : une `custom` du propriétaire 1, une `complementary` du propriétaire 2 ; sur `"project/q"` : une `custom` du propriétaire 1
+  When `delete_by_screen(db, "project/p")` est appelée
+  Then elle rend `2` et la ligne de `"project/q"` reste
+
+Scenario: un écran invalide est refusé
+  Given un `screen` vide
+  When `resolve`, `reset` et `delete_by_screen` sont appelées
+  Then chacune rend `Invalid(InvalidScreen)` (`014`)

@@ -111,7 +111,7 @@ Must not:
   Attendre la complétion d'un run dans @client::trigger_run. (Amendement du 2026-11-16 : la lecture de statut,
     exclue à l'origine, est livrée par #80 — `invocation_statuses`, `list_invocations`, `invocation_journal` — sans
     duplication d'état en base : proxy direct de l'API d'administration Restate ; DSD `workflow#OI-4` soldé.)
-  Réutiliser une `run_key` fournie par l'appelant : Restate garantit qu'un handler `run` de workflow
+  Réutiliser une `run_key` fournie par l'appelant **dans l'API publique** (`trigger_run`, amendement du 2026-11-24 : voir `trigger_run_keyed` en `Exposes`) : Restate garantit qu'un handler `run` de workflow
     ne s'exécute qu'une fois par clé (contrat @workflow du SDK Restate, vérifié doc `docs.restate.dev`)
     — laisser l'appelant choisir la clé risquerait une résolution silencieuse vers un run déjà
     terminé plutôt qu'un nouveau déclenchement, sans erreur visible.
@@ -168,6 +168,13 @@ Exposes:
     dag: &DagSteps, vars: &serde_json::Map<String, serde_json::Value>, trigger: Option<&str>) -> Result<RunHandle, WorkflowError>`
   Amendement du 2026-11-13 (issue #80, administration Restate) : @InvocationStatus, @InvocationFilter, @JournalEntry — structs `pub` ; @client::invocation_statuses, @client::list_invocations, @client::cancel_invocation,
     @client::invocation_journal — voir `Must`.
+  **Amendement 2026-11-26 (DSD `miryad-core/events#FR-8`)** : `pub async fn trigger_run_named(config, http, dag, vars, trigger, workflow: &str) -> Result<RunHandle, WorkflowError>` — `trigger_run` dont le corps porte `RunInput.workflow` ; nom valide : 1 à 128 octets,
+    sans caractère de contrôle (au sens Unicode, `char::is_control` — la règle de portée de ./../events/model.sdd, arbitré 2026-11-27) ni `/`, sinon `InvalidConfig` (`007`) avant toute requête. `pub(crate) fn workflow_name_or_none(name: &str) -> Option<&str>` (le nom s'il est valide). `trigger_run` est inchangée (`workflow` absent). `trigger_run_keyed` prend en dernier
+    paramètre `workflow: Option<&str>`, écrit dans `RunInput`. Les liaisons de données passent `workflow_name_or_none` de leur définition, les liaisons internes `None`.
+  **Amendement 2026-11-24 (DSD `miryad-core/triggers#DEC-4`)** : `pub(crate) async fn trigger_run_keyed(config: &WorkflowConfig, http: &reqwest::Client, dag: &DagSteps, vars: &serde_json::Map<String, serde_json::Value>, trigger: Option<&str>, run_key: &str) -> Result<KeyedRun, WorkflowError>` —
+    même requête que `trigger_run` (`POST {ingress_url}/DagInterpreter/{run_key}/run/send`, même corps `RunInput`) avec la clé **fournie** (validée : `[A-Za-z0-9_-]`, 1 à 128 octets, sinon `InvalidConfig` `007` avant toute requête) au lieu d'un UUID neuf ;
+    rend `KeyedRun { handle: RunHandle, already_accepted: bool }`, `already_accepted` valant vrai quand le corps de l'ingress porte `status: "PreviouslyAccepted"` (mesuré le 2026-11-24 sur Restate 1.8.1 : même `invocationId`, un seul run exécuté, y compris après sa fin).
+    `KeyedRun` est `pub(crate)`. Réservée aux modules de la crate (`triggers`) : la fonction publique `trigger_run` garde le refus d'une clé fournie (`workflow#AC-4`) ; la fenêtre de la garantie est la rétention des clés terminées de Restate (1 jour par défaut).
 
 Accepts:
   @WorkflowConfig : `admin_url` et `ingress_url` sont validées avant tout appel réseau (arbitré par Sébastien le 2026-09-29) — vides,
@@ -318,6 +325,27 @@ Tasks:
     Arbitré 2026-11-23 (développeur principal) : le lien de `Predicate` vers `Predicate::validate` privé (./predicate.rs:40) est tracé dans ./predicate.sdd (case ouverte) ; la dette rustdoc du dépôt est consignée dans /tooling.sdd.
 
   [ ] Politique d'échec `on_failure` (issue #26, arbitré le 2026-11-23, DSD `workflow` `FR-22`) : compléter les littéraux `StepDefinition { … }` de ./client.rs (code et `mod tests`) par `on_failure: OnFailure::default()` ; mécanique, aucun test nouveau (les tests existants du fichier, inchangés, prouvent la compilation et le comportement). Après ./definition.sdd (champ), même branche `feat/on-failure`, un seul commit vert à la fin. Fichier : ./client.rs seul.
+  [x] Amendement 2026-11-24 (`trigger_run_keyed`, DSD `triggers#DEC-4`) : tests d'abord (clé valide rejouée → `already_accepted` vrai ; première émission → faux ; clé invalide refusée avant requête ; la fonction publique `trigger_run` refuse toujours une clé), puis ./client.rs.
+    Validé 2026-11-25 (synthèse validateur au vert) : trois tests d'abord rouges constatés (E0425 sur `trigger_run_keyed` absent), puis
+    verts — `trigger_run_keyed_rejoue_signale_already_accepted` (corps `status: PreviouslyAccepted`, même `invocationId`, clé fournie rendue et
+    portée dans l'URI), `trigger_run_keyed_premiere_emission_already_accepted_faux` (corps `Accepted`, corps `RunInput` inchangé),
+    `trigger_run_keyed_cle_invalide_refusee_avant_requete` (six clés hors `[A-Za-z0-9_-]`/1..128 → `007`, serveur témoin sans aucune requête
+    capturée). Le quatrième test, `trigger_run_generera_toujours_une_cle_neuve` (`workflow#AC-4`), verrouille un comportement **préexistant**
+    (deux appels → UUID v4 distincts) : vert d'emblée, assumé comme verrou de non-régression — la grammaire de `trigger_run_keyed`
+    (`[A-Za-z0-9_-]`, sans deux-points contrairement à ./periodic.rs) est celle mesurée pour la clé d'objet `DagInterpreter`.
+    Les quatre items neufs (`IngressSendResponse::status`, `KeyedRun`, `valider_cle_run`, `trigger_run_keyed`) portent un
+    `#[allow(dead_code)]` commenté jusqu'à l'implémentation de `src/triggers/` (même précédent que `StepRegistry::raw_fields` de ./step.sdd :
+    consommateur réservé par le `Exposes`, aucune production sous `workflow` seul avant lui). Lib 810/810 verts, clippy workflow
+    `--all-targets -D warnings` sans warning, fmt propre.
+  [x] Lot correctif C1, case 17 (2026-11-26) : après la case 16. Tests d'abord, puis ./client.rs ; adapter les appels de `trigger_run_keyed` (un dans /src/triggers/consumer.rs, deux dans /src/triggers/schedule.rs) — libellé corrigé — et le tir de données de /src/triggers/schedule.rs (nom de la définition ; `None` pour les liaisons internes), modifiables pour cette case.
+    Validé 2026-11-26 (synthèse validator PASS : @trigger_run_named et @workflow_name_or_none partagent une seule source de validation du nom, refus `007` avant toute requête prouvé par stub témoin sans requête ; @trigger_run inchangée, clé absente au corps ; @trigger_run_keyed avec `workflow` en dernier paramètre écrit dans @RunInput ; données nommées / interne @None aux trois sites ; fmt + tests + clippy `-D warnings` verts sur `workflow`, `triggers`, défaut, `--all-features`).
+      Soldé 2026-11-27 (développeur principal) : Le validator : le libellé dit « les DEUX appels de ./../triggers/consumer.rs » — la réalité est UN site dans ./../triggers/consumer.rs et DEUX dans ./../triggers/schedule.rs (@tick_interne, @tick_donnees), tous les trois adaptés selon le contrat. Correction de libellé à poser par le développeur principal hors cycle. Choix provisoire : code conforme à la sémantique, libellé laissé. Libellé de la case 17 corrigé.
+      Soldé 2026-11-27 (développeur principal) : Le validator : « sans caractère de contrôle » est implémenté en contrôles ASCII (@is_ascii_control, 0x00–0x1F + 0x7F) — les contrôles Unicode U+0080–U+009F passeraient. Les quatre formes du `Scenario` sont couvertes telles quelles. Faut-il tendre vers @is_control (Unicode) ? Choix provisoire : ASCII, grammaire des noms de workflow alignée sur l'ASCII dominant de la crate.
+      Arbitré 2026-11-27 (développeur principal) : règle Unicode, voir la case C2-4.
+  [ ] Lot correctif C2, case 4 (2026-11-27) : tests d'abord (le `Scenario` « un nom de workflow invalide est refusé avant requête » gagne U+0085 et U+009F, rouges d'abord ; un nom non ASCII sans contrôle, `déploiement`, reste accepté), puis ./client.rs.
+    La grammaire d'une `run_key` ne change pas.
+      Soldé 2026-11-27 (développeur principal) : L'implementer : @trigger_run_named est publique mais ./mod.rs (hors périmètre) ne la ré-exporte pas — précédent « Issue #26 — ré-exports ». Quelque tâche de ./../workflow/mod.sdd (hors des retouches 23–29 de ce lot) doit l'inscrire à sa surface plate. Choix provisoire : import par chemin `workflow::client::trigger_run_named` en attendant. Voir la case C2-10 de ./mod.sdd.
+
 Done when:
   Les `Scenario` ont chacun un test nommé distinct et vert, sur la feature `workflow`.
   Les trois décisions de `Tasks` sont reflétées dans dsd/miryad-core/workflow.md à la clôture de la feature
@@ -437,3 +465,13 @@ Scenario: le journal nomme les étapes
   Given un run terminé contre un vrai Restate
   When `invocation_journal` est appelé pour l'invocation d'un step ordinaire
   Then des entrées de nom `render:<id>` puis `step:<id>`, ordonnées par `index`
+
+Scenario: un run nommé porte son nom
+  Given un ingress factice
+  When `trigger_run_named` est appelée avec `deploy`, puis `trigger_run`
+  Then le premier corps porte `"workflow":"deploy"`, le second n'a pas la clé
+
+Scenario: un nom de workflow invalide est refusé avant requête
+  Given les noms vide, `a/b`, un caractère de contrôle ASCII, U+0085, U+009F et 129 octets
+  When `trigger_run_named` est appelée avec chacun
+  Then `007` et aucune requête

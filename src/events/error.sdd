@@ -1,0 +1,55 @@
+Spec: error — erreurs `MRD-EVENTS-*` du journal d'événements
+
+Platform: Rust/miryad-core/lib — feature `events` (implique `workflow`, donc `db`)
+
+Purpose:
+  L'unique énumération d'erreurs de `src/events/` (DSD `miryad-core/events`) : un code `MRD-EVENTS-NNN` par cas, un message **fixe et borné** (jamais la charge utile d'un événement), et l'enveloppe qui laisse traverser un `DbErr`
+    sans le recoder (`/.specdd/bootstrap.project.md`, « Contrats transverses »). Même forme que `../dashboards/error.sdd`. Fichier neuf.
+
+Owns:
+  ./error.rs
+
+References:
+  /dsd/miryad-core/events.md — `FR-1`, `FR-2`, `FR-4`, `DEC-1`
+  ../dashboards/error.sdd — précédent de forme (`DashboardsError`, `DashboardsFailure`) ; ./mod.sdd — ré-export plat
+
+Exposes:
+  `EventsError` — enum `pub`, `#[derive(Clone, Debug, PartialEq, Eq)]`, `#[non_exhaustive]`, implémente `Error` et `Display` (`"MRD-EVENTS-NNN: <message fixe>"`) : `001 UnknownKind { kind: String }` · `002 InvalidKindName` ·
+    `003 PayloadInvalid` (charge utile qui n'est pas un objet JSON, ou plus grosse que la borne) · `004 InvalidScope` · `005 NotConfigured` · `006 AlreadyConfigured` · `007 InvalidRegistration` (type ou consommateur mal nommé, déjà pris) ·
+    `008 Internal`.
+  `EventsError::code(&self) -> &'static str` et `message(&self) -> String` (borné à 200 octets).
+  `EventsFailure` — enum `pub`, `#[non_exhaustive]`, `Debug` : `Invalid(EventsError)` et `Db(sea_orm::DbErr)` ; `From` des deux ; `Display` et `Error`. Un `DbErr` traverse nu.
+
+Must:
+  Un message n'embarque que le nom de type fourni par l'appelant (`UnknownKind`), jamais la charge utile, ni la portée. Un code n'est attribué qu'une fois et n'est jamais réutilisé.
+
+Must not:
+  Contenir `unwrap`, `expect`, `panic!` ni indexation non gardée. Porter un `DbErr` dans `EventsError`.
+
+Tasks:
+  [x] Tests d'abord (un par `Scenario`), puis ./error.rs.
+      Validé 2026-11-25 — synthèse validateur au vert : les 3 `Scenario` prouvés énoncé par
+      énoncé (codes par variante, préfixe `Display`, unicité des huit codes, messages ≤ 200
+      octets sur frontière de caractère, `DbErr` nu), zéro écart, batteries ciblées vertes.
+      Ratifié 2026-11-26 (développeur principal) : error.sdd — wording des 8 messages fixes non figé par la spec ; choix provisoire :
+          anglais minimal aligné sur `../dashboards/error.rs` (`unknown event kind {kind}`,
+          `events are not configured`, …). Options : français, ou wording figé dans la spec.
+          Recommandation : garder l'anglais minimal.
+
+Done when:
+  Les `Scenario` sont verts sur `events` et `--all-features` ; la spec est relue et approuvée avant ./error.rs.
+
+Scenario: chaque variante porte son code et un message fixe
+  Given une instance de chaque variante
+  When `code()` et `Display` sont lus
+  Then le code vaut `MRD-EVENTS-NNN` avec le numéro listé et le `Display` commence par ce code
+
+Scenario: un message ne cite jamais la charge utile
+  Given une `PayloadInvalid`
+  When `message()` est lu
+  Then il ne contient aucune valeur de charge utile et fait au plus 200 octets
+
+Scenario: un DbErr traverse sans être recodé
+  Given un `DbErr::Custom("x")`
+  When il est converti en `EventsFailure`
+  Then la variante est `Db` et le texte est celui du `DbErr`

@@ -1,0 +1,71 @@
+Spec: error — erreurs `MRD-DASHBOARDS-*` du backend de tableaux de bord
+
+Platform: Rust/miryad-core/lib — feature `dashboards` (implique `db`), sans dépendance à `lymaille`
+
+Purpose:
+  Porte l'unique énumération d'erreurs de `src/dashboards/` (DSD `miryad-core/dashboards`, `FR-1`, `FR-11`) : un code `MRD-DASHBOARDS-NNN` par cas, un message **fixe et borné**
+    (jamais le contenu d'une définition, d'un script, d'une URL ni d'un jeton), et l'enveloppe qui laisse traverser un `DbErr` sans le coder (`miryad-core/.specdd/bootstrap.project.md`,
+    « Contrats transverses »). Les variantes du service de widget scripté (`016`..`025`) vivent ici, sans dépendre de `lymaille`, pour que l'énumération n'ait qu'un lieu et que le module
+    `scripted` n'en déclare aucune. Fichier neuf, conception.
+
+Owns:
+  ./error.rs
+
+References:
+  /dsd/miryad-core/dashboards.md — `FR-1`, `FR-7`, `FR-11`, `DEC-5`
+  /src/workflow/error.sdd — précédent de forme (`WorkflowError`, codes `MRD-WORKFLOW-*`, `Display` à code)
+  ./mod.sdd — ré-export plat
+
+Exposes:
+  `DashboardsError` — enum `pub`, `#[derive(Clone, Debug, PartialEq, Eq)]`, `#[non_exhaustive]`, implémente `std::error::Error` et `Display`. Variantes et codes (le texte du `Display` est
+    `"MRD-DASHBOARDS-NNN: <message fixe>"`) :
+    `001 TooManyWidgets` · `002 DefinitionTooLarge` · `003 UnknownWidgetType { widget: String }` · `004 InvalidGrid { widget: Option<String> }` · `005 DuplicateWidgetId { widget: String }` ·
+    `006 ConfigNotObject { widget: String }` · `007 ConfigInvalid { widget: String }` · `008 ContextRejected { widget: String }` · `009 EphemeralScripted { widget: String }` · `010 NoDefault` ·
+    `011 InvalidRegistration` · `012 NotConfigured` · `013 AlreadyConfigured` · `014 InvalidScreen` · `015 InvalidKind` · `016 WidgetNotFound` · `017 ScriptFailed { message: String }` ·
+    `018 ScriptTimeout` · `019 ScriptOperationLimit` · `020 ScriptResultTooLarge` · `021 OutputInvalid` · `022 Forbidden` · `023 Cancelled` · `024 Internal` · `025 NoContext` ·
+    `026 ExportFailed` · `027 ImmutableField { field: &'static str }` · `028 InvalidTitle`.
+  `DashboardsError::code(&self) -> &'static str` — `"MRD-DASHBOARDS-NNN"`. `DashboardsError::message(&self) -> String` — le message fixe, borné à 200 octets.
+  `DashboardsFailure` — enum `pub`, `#[non_exhaustive]`, `Debug` : `Invalid(DashboardsError)` et `Db(sea_orm::DbErr)` ; `From<DashboardsError>` et `From<sea_orm::DbErr>` ; implémente `Display` (délègue)
+    et `Error`. Rendu par les fonctions qui touchent la base (`./resolve.sdd`, `./scripted/service.sdd`) : un `DbErr` traverse nu, jamais recodé.
+  `HookError` : une conversion `pub(crate) fn to_hook_error(&DashboardsError) -> HookError` dont le **`message` est le `Display`** (il porte donc son identifiant) et dont le `code` est la constante
+    `"dashboard_invalid"` — `HookError` ne porte jamais de code `MRD-*` (`/.specdd/bootstrap.project.md`).
+
+Must:
+  Un message n'embarque que l'identifiant de widget fourni par l'appelant (`widget`), jamais sa `config`, son `script`, ses valeurs ni une URL ; `ScriptFailed { message }` porte le message **déjà sans
+    source, sans ligne ni jeton** que `lymaille` rend pour `ScriptFailed`, tronqué à 200 octets sur une frontière de caractère.
+  Un code n'est attribué qu'une fois et n'est jamais réutilisé ; un cas retiré garde son numéro.
+  `#[non_exhaustive]` sur les deux enums : un cas ajouté n'est pas une rupture.
+
+Must not:
+  Contenir `unwrap`, `expect`, `panic!` ni indexation non gardée. Porter une variante qui contienne un `DbErr` dans `DashboardsError` (elle traverse par `DashboardsFailure`).
+
+Raises:
+  Aucune : ce fichier ne rend que des valeurs d'erreur.
+
+Tasks:
+  [x] Tests d'abord (un par `Scenario`), puis ./error.rs.
+    Validé 2026-11-24 (implementer + validator GO : 4 tests nommés un par `Scenario`, batterie ciblée `dashboards`/défaut/`--all-features` et `fmt` verts).
+    Ratifié 2026-11-26 (développeur principal) : Wording des 28 messages fixes : la spec contracte la forme `"MRD-DASHBOARDS-NNN: <message fixe>"` mais ne fige pas les textes ; choix provisoire : anglais minimal aligné sur `workflow`/`lymaille` (le préfixe `"script failed: "` est de fait verrouillé par le test du Scenario « un message est borné »). Options : figer les 28 textes dans `Exposes`, ou assumer le wording actuel. Recommandation : assumer, le contrat observable est le code + la borne + l'absence de contenu.
+
+Done when:
+  Les `Scenario` sont verts sur les combinaisons `dashboards` et `--all-features` de ./../../tooling.sdd ; la spec est relue et approuvée avant ./error.rs.
+
+Scenario: chaque variante porte son code et un message fixe
+  Given une instance de chaque variante
+  When `code()` et `Display` sont lus
+  Then le code vaut `MRD-DASHBOARDS-NNN` avec le numéro listé, le `Display` commence par ce code, et le message ne contient jamais autre chose que l'identifiant de widget donné
+
+Scenario: un message est borné
+  Given une `ScriptFailed` dont le message fait 10 000 octets
+  When `message()` est lu
+  Then le résultat fait au plus 200 octets et se termine sur une frontière de caractère
+
+Scenario: un DbErr traverse sans être recodé
+  Given un `sea_orm::DbErr::Custom("x")`
+  When il est converti en `DashboardsFailure`
+  Then la variante est `Db` et le texte est celui du `DbErr`, sans code `MRD-DASHBOARDS`
+
+Scenario: la conversion en HookError ne porte pas de code MRD dans son champ code
+  Given une `InvalidGrid { widget: Some("w1") }`
+  When `to_hook_error` est appelée
+  Then le `code` du `HookError` vaut `"dashboard_invalid"` et son `message` commence par `MRD-DASHBOARDS-004`

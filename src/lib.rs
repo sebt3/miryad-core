@@ -111,6 +111,9 @@
 //! | `systemone` | Client HTTP vers l'API System One (`POST /v1/systemone`) — **aucune** route, aucun état | aucune (`reqwest` déjà présent) |
 //! | `matrix` | Client Matrix de bot sur `matrix-sdk` 0.18 (E2EE, store `SeaORM`), hors défaut ; implique `db` | `matrix-sdk`, `matrix-sdk-crypto`, `matrix-sdk-store-encryption`, `zeroize`, `tokio` |
 //! | `lymaille` | Hôte de la bibliothèque `lymaille` : stores `SeaORM` de ses objets, module des ressources, kind `subagent` avec `workflow` ; implique `db` | `lymaille`, `rhai`, `rustls`, `zeroize`, `tokio`, `vynil-core` |
+//! | `dashboards` | Backend de tableaux de bord : registre de widgets, définitions déclaratives, résolution et export TypeScript — **aucun** rendu, aucune route (à l'hôte) ; service de widget scripté avec `lymaille` ; hors défaut, implique `db` | `jsonschema`, `ts-rs` |
+//! | `events` | Journal d'événements : boîte d'envoi `emit` transactionnelle et dispatcher vers les consommateurs — **aucune** route, aucune surface montée ; hors défaut, implique `workflow` (donc `db`) | aucune de plus (via `workflow`) |
+//! | `triggers` | Déclencheurs de workflow : liaisons paramétrées par horaire ou par événement, réveillées par l'objet périodique de `workflow`, consommées via le journal d'événements ; hors défaut, implique `events` (donc `workflow` et `db`) | aucune de plus (via `events`) |
 //!
 //! Voir aussi la bibliothèque [`dsd/`](https://github.com/sebt3/miryad-core/tree/main/dsd) : le Domain
 //! [`miryad-core`](https://github.com/sebt3/miryad-core/blob/main/dsd/miryad-core.md) et une Solution par
@@ -217,6 +220,24 @@ pub mod users;
 #[cfg(feature = "workflow")]
 pub mod workflow;
 
+/// Backend de tableaux de bord (feature `dashboards`, désactivée par défaut, implique `db`) :
+/// registre de widgets, définitions déclaratives, résolution et export TypeScript — backend seul,
+/// sans rendu ni route ; voir `dsd/miryad-core/dashboards.md`.
+#[cfg(feature = "dashboards")]
+pub mod dashboards;
+
+/// Journal d'événements (feature `events`, désactivée par défaut, implique `workflow` donc
+/// `db`) : boîte d'envoi transactionnelle et remise aux consommateurs ; voir
+/// `dsd/miryad-core/events.md`.
+#[cfg(feature = "events")]
+pub mod events;
+
+/// Déclencheurs de workflow (feature `triggers`, désactivée par défaut, implique `events`,
+/// donc `workflow` et `db`) : liaisons de données par horaire ou par événement ; voir
+/// `dsd/miryad-core/triggers.md`.
+#[cfg(feature = "triggers")]
+pub mod triggers;
+
 #[cfg(test)]
 mod tests {
     /// Scénario verrouillé : « workflow gated par la feature workflow » (`./lib.sdd`, amendement
@@ -312,6 +333,213 @@ mod tests {
         assert!(
             db_active,
             "`mcp`, `workflow` et `matrix` doivent impliquer `db` dans `[features]`"
+        );
+    }
+
+    /// Scénario verrouillé : « surface sous dashboards » (`./lib.sdd`, amendement 2026-11-24).
+    /// Sous `--no-default-features --features dashboards` (qui implique `db` dans `[features]`),
+    /// le module gate résout par les chemins plats `miryad_core::dashboards::…` — types en
+    /// position `Option`, items de fonction référencés sans appel — et la doc de crate honore le
+    /// paragraphe amendé du `Must` : le tableau nomme la feature `dashboards` (hors `default`,
+    /// implique `db`) et le croisement `dashboards` + `lymaille` (service de widget scripté) sans
+    /// le présenter comme une feature ; le `///` de la déclaration ne promet aucun rendu — le
+    /// module est backend seul (`./dashboards/mod.sdd` `Purpose`).
+    #[cfg(feature = "dashboards")]
+    #[test]
+    fn dashboards_gated_surface() {
+        fn witness(
+            _: Option<crate::dashboards::DashboardsError>,
+            _: Option<crate::dashboards::DashboardsFailure>,
+            _: Option<crate::dashboards::DashboardDef>,
+            _: Option<crate::dashboards::WidgetRegistry>,
+        ) {
+        }
+        witness(None, None, None, None);
+        std::hint::black_box(crate::dashboards::export_typescript);
+        std::hint::black_box(crate::dashboards::configure);
+        let lib = crate_source();
+        let doc = crate_doc_block(lib);
+        let dashboards_row = doc
+            .lines()
+            .find(|line| line.trim_start().starts_with("//! | `dashboards`"))
+            .expect(
+                "le tableau des features de la doc de crate doit nommer `dashboards` \
+                 (`Must` de `./lib.sdd`, amendement 2026-11-24)",
+            );
+        assert!(
+            dashboards_row.contains("implique `db`") && dashboards_row.contains("`lymaille`"),
+            "la ligne `dashboards` doit dire qu'elle implique `db` et nommer le croisement avec \
+             `lymaille` (service de widget scripté) : `{dashboards_row}`"
+        );
+        assert!(
+            !doc.contains("| `dashboards,lymaille`"),
+            "le croisement `dashboards` + `lymaille` est nommé sans être présenté comme une \
+             feature (`Must` de `./lib.sdd`, amendement 2026-11-24)"
+        );
+        let decl_at = lib
+            .find("pub mod dashboards;")
+            .expect("`pub mod dashboards` est déclaré à la racine");
+        // La déclaration est précédée de son `#[cfg(feature = "dashboards")]` : la collecte remonte
+        // au-delà des lignes d'attribut (et des lignes vides) avant de prendre le bloc `///`, sinon
+        // `mod_doc` serait vide et l'assert suivant vacue.
+        let mod_doc: String = lib[..decl_at]
+            .lines()
+            .rev()
+            .skip_while(|line| {
+                let trimmed = line.trim_start();
+                trimmed.is_empty() || trimmed.starts_with("#[")
+            })
+            .take_while(|line| line.trim_start().starts_with("///"))
+            .map(str::trim)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            !mod_doc.is_empty(),
+            "la collecte du `///` de `pub mod dashboards` doit trouver un bloc de doc non vide \
+             (garde anti-vacuité) : `{mod_doc}`"
+        );
+        // « ne promet aucun rendu » s'honore par la négation explicite de la doc corrigée
+        // (« backend seul, sans rendu ni route ») : un simple `!contains("rendu")` serait rouge sur
+        // cette formulation même, et n'était vert que par la vacuité de la collecte.
+        assert!(
+            mod_doc.contains("backend seul") && mod_doc.contains("sans rendu"),
+            "le `///` de `pub mod dashboards` doit dire le module backend seul et nier tout rendu \
+             (`./dashboards/mod.sdd` `Purpose`) : `{mod_doc}`"
+        );
+    }
+
+    /// Scénario verrouillé : « surface sous events » (`./lib.sdd`, amendement 2026-11-24).
+    /// Sous `--no-default-features --features events` (qui implique `workflow`, donc `db`,
+    /// dans `[features]`), le module gate résout par les chemins plats `miryad_core::events::…`
+    /// — types en position `Option`, items de fonction référencés sans appel — et la doc de
+    /// crate honore le paragraphe amendé du `Must` : le tableau nomme la feature `events`
+    /// hors `default`, impliquant `workflow`, et le `///` de la déclaration porte la même
+    /// implication.
+    #[cfg(feature = "events")]
+    #[test]
+    fn events_gated_surface() {
+        fn witness(
+            _: Option<crate::events::EventsError>,
+            _: Option<crate::events::EventsFailure>,
+            _: Option<crate::events::NewEvent>,
+            _: Option<crate::events::EventsConfig>,
+        ) {
+        }
+        witness(None, None, None, None);
+        std::hint::black_box(crate::events::validate_kind_name);
+        std::hint::black_box(crate::events::configure);
+        let lib = crate_source();
+        let doc = crate_doc_block(lib);
+        let events_row = doc
+            .lines()
+            .find(|line| line.trim_start().starts_with("//! | `events`"))
+            .expect(
+                "le tableau des features de la doc de crate doit nommer `events` \
+                 (`Must` de `./lib.sdd`, amendement 2026-11-24)",
+            );
+        assert!(
+            events_row.contains("hors défaut") && events_row.contains("implique `workflow`"),
+            "la ligne `events` doit dire la feature hors défaut et impliquant `workflow` : \
+             `{events_row}`"
+        );
+        let decl_at = lib
+            .find("pub mod events;")
+            .expect("`pub mod events` est déclaré à la racine");
+        // La déclaration est précédée de son `#[cfg(feature = "events")]` : la collecte remonte
+        // au-delà des lignes d'attribut (et des lignes vides) avant de prendre le bloc `///`,
+        // sinon `mod_doc` serait vide et l'assert suivant vacue (piège consigné au cycle
+        // `dashboards`).
+        let mod_doc: String = lib[..decl_at]
+            .lines()
+            .rev()
+            .skip_while(|line| {
+                let trimmed = line.trim_start();
+                trimmed.is_empty() || trimmed.starts_with("#[")
+            })
+            .take_while(|line| line.trim_start().starts_with("///"))
+            .map(str::trim)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            !mod_doc.is_empty(),
+            "la collecte du `///` de `pub mod events` doit trouver un bloc de doc non vide \
+             (garde anti-vacuité) : `{mod_doc}`"
+        );
+        assert!(
+            mod_doc.contains("implique `workflow`"),
+            "le `///` de `pub mod events` doit dire l'implication de `workflow` (`Must` de \
+             `./lib.sdd`, amendement 2026-11-24) : `{mod_doc}`"
+        );
+    }
+
+    /// Scénario verrouillé : « surface sous triggers » (`./lib.sdd`, amendement 2026-11-24).
+    /// Sous `--no-default-features --features triggers` (qui implique `events`, donc
+    /// `workflow` et `db`, dans `[features]`), le module gate résout par les chemins plats
+    /// `miryad_core::triggers::…` — types en position `Option`, items de fonction référencés
+    /// sans appel — et la doc de crate honore le paragraphe amendé du `Must` : le tableau
+    /// nomme la feature `triggers` hors `default`, impliquant `events`, et le `///` de la
+    /// déclaration porte la même implication.
+    #[cfg(feature = "triggers")]
+    #[test]
+    fn triggers_gated_surface() {
+        fn witness(
+            _: Option<crate::triggers::TriggersError>,
+            _: Option<crate::triggers::TriggersFailure>,
+            _: Option<crate::triggers::InternalBinding>,
+            _: Option<crate::triggers::TriggersConfig>,
+        ) {
+        }
+        witness(None, None, None, None);
+        std::hint::black_box(crate::triggers::validate_name);
+        std::hint::black_box(crate::triggers::configure);
+        let lib = crate_source();
+        let doc = crate_doc_block(lib);
+        let triggers_row = doc
+            .lines()
+            .find(|line| line.trim_start().starts_with("//! | `triggers`"))
+            .expect(
+                "le tableau des features de la doc de crate doit nommer `triggers` \
+                 (`Must` de `./lib.sdd`, amendement 2026-11-24)",
+            );
+        assert!(
+            triggers_row.contains("hors défaut") && triggers_row.contains("implique `events`"),
+            "la ligne `triggers` doit dire la feature hors défaut et impliquant `events` : \
+             `{triggers_row}`"
+        );
+        let decl_at = lib
+            .find("pub mod triggers;")
+            .expect("`pub mod triggers` est déclaré à la racine");
+        // Même collecte que `events_gated_surface` : saut des lignes d'attribut avant le bloc
+        // `///`, garde anti-vacuité.
+        let mod_doc: String = lib[..decl_at]
+            .lines()
+            .rev()
+            .skip_while(|line| {
+                let trimmed = line.trim_start();
+                trimmed.is_empty() || trimmed.starts_with("#[")
+            })
+            .take_while(|line| line.trim_start().starts_with("///"))
+            .map(str::trim)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            !mod_doc.is_empty(),
+            "la collecte du `///` de `pub mod triggers` doit trouver un bloc de doc non vide \
+             (garde anti-vacuité) : `{mod_doc}`"
+        );
+        assert!(
+            mod_doc.contains("implique `events`"),
+            "le `///` de `pub mod triggers` doit dire l'implication de `events` (`Must` de \
+             `./lib.sdd`, amendement 2026-11-24) : `{mod_doc}`"
         );
     }
 
@@ -659,10 +887,12 @@ mod tests {
     }
 
     /// Scénario verrouillé : « surface complète en toutes features » (`./lib.sdd`). Sous
-    /// `--all-features` — seule combinaison de la batterie `/tooling.sdd` où les trois modules
+    /// `--all-features` — seule combinaison de la batterie `/tooling.sdd` où tous les modules
     /// gatés compilent ensemble — les douze chemins `miryad_core::…` du `Then` compilent : huit
     /// modules toujours compilés par témoins de types, `workflow` par ses quatre items promis,
-    /// `frontend` et `mcp` par l'item de leur routeur sous bornes, jamais appelé.
+    /// `frontend` et `mcp` par l'item de leur routeur sous bornes, jamais appelé ; `dashboards`,
+    /// `events` et `triggers` s'y ajoutent depuis l'amendement 2026-11-24 par des témoins de
+    /// leurs modules gates.
     #[cfg(all(feature = "static-frontend", feature = "mcp", feature = "workflow"))]
     #[test]
     fn all_features_surface() {
@@ -695,9 +925,33 @@ mod tests {
             std::mem::drop(frontend);
             std::hint::black_box(crate::mcp::mcp_router::<S>);
         }
+        // Amendement 2026-11-24 (`dashboards`) : sous `--all-features`, le module gated
+        // `dashboards` fait partie de la surface complète — témoins de types, jamais instanciés.
+        #[cfg(feature = "dashboards")]
+        fn witness_dashboards(
+            _: Option<crate::dashboards::DashboardsError>,
+            _: Option<crate::dashboards::WidgetRegistry>,
+        ) {
+        }
+        // Amendement 2026-11-24 (`events`, `triggers`) : même contrat pour les deux modules
+        // gated de plus — témoins de types, jamais instanciés.
+        #[cfg(feature = "events")]
+        fn witness_events(_: Option<crate::events::EventsError>, _: Option<crate::events::NewEvent>) {}
+        #[cfg(feature = "triggers")]
+        fn witness_triggers(
+            _: Option<crate::triggers::TriggersError>,
+            _: Option<crate::triggers::InternalBinding>,
+        ) {
+        }
         witness(None, None, None, None);
         witness_always(None, None, None, None);
         witness_workflow(None, None, None, None);
+        #[cfg(feature = "dashboards")]
+        witness_dashboards(None, None);
+        #[cfg(feature = "events")]
+        witness_events(None, None);
+        #[cfg(feature = "triggers")]
+        witness_triggers(None, None);
     }
 
     /// Scénario verrouillé : « l'exécutable miryad reste hors de l'exemption racine »

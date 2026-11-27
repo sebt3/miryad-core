@@ -1954,6 +1954,73 @@ mod tests {
         assert!(sonde.is_ok(), "la session n'est pas fermee : {sonde:?}");
     }
 
+    /// Verrou du cinquième chemin de `!new` (`Tasks` de `./bridge.sdd`, arbitré le 2026-11-23) :
+    /// session de la salle dont la colonne `context` est `NULL` **et** `RoomContextResolver`
+    /// rendant `Some(<contexte>)` — `!new` sans argument ferme la session (son `send` rend
+    /// `NotFound`) puis la rouvre sur le contexte du **resolveur**, avec un `session_id` distinct.
+    /// Comportement inchangé par le correctif I6 du 2026-11-16 (seule la branche « aucun contexte
+    /// résolvable » a bougé) : verrou de non-régression, la non-vacuité est prouvée par mutation.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn new_sans_contexte_de_session_rouvre_sur_le_resolveur() {
+        let db = installe().await;
+        let manager = gestionnaire(
+            &db,
+            Arc::new(ScriptFactory(Arc::new(ScriptedProvider::new(vec![])))),
+        );
+        let m = monture_avec(
+            db,
+            manager.clone(),
+            FixedClock::at(1_800_000_000_000),
+            Arc::new(ContexteFixe(Some("c2".to_owned()))),
+        );
+        m.linked("@alice:srv", "alice").await;
+        m.bridge
+            .on_message(Monture::texte("!new c1", "@alice:srv", "v1", "!qv:srv", m.now()))
+            .await;
+        let (_subject, avant) = m.rooms_session("!qv:srv").await;
+        let avant = avant.expect("une session est ouverte sur c1");
+        // Given de la tâche : la colonne `context` de la session est `NULL` (ligne d'avant le
+        // contrat R13 — la relecture du pont rendra `None`) ; le repli passe donc au resolveur,
+        // qui rend `c2`.
+        let mut annuler_contexte = Query::update();
+        annuler_contexte
+            .table(Alias::new(SESSIONS_TABLE))
+            .value(Alias::new("context"), Expr::null())
+            .and_where(Expr::col(Alias::new("session_id")).eq(avant.as_str()));
+        m.db.execute(&annuler_contexte)
+            .await
+            .expect("contexte de session mis a null");
+        assert_eq!(
+            m.session_context_by_id(&avant).await,
+            None,
+            "la session est bien sans contexte"
+        );
+        m.bridge
+            .on_message(Monture::texte("!new", "@alice:srv", "v2", "!qv:srv", m.now()))
+            .await;
+        let (_subject, apres) = m.rooms_session("!qv:srv").await;
+        let apres = apres.expect("une nouvelle session est ouverte sur le contexte du resolveur");
+        assert_ne!(avant, apres, "!new a rouvre une autre session");
+        let ancien = ::lymaille::SessionId::new(&avant).expect("identifiant de session valide");
+        let refus = manager
+            .send("alice", &ancien, "relancer l'ancienne".to_owned(), None)
+            .await;
+        assert!(
+            matches!(refus, Err(crate::lymaille::LymailleError::NotFound(_))),
+            "l'ancienne session est fermee : {refus:?}"
+        );
+        assert_eq!(
+            m.session_context_by_id(&apres).await.as_deref(),
+            Some("c2"),
+            "la reouverture part du contexte du resolveur, la session fermee n'en avait aucun"
+        );
+        assert!(
+            m.spy.bodies().contains(&"Nouvelle session ouverte.".to_owned()),
+            "{:?}",
+            m.spy.bodies()
+        );
+    }
+
     /// `Must` : `!help` rend l'aide des commandes.
     #[tokio::test(flavor = "multi_thread")]
     async fn help_rend_laide() {

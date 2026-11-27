@@ -1,0 +1,96 @@
+Spec: mod — agrégation du module `events`, gating
+
+Platform: Rust/miryad-core/lib — feature `events` (implique `workflow`, donc `db`)
+
+Purpose:
+  Contrat d'agrégation de `src/events/` : le journal d'événements unique de la crate (DSD `miryad-core/events`). Déclaré par `/src/lib.rs` sous `#[cfg(feature = "events")]` ; la feature `events = ["workflow"]` (`/tooling.sdd`, amendement du
+    2026-11-24). Contrat volontairement mince : tout le comportement est chez les enfants ; ici vivent les déclarations, le gating et les ré-exports plats. Fichier neuf.
+
+Owns:
+  ./mod.rs
+
+References:
+  /dsd/miryad-core/events.md — l'ensemble ; /tooling.sdd — feature et combinaison `events` ; /src/lib.sdd — gating racine ; /src/migration/mod.sdd — assemble `migrations()`
+  ./error.sdd ./model.sdd ./entity.sdd ./delivery.sdd ./migration.sdd ./config.sdd ./emit.sdd ./dispatch.sdd ./audience.sdd ./run_finished.sdd — enfants
+
+Exposes:
+  Déclarations, ordre alphabétique : `pub mod audience; pub mod config; pub mod delivery; pub mod dispatch; pub mod emit; pub mod entity; pub mod error; pub mod model; pub mod run_finished;` et `pub(crate) mod migration;`.
+  Ré-exports plats : `EventsError`, `EventsFailure` (de `error`) ; `NewEvent`, `validate_kind_name`, `validate_scope`, `validate_payload` (de `model`) ; `Model as Event` (de `entity`) ; `EventKinds`, `EventLimits`, `EventsConfig`, `configure` (de `config`) ;
+    `emit`, `emit_once` (de `emit`) ; `EventConsumer`, `Delivery`, `DispatchReport`, `dispatch_once`, `EventsDispatcher`, `start_dispatcher` (de `dispatch`) ; `Audience` (de `audience`) ; `RUN_FINISHED_KIND` (de `run_finished`).
+  `pub(crate) fn migrations() -> Vec<Box<dyn MigrationTrait>>` ré-exporté de `migration` pour `/src/migration/mod.rs`.
+
+Must:
+  Ne contenir aucune logique : déclarations, gating et ré-exports. Ne monter aucune route REST ni aucun outil MCP (le journal n'est pas une surface applicative, ./entity.sdd).
+  Exposer exactement les noms listés ; ne jamais rendre `pub` le module `migration`.
+
+Must not:
+  Se compiler sans la feature `events`. Déclarer un module de plus sans amender cette spec.
+
+Depends on:
+  les enfants listés en `References`.
+
+Tasks:
+  [x] Tests d'abord (un témoin de compilation qui nomme chaque ré-export plat en position de type ou de valeur, sous `cfg(feature = "events")`), puis ./mod.rs.
+      Validé 2026-11-25 — double synthèse validateur au vert (cycle agrégation `5b33066`, puis
+      réouverture `a8377dd` qui éteint le `[!]` : les dix-sept ré-exports de l'`Exposes` sont posés
+      et nommés par le témoin, le `allow(unused_imports)` du ré-export `migrations` a été retiré à
+      l'assemblage `49dfc9e`). Le `[?]` de l'aiguille `miryad_event` de la preuve structurelle reste
+      ouvert.
+      État 2026-11-25 — ./mod.rs réécrit : doc d'en-tête corrigée (elle affirmait « seule
+      l'erreur `MRD-EVENTS-*` est déclarée », périmée depuis les cycles `entity`…`dispatch`),
+      déclarations complétées (`pub(crate) mod migration;` — ajoutée au cycle de
+      ./migration.rs), ré-exports plats de l'`Exposes` (rustfmt trie les noms dans chaque
+      accolade — cosmetique, comme dans `../workflow/mod.rs`), et le ré-export
+      `pub(crate) use migration::migrations;` sous `#[allow(unused_imports)]` commenté (case
+      `[ ]` de `/src/migration/mod.sdd`, même forme que `../dashboards/mod.rs`). Deux tests :
+      `surface_plate_resout_sans_structure_interne` (témoin witness_* du modèle
+      `../workflow/mod.rs`, types en position de type, fonctions en `black_box`) et
+      `aucune_surface_applicative` (scan des lignes de code de `src/rest/` et `src/mcp/` —
+      aucune ne nomme le module, ses types ni ses tables ; sonde gagée par un contrôle positif
+      `MiryadResource` dans chaque répertoire ; motif des tests lisant le source de
+      `src/lymaille/identity.rs`). Rouges constatés d'abord : chaque chemin plat du témoin en
+      `E0425`/`E0405` sans les `pub use` (retraits temporaires), puis vert. Batteries ciblées :
+      `events` (825 tests, 4 ignorés) tests et clippy `-D warnings`, défaut (605 en lib, toutes
+      crates d'intégration au vert) et `--all-features` (1820, 21 ignorés) tests et clippy, `cargo fmt
+      --check` vert, `specdd lint` 0 erreur.
+      Soldé de fait, constaté le 2026-11-26 : **Deux ré-exports de l'`Exposes` impossibles à écrire** — ÉTEINT 2026-11-25 :
+      ./periodic.rs livré par son propre cycle, `EventsDispatcher` et `start_dispatcher` existent
+      dans ./dispatch.rs ; ce fichier les ré-exporte à plat et le témoin les nomme (type et
+      valeur). La case reste `[ ]` : sa clôture relève du cycle de ./dispatch.sdd (banc PG) et du
+      `validator`. Historique : les noms n'étaient ni ré-exportés ni nommés (option (a) —
+      attendre ./periodic.rs — retenue, leur `pub use` rendait la compilation impossible).
+      Ratifié 2026-11-26 (développeur principal) : **Forme de la preuve du Scenario « aucune surface applicative »** : le `Then` dit
+      « les routes REST et les outils MCP de la crate sont énumérés » — une énumération à blanc
+      exigerait de monter l'app (base, routeur complet). Choix provisoire : preuve structurelle —
+      `src/rest/` et `src/mcp/` sont l'intégralité du montage des surfaces et aucune de leurs
+      lignes de code ne nomme le journal, contrôle positif à l'appui ; un montage futur du journal
+      devra y écrire une ligne, que le test signale. Options : (a) scan structurel (retenu —
+      précédent `src/lymaille/identity.rs`) ; (b) énumération runtime par montage d'un routeur
+      de test (coûteux, n'apporte que le même `Then`).
+      Arbitré 2026-11-26 (développeur principal), traité par la retouche du lot 1 (cette spec, `Tasks`) : **Trou dans l'aiguille « tables » de la preuve structurelle** (constat `validator` du
+      2026-11-25) : le motif est `miryad_events` ; une ligne de SQL brut citant
+      `miryad_event_deliveries` (sans le `s`) sans chemin `crate::events` frapperait les trois
+      aiguilles à vide. Passer le motif à `miryad_event` (préfixe commun) boucherait le trou.
+      Choix provisoire : garder `miryad_events`, corriger au prochain touché du fichier.
+  [x] Retouche du lot 1 (arbitrée le 2026-11-26) : (1) retirer les `#[allow(dead_code)]` superflus de ./config.rs et ./migration.rs, avec leurs commentaires « appelants à venir » ; (2) ne garder qu'un bloc de doc de module en tête de
+    ./delivery.rs ; (3) dans la preuve structurelle de ./mod.rs, le motif `miryad_events` devient `miryad_event` (il couvre aussi `miryad_event_deliveries`). ./config.rs, ./migration.rs et ./delivery.rs sont
+    modifiables pour cette seule case. Aucun changement de comportement. Un item qui reste mort sous une combinaison de `/tooling.sdd` (consommateur présent sous une autre feature seulement) porte `#[cfg_attr(not(feature = "…"), allow(dead_code))]` avec un commentaire à jour, jamais un `allow` inconditionnel.
+    Validé 2026-11-26 (synthèse validator PASS, case 25 : (1) allows de @kinds/@consumers/@limits/@current/@migrations retirés — appelants de production vérifiés au source, doc de @migrations corrigée (l'assemblage est clos) ; (2) ./delivery.rs déjà conforme (un seul bloc @//! depuis la case 9), non touché ; (3) aiguille @concat!("miryad_", "event") — préfixe substring des deux tables, trou bouché par construction (scanner par substring, preuve par sonde non rejouée, forme sounde) ; doc d'en-tête complétée avec ./audience.sdd et ./run_finished.sdd conformément au `[?]` de la case 18 ; fmt + tests + clippy `-D warnings` verts sur `events`, `triggers`, `workflow`, défaut, `--all-features`).
+      Soldé 2026-11-27 (développeur principal) : Le validator : le dernier allow inconditionnel restant, @EntreeType.description, est mort sous TOUTES les combinaisons — aucun @cfg_attr() n'est écrivable et le retrait du champ est hors périmètre. Écart de lettre inévitable, consigné en commentaire, à solder par l'arbitrage du [?] case 13 de ./config.sdd (consommer le champ, ou le retirer). Choix provisoire : conservé. Voir la case C2-5 de ./config.sdd.
+      Soldé 2026-11-27 (développeur principal) : Le validator : le [?] ouvert de la case agrégation de la présente spec (l'aiguille) peut être éteint par cette retouche — à confirmer à la clôture du lot. Aiguille `miryad_event` posée par la case 25.
+  [x] Lot correctif C1, case 18 (2026-11-26) : après les cases 12 à 15. Témoin de surface d'abord (les quatre noms neufs), puis ./mod.rs.
+    Validé 2026-11-26 (synthèse validator PASS : bloc plat = exactement les vingt et un noms de l'@Exposes, sans doublon ni surplus ; témoin de surface nommant @emit_once, @Delivery, @Audience, @RUN_FINISHED_KIND, rouge d'abord @E0405/@E0425 plausible ; @witness_dispatch sans @allow ; l'aiguille `miryad_events` intacte comme prescrit ; fmt + tests + clippy `-D warnings` verts sur `events`, défaut, `--all-features`). Les attentes de ré-export plat consignées dans ./emit.sdd (case 11), ./audience.sdd (case 12), ./run_finished.sdd (case 15) et ./dispatch.sdd (case 14) sont soldées de fait par cette clôture.
+      Soldé 2026-11-27 (développeur principal) : Le validator : la doc d'en-tête de ./mod.rs (prose des lignes 3–4) omet ./audience.sdd et ./run_finished.sdd dans l'énumération des enfants — dérive préexistante des cases 12/15, hors contrat de cette case (le diff ne touche pas ce bloc ; la spec @References liste bien les dix enfants). L'occasion naturelle est la retouche du lot 1 restée `[ ]` de cette spec (aiguille `miryad_event`). Choix provisoire : la porter avec cette retouche. L'en-tête de ./mod.rs énumère les dix enfants.
+
+Done when:
+  Le témoin compile sous `events` et `--all-features` ; la spec est relue et approuvée avant ./mod.rs.
+
+Scenario: la surface plate existe sous events
+  Given la combinaison `events`
+  When le témoin nomme chaque ré-export plat
+  Then il compile
+
+Scenario: aucune surface applicative
+  Given le graphe d'une application qui active `events`
+  When les routes REST et les outils MCP de la crate sont énumérés
+  Then aucun ne concerne `miryad_events`

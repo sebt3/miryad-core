@@ -1,0 +1,95 @@
+Spec: registry — registre des types de widget enregistrés par l'hôte
+
+Platform: Rust/miryad-core/lib — jsonschema ; feature `dashboards`
+
+Purpose:
+  Le registre des types de widget (DSD `miryad-core/dashboards`, `FR-2`, `DEC-3`) : **l'hôte définit ses propres types** — nom, schéma JSON de la `config`, indicateur `scriptable`, contrôle Rust optionnel,
+    validateur de contexte optionnel — sans modifier la crate. Les six types génériques (`bar`, `pie`, `timeseries`, `markdown`, `mermaid`, `scripted`) sont livrés par ./builtin.sdd et leurs noms sont
+    **réservés**. Le registre compile chaque schéma à l'enregistrement et valide une `config` contre lui ; il ne rend rien (le rendu est hors crate). Portage et généralisation de
+    `app/src/dashboards/registry.rs` de `vanyline` : `Needs` et `DataSource` n'en font pas partie (restent à l'hôte, DSD `OI-7`). Un schéma unique et **fermé** par type sert l'écriture d'une définition
+    et la sortie d'un script (choix retenu : pas de tolérance aux clés inconnues, contrairement au registre de `vanyline`). Fichier neuf.
+
+Owns:
+  ./registry.rs
+
+References:
+  /dsd/miryad-core/dashboards.md — `FR-2`, `DEC-1`, `DEC-3`, `DEC-4`
+  ./builtin.sdd — les six types livrés ; ./validate.sdd, ./output.sdd — consommateurs ; ./config.sdd — porte le registre
+  ./error.sdd — `DashboardsError::InvalidRegistration` (`011`)
+  /src/lymaille/host_module.sdd — précédent d'un registre d'hôte à noms réservés et refus au démarrage
+
+Exposes:
+  `GENERIC_TYPES` — `pub const [&str; 6]` : `["bar", "markdown", "mermaid", "pie", "scripted", "timeseries"]`, les noms réservés.
+  `TypeCheck` — `pub type TypeCheck = Arc<dyn Fn(&serde_json::Value) -> Result<(), &'static str> + Send + Sync>` : règles qu'un schéma n'exprime pas ; le texte rendu est fixe.
+  `ContextCheck` — `pub type ContextCheck = Arc<dyn Fn(&str, &serde_json::Value) -> Result<(), &'static str> + Send + Sync>` : le « besoin » du type vérifié pour un `screen` donné (DSD `DEC-1`).
+  `WidgetTypeDef` — `pub struct` à champs privés, construit par `WidgetTypeDef::new(name: impl Into<String>, config_schema: serde_json::Value) -> Self` puis `scriptable(self, bool) -> Self`,
+    `with_check(self, TypeCheck) -> Self`, `with_context_check(self, ContextCheck) -> Self` (tous `#[must_use]`) ; `Clone`, `Debug` manuel (nom et indicateur seulement).
+  `WidgetRegistry` — `pub struct`, `Default` = vide, `Clone`. `WidgetRegistry::with_generic_types(limits: TimeseriesLimits) -> Self` (les six types de ./builtin.sdd, bornes de `timeseries` données) ;
+    `register(&mut self, def: WidgetTypeDef) -> Result<(), DashboardsError>` ; `get(&self, name: &str) -> Option<&RegisteredType>` (nom exact, sensible à la casse) ; `names(&self) -> Vec<&str>` (ordre alphabétique).
+  `RegisteredType` — `pub struct` : `name() -> &str`, `is_scriptable() -> bool`, `validate_config(&self, config: &Value) -> Result<(), &'static str>` (schéma puis `TypeCheck` éventuel ; texte fixe, jamais la valeur),
+    `validate_in_context(&self, screen: &str, config: &Value) -> Result<(), &'static str>` (`Ok` sans `ContextCheck`).
+  `TimeseriesLimits` — `pub struct { max_series: usize, max_points: usize, max_markers: usize }`, `Default` = `20`, `2000`, `50` (DSD `FR-9`) ; `Clone`, `Copy`, `Debug`, `PartialEq`, `Eq`.
+
+Must:
+  `register` refuse avec `DashboardsError::InvalidRegistration` : un nom vide ou de plus de 64 octets, un nom hors `[a-z0-9_-]`, un nom **réservé** (les six de `GENERIC_TYPES`, même avant que
+    `with_generic_types` ait été appelée), un nom déjà pris, un schéma que `jsonschema` ne sait pas compiler. Un refus ne modifie pas le registre.
+  Ne résoudre aucune référence externe (`$ref` vers `http`, `https`, `file` ou tout autre document), quelles que soient les features amont activées : un tel schéma rend `InvalidRegistration`.
+  Compiler le schéma **une fois**, à l'enregistrement ; `validate_config` ne recompile rien.
+  `validate_config` ne rend que des messages fixes : jamais la valeur, jamais le chemin d'erreur de `jsonschema` (il peut citer la valeur).
+
+Must not:
+  Contenir de rendu, de chargement de données, ni connaître un type d'hôte. Dépendre de `axum`. Appeler `register` implicitement : l'hôte construit son registre et le donne à ./config.sdd.
+
+Raises:
+  `DashboardsError::InvalidRegistration` (`011`) par `register` seulement.
+
+Depends on:
+  ./error.sdd, ./builtin.sdd (`with_generic_types`), @jsonschema, @serde_json.
+
+Tasks:
+  [x] Tests d'abord (un par `Scenario`), puis ./registry.rs.
+    Validé 2026-11-24 (implementer + validator GO : 6 tests nommés un par `Scenario`, batterie ciblée `dashboards`/défaut/`--all-features`, `fmt`, `cargo tree` jsonschema verts). ./builtin.rs est venu comme dépendance d'implémentation de @WidgetRegistry.with_generic_types (production seule, sans ses tests inline — case de ./builtin.sdd au cycle suivant, rouge par mutation si le code passe déjà).
+    Arbitré 2026-11-26 (développeur principal), traité par la retouche du lot 1 (cette spec, `Tasks`) : Résolution de `$ref` dans un schéma d'hôte : la spec ne tranche pas ; mesure validator — `jsonschema` sans `resolve-http`/`resolve-file` sous toutes les combinaisons actuelles, donc un `$ref` distant fait échouer @register sans appel réseau. Choix provisoire : aucun resolveur explicite, comportement laissé aux features résolues. Options : (a) assumer et consigner « pas de `$ref` distant » dans `Must`, (b) épingler un resolveur explicite vide pour rendre l'invariant indépendant des dépendances amont. Recommandation : (b), plus sûr contre une montée de `lymaille`/`vynil-core`.
+    Arbitré 2026-11-26 (développeur principal), traité par la retouche du lot 1 (cette spec, `Tasks`) : Le `Must` « nom de plus de 64 octets » n'est exercé par aucun `Scenario` ni test (le Scenario des refus ne couvre que déjà-pris/`"Kpi"`/vide/schéma invalide). Choix provisoire : code garde la règle sans test. Option : ajouter un cas `"a" × 65` au Scenario « les refus d'enregistrement laissent le registre intact ». Recommandation : ajouter le cas.
+  [x] Retouche du lot 1 (arbitrée le 2026-11-26), tests d'abord : (1) le schéma d'un type d'hôte se compile avec un résolveur qui refuse toute référence externe (`Must`, `Scenario` « un `$ref` externe est refusé ») — vérifier l'API de résolution
+    dans le source de la version de `jsonschema` résolue ; (2) un nom de 65 octets rejoint les refus du `Scenario` « les refus d'enregistrement laissent le registre intact ».
+    Validé 2026-11-27 (synthèse validator PASS, case 28 : @.offline() de @jsonschema 0.60.2 sur @insert_compiled — seule voie de compilation, partagée par @register et @with_generic_types ; @OfflineRetriever sans @cfg relu au source (retrieve → erreur à la compilation, jamais différé) ; @InvalidRegistration/`011` réutilisé ; le test du `$ref` est un VERROU D'AVENIR — @resolve-http/@resolve-file absents du graphe sous toutes combinaisons, l'invariant serait rompu par une montée amont ; `$ref` interne #/$defs/x asserté des deux côtés ; 65 octets déjà refusé par @MAX_NAME_BYTES, borne 64/65 verrouillée par test, registre inchangé vérifié ; fmt + tests + clippy `-D warnings` verts sur `dashboards`, `dashboards,lymaille`, défaut, `--all-features`).
+      Ratifié 2026-11-27 (développeur principal) : Le validator : le cas `$id` distant est couvert par le même @OfflineRetriever sans `Scenario` dédié ; couverture actuelle (`$ref` https/file + interne) jugée suffisante. Confirmation à donner par le développeur principal. Choix provisoire confirmé.
+
+Done when:
+  Les `Scenario` sont verts sur `dashboards` et `--all-features` ; la spec est relue et approuvée avant ./registry.rs.
+
+Scenario: un type d'hôte s'enregistre et se valide
+  Given un registre vide et `WidgetTypeDef::new("kpi", {"type":"object","properties":{"value":{"type":"number"}},"required":["value"],"additionalProperties":false})`
+  When `register` puis `get("kpi")` puis `validate_config({"value":3})` et `validate_config({"value":"x"})`
+  Then l'enregistrement réussit, `get` rend `Some`, la première config passe et la seconde échoue sans citer `"x"`
+
+Scenario: les noms génériques sont réservés
+  Given un registre vide
+  When `register` est appelé pour chacun des six noms de `GENERIC_TYPES`
+  Then chacun rend `InvalidRegistration`, même sans `with_generic_types`
+
+Scenario: les refus d'enregistrement laissent le registre intact
+  Given un registre portant `kpi`
+  When `register` reçoit `kpi` de nouveau, un nom `"Kpi"`, un nom vide, et un schéma invalide (`{"type": 5}`)
+  Then les quatre rendent `InvalidRegistration` et `names()` vaut toujours `["kpi"]`
+
+Scenario: le contrôle Rust s'ajoute au schéma
+  Given un type dont le schéma accepte `{"n": integer}` et dont `TypeCheck` refuse `n < 0`
+  When `validate_config({"n": -1})` est appelée
+  Then elle échoue avec le texte fixe du `TypeCheck`
+
+Scenario: le validateur de contexte est donné par l'hôte
+  Given un type dont `ContextCheck` refuse tout `screen` qui ne commence pas par `"project/"`
+  When `validate_in_context("home", {})` puis `validate_in_context("project/p", {})`
+  Then la première échoue et la seconde passe
+
+Scenario: les six types génériques sont présents et scriptables pour trois d'entre eux
+  Given `WidgetRegistry::with_generic_types(TimeseriesLimits::default())`
+  When `names()` et `is_scriptable()` de chacun sont lus
+  Then `names()` vaut les six noms dans l'ordre alphabétique et seuls `bar`, `pie`, `timeseries` sont scriptables
+
+Scenario: un `$ref` externe est refusé
+  Given un schéma d'hôte dont un `$ref` vise `https://example.invalid/s.json`, puis un autre `file:///tmp/s.json`
+  When `register` les reçoit
+  Then les deux rendent `InvalidRegistration`, sans accès réseau ni fichier, et le registre est inchangé ; un `$ref` interne (`#/$defs/x`) reste accepté

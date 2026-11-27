@@ -1,0 +1,85 @@
+Spec: migration — tables des déclencheurs (`m20261124_000003_create_triggers`, `m20261127_000001_create_trigger_firings`)
+
+Platform: Rust/miryad-core/lib — sea-orm-migration ; feature `triggers`
+
+Purpose:
+  Pose la table des liaisons de données (DSD `miryad-core/triggers`, `FR-1`, `FR-2`, préfixe `miryad_` de `miryad-core#CON-6`) par **une** migration gardée dans le module, comme `../dashboards/migration.sdd` et `../events/migration.sdd` :
+    `pub(crate) fn migrations()`, assemblée par `/src/migration/mod.sdd` sous `#[cfg(feature = "triggers")]` en fin de liste, **après** les entrées `events`. Contrat de schéma immuable ; aucune exception de modification en place. Fichier neuf.
+
+Owns:
+  ./migration.rs
+
+References:
+  /dsd/miryad-core/triggers.md — `FR-1`, `FR-2` ; ../dashboards/migration.sdd, ../events/migration.sdd — précédents de forme ; /src/migration/mod.sdd — assemblage ; ./entity.sdd — l'entité qui mappe ces colonnes
+
+Must:
+  `migrations()` rend exactement deux entrées, dans l'ordre : `m20261124_000003_create_triggers` (inchangée), puis `m20261127_000001_create_trigger_firings` (amendement 2026-11-26, DSD `DEC-7`).
+  La seconde : `up` pose, `if_not_exists`, `miryad_trigger_firings` : `binding_id` entier `not_null`, `event_id` `big_integer` `not_null`, `fired_at` `timestamp_with_time_zone` `not_null`, clé primaire composite (`binding_id`, `event_id`), puis l'index
+    `ix_miryad_trigger_firings_binding` sur (`binding_id`, `fired_at`) ; `down` : un seul `DROP TABLE`, sans `IF EXISTS`.
+  `up` pose, `if_not_exists`, `miryad_workflow_triggers` : `id` entier `not_null` `auto_increment` clé primaire ; `owner_id` entier `not_null` ; `name` chaîne de 128 `not_null` ; `enabled` booléen `not_null` ; `source_kind` chaîne de 16 `not_null` ; `interval_secs` `big_integer`
+    nullable ; `event_kind` chaîne de 128 nullable ; `scope_prefix` chaîne de 255 nullable ; `workflow_name` chaîne de 128 `not_null` ; `vars` `json` (`ColumnDef::json()`) `not_null` ; `created_at` et `updated_at` `timestamp_with_time_zone` `not_null`.
+  `up` pose ensuite deux index `if_not_exists` : `uq_miryad_workflow_triggers_owner_name` UNIQUE sur (`owner_id`, `name`) ; `ix_miryad_workflow_triggers_source` sur (`source_kind`, `event_kind`) (sert la recherche des liaisons d'un type d'événement).
+  Aucun défaut côté serveur : le peuplement de `created_at`/`updated_at` incombe aux hooks de ./entity.sdd.
+  `down` fait un seul `DROP TABLE miryad_workflow_triggers` (les index tombent avec la table), sans `IF EXISTS`.
+
+Must not:
+  Poser une clé étrangère (`owner_id` ne référence pas `miryad_users`, comme `miryad_workflow_definitions.owner_id`). Utiliser `jsonb`. Modifier une autre table.
+
+Returns:
+  `migrations()` : un `Vec` de deux entrées.
+
+Depends on:
+  @sea_orm_migration, ./entity.sdd (relue seulement).
+
+Tasks:
+  [ ] Tests d'abord (un par `Scenario`, PostgreSQL réel via `MIRYAD_TEST_PG_URL` ; sans PostgreSQL, tests `#[ignore]` documentés), puis ./migration.rs.
+      [?] les quatre `Scenario` sont des tests `#[tokio::test]` marqués `#[ignore]`
+          « exige PostgreSQL (MIRYAD_TEST_PG_URL) » — aucune base PostgreSQL disponible sur le
+          banc de ce cycle : leur vert n'est pas observé, seulement la compilation et
+          l'enregistrement (1 passed, 4 ignored sous `triggers`). Rejouer avec
+          `MIRYAD_TEST_PG_URL=postgres://… cargo test --no-default-features --features triggers
+          -- --ignored triggers::migration`. Choix provisoire : la consigne de cycle
+          (« saut tracé + `[?]` ») ; le `[x]` de la case attend une exécution réelle sous
+          PostgreSQL, à la main du validator ou en CI.
+          Arbitré 2026-11-26 (développeur principal) : le banc se joue avant la livraison, sur le code quasi final.
+      Ratifié 2026-11-26 (développeur principal) : le verrou du registre (`migrations_rend_une_entree_nommee`) porte sur un `Must` sans
+          `Scenario` et passe d'emblée — le comportement verrouillé (une entrée, le nom exact)
+          est posé avec le fichier, sans comportement manquant à montrer en rouge ; signalé
+          sans autre conséquence.
+      Soldé de fait, constaté le 2026-11-26 : l'assemblage dans `/src/migration/mod.rs` (fin de liste, après les entrées `events`)
+          est hors du périmètre de `./migration.sdd` — tâche à part de `/src/migration/mod.sdd`,
+          comme pour `events` et `dashboards` ; le `#[allow(dead_code)]` de `migrations()` (caduc depuis l'assemblage) le
+          porte, commentaire à la ligne, même forme que `../events/migration.rs`.
+  [x] Lot correctif C1, case 19 (2026-11-26) : tests d'abord, puis ./migration.rs ; adapter les verrous d'énumération des tests de /src/migration/mod.rs et de /src/migration/m20260930_000001_index_api_tokens_subject.rs (tests seuls, ratifié dans `/AGENTS.md`), modifiables pour cette case.
+    Validé 2026-11-26 (synthèse validator PASS : @m20261124_000003 intacte octet pour octet au diff ; @m20261127_000001 conforme — trois colonnes @not_null, PK composite, index de service, @down à un @DROP TABLE sans @IF EXISTS, ni FK ni @jsonb ; verrous d'énumération strictement confinés aux @mod tests, assemblage de production absent du diff ; `migrations_rend_deux_entrees_nommees` vert, Scenario neuf `#[ignore]` documenté avec sondes colonnes/PK/index et survie de @miryad_workflow_triggers ; fmt + tests + clippy `-D warnings` verts sur `triggers`, défaut, `--all-features`).
+      [?] Le validator : le `[x]` est pris sur le précédent des cases 8 et 14 (arbitrage (a) du 2026-11-26 : banc PostgreSQL à la clôture du lot) — le `Scenario` « la table des tirs est posée et défaite » n'a pas tourné (`MIRYAD_TEST_PG_URL` absente). Rejouage `--ignored` (flag avant le filtre, la commande documentée dans le test est inefficace telle quelle) à la clôture.
+      Soldé 2026-11-27 (développeur principal) : Le validator (détails de specs, hors cycle) : ./migration.sdd dit encore « quatre `Scenario`… 4 ignored » — cinq depuis cette case ; et deux notes « @#[allow(dead_code)] de @migrations() reste nécessaire » (ici et ./mod.sdd) sont périmées depuis l'assemblage réel de /src/migration/mod.rs. À corriger par le développeur principal. Cinq `Scenario` depuis la case 19 ; la note de `allow(dead_code)` est marquée caduque.
+      Soldé 2026-11-27 (développeur principal) : Le validator : /src/migration/mod.sdd mentionne les deux migrations @triggers sans nommer @miryad_trigger_firings dans sa parenthèse. À préciser hors cycle. Table nommée dans /src/migration/mod.sdd.
+
+Done when:
+  Les `Scenario` sont verts sur `triggers` et `--all-features` (ceux qui exigent PostgreSQL passent sous `MIRYAD_TEST_PG_URL`) ; la spec est relue et approuvée avant ./migration.rs.
+
+Scenario: up pose la table et les index
+  Given une base PostgreSQL vide
+  When `up` est exécutée
+  Then `miryad_workflow_triggers` existe avec ses douze colonnes, et les deux index existent
+
+Scenario: le nom est unique par propriétaire
+  Given deux lignes de même (`owner_id`, `name`)
+  When la seconde est insérée
+  Then elle échoue sur l'index unique ; deux propriétaires peuvent porter le même nom
+
+Scenario: down défait strictement
+  Given la table posée
+  When `down` est exécutée
+  Then la table n'existe plus
+
+Scenario: up est rejouable
+  Given la table posée
+  When `up` est exécutée de nouveau
+  Then elle réussit sans modification
+
+Scenario: la table des tirs est posée et défaite
+  Given la première migration appliquée
+  When la seconde exécute `up` puis `down`
+  Then `miryad_trigger_firings` apparaît avec ses trois colonnes et sa clé composite, puis disparaît sans toucher `miryad_workflow_triggers`

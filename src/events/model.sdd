@@ -1,0 +1,58 @@
+Spec: model — événement à émettre et grammaires des noms
+
+Platform: Rust/miryad-core/lib — serde_json ; feature `events`
+
+Purpose:
+  Les types **purement datés** de l'émission (DSD `miryad-core/events`, `FR-1`, `FR-4`) : `NewEvent` (ce qu'un émetteur fournit) et les fonctions de validation de la grammaire d'un nom de type et d'une portée. L'événement stocké est
+    `entity::Model` (./entity.sdd), ré-exporté sous le nom `Event` : ce fichier ne le redéclare pas. Aucun accès à la base. Fichier neuf.
+
+Owns:
+  ./model.rs
+
+References:
+  /dsd/miryad-core/events.md — `FR-1`, `FR-4` ; ./error.sdd — `InvalidKindName` (`002`), `InvalidScope` (`004`), `PayloadInvalid` (`003`) ; ./emit.sdd — consommateur ; ./config.sdd — `register` valide le nom d'un type par ce fichier
+
+Exposes:
+  `NewEvent` — `pub struct { kind: String, scope: String, payload: serde_json::Value }` ; `Clone`, `Debug`, `PartialEq`. `kind` : un type déclaré (`./config.sdd`) ; `scope` : la clé de la chose concernée (`feeds/42`) ; `payload` : un objet JSON.
+  `validate_kind_name(name: &str) -> Result<(), EventsError>` — `InvalidKindName` (`002`) sauf si le nom a 2 à 4 segments séparés par `.`, chacun `[a-z0-9_]+`, le nom entier faisant 128 octets au plus (`feeds.entry.created`, `workflow.run.finished`).
+  `validate_scope(scope: &str) -> Result<(), EventsError>` — `InvalidScope` (`004`) si la portée est vide, dépasse 255 octets ou contient un caractère de contrôle.
+  `validate_payload(payload: &serde_json::Value, max_bytes: usize) -> Result<(), EventsError>` — `PayloadInvalid` (`003`) si la valeur n'est pas un objet JSON ou si sa forme sérialisée dépasse `max_bytes`.
+
+Must:
+  Ne rendre que des erreurs à message fixe. Ne jamais corriger ni tronquer une valeur. Ne jamais paniquer.
+
+Must not:
+  Dépendre de `sea_orm`. Lire la configuration : les bornes sont des paramètres.
+
+Tasks:
+  [x] Tests d'abord (un par `Scenario`), puis ./model.rs.
+      Validé 2026-11-25 — synthèse validateur au vert : les 3 `Scenario` prouvés énoncé par
+      énoncé (grammaire exacte : nom entier ≤ 128 octets, 2..=4 segments `[a-z0-9_]`,
+      portée vide/> 255/contrôle refusés, payload objet et taille bornée), `NewEvent` conforme
+      à `Exposes`, zéro écart, batteries ciblées vertes.
+      Arbitré 2026-11-26 (développeur principal), inscrit au contrat : model.sdd — « chacun `[a-z0-9_]+`, 128 octets au plus » : la limite se lit-elle par
+          segment ou sur le nom entier ? Choix provisoire : sur le nom entier, seul lecture
+          compatible avec le `Scenario` (le nom de 129 octets testé a des segments de 64
+          octets, valides pris isolément). Recommandation : confirmer le nom entier.
+      Ratifié 2026-11-26 (développeur principal) : model.sdd — `NewEvent` ne dérive que `Clone`, `Debug`, `PartialEq` (rien de plus
+          n'est listé à `Exposes`) ; choix provisoire : pas de `Serialize`/`Deserialize` ici.
+          Options : les dériver maintenant, ou attendre `./emit.sdd` qui décide de la mise en
+          base. Recommandation : attendre, `NewEvent` n'est pas la forme stockée.
+
+Done when:
+  Les `Scenario` sont verts sur `events` et `--all-features` ; la spec est relue et approuvée avant ./model.rs.
+
+Scenario: les noms de type valides et invalides
+  Given `feeds.entry.created`, `workflow.run.finished`, `a.b` d'une part ; `feeds`, `Feeds.entry`, `a..b`, `a.b.c.d.e`, un nom de 129 octets, `feeds.entry-created` d'autre part
+  When `validate_kind_name` est appelée sur chacun
+  Then les trois premiers passent, les six autres rendent `InvalidKindName`
+
+Scenario: la portée est bornée
+  Given une portée vide, une de 256 octets, une avec un saut de ligne, et `feed/42`
+  When `validate_scope` est appelée
+  Then les trois premières rendent `InvalidScope`, la dernière passe
+
+Scenario: la charge utile est un objet borné
+  Given `{}`, `[1]`, `"x"`, `null` et un objet de plus de `max_bytes` sérialisé
+  When `validate_payload` est appelée avec `max_bytes = 1024`
+  Then seul `{}` passe, les quatre autres rendent `PayloadInvalid`

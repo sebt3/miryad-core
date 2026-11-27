@@ -119,6 +119,7 @@ Exposes:
   @users::user::resolve_user — pub async fn @resolve_user<@C: @ConnectionTrait>(@db: &@C,
     @subject: &@str, @email: @Option<&@str>) -> @Result<@users::user::Model, @sea_orm::DbErr>.
     Aucun #[cfg(feature = ...)] ne le gate.
+  **Amendement 2026-11-24 (DSD `miryad-core/triggers#DEC-3`)** : `pub const SYSTEM_SUBJECT: &str = "miryad:system"` — le `subject` **réservé** des runs de liaisons internes. Il ne désigne aucun utilisateur : aucune ligne de `miryad_users` ne peut le porter.
 
 Accepts:
   db — n'importe quelle @sea_orm::ConnectionTrait : connexion ou transaction ; le générique
@@ -201,6 +202,13 @@ Tasks:
   [x] Amendement 2026-10-19 (suppression de GraphQL) : dans `./user.rs`, retirer la mention de `GraphQL` de l'en-tête `//!` (ligne ~3 : les surfaces
     `REST` et `MCP` seulement) et celle de `Seaography` de la doc de `Relation` (ligne ~36 : « le graphe d'entités `SeaORM` n'en
     voit aucune »). Aucun changement de comportement.
+
+  [x] Amendement 2026-11-24 (`SYSTEM_SUBJECT`) : tests d'abord (la constante vaut `"miryad:system"` ; `resolve_user` (get-or-create) refuse un `subject` égal à `SYSTEM_SUBJECT` par `DbErr::Custom` sans créer de ligne : un `DbErr` traverse nu, `/.specdd/bootstrap.project.md`), puis ./user.rs.
+    Validé 2026-11-25 (synthèse validateur au vert) : deux tests d'abord rouges constatés (E0425 sur `SYSTEM_SUBJECT` absent) —
+    `system_subject_vaut_miryad_system` (constante) et `resolve_user_refuse_system_subject_sans_creer_de_ligne` (guard en tête de
+    `resolve_user`, avant toute requête : `DbErr::Custom` nu sans code `MRD-*`, relecture par `Column::Subject` rendant `None` en base
+    SQLite migrée). Garde posée avant le `find` comme avant l'`insert` : la réserve interdit aussi la lecture d'une ligne qui porterait ce
+    subject. tests par défaut 17 suites vertes (dont `users::user` 12/12), clippy défaut `--all-targets -D warnings` sans warning, fmt propre.
 
 Done when:
   Chacun des 8 `Scenario` dispose d'au moins un test distinct nommé exerçant son `Then`, le nombre

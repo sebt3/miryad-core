@@ -1,0 +1,78 @@
+Spec: builtin — les six types de widget génériques livrés par la crate
+
+Platform: Rust/miryad-core/lib — serde_json, jsonschema (via ./registry.sdd) ; feature `dashboards`
+
+Purpose:
+  Définit les six types **sans aucune dépendance de domaine** que la crate livre (DSD `miryad-core/dashboards`, `FR-2`, `FR-9`) : `bar`, `pie`, `timeseries`, `markdown`, `mermaid`, `scripted`. Pour chacun,
+    le schéma JSON **fermé** de sa `config` et, pour `timeseries`, le contrôle Rust des règles qu'un schéma n'exprime pas. `bar`, `pie` et `timeseries` sont `scriptable` : un script peut les produire
+    (`./output.sdd`). Portage des grammaires de `app/src/widgets/output.rs` et `app/src/dashboards/registry.rs` de `vanyline`. Fichier neuf pour la crate.
+
+Owns:
+  ./builtin.rs
+
+References:
+  /dsd/miryad-core/dashboards.md — `FR-2`, `FR-7`, `FR-9`, `DEC-3`
+  ./registry.sdd — `WidgetTypeDef`, `TimeseriesLimits`, `GENERIC_TYPES` ; ./output.sdd, ./validate.sdd — consommateurs
+  `vanyline` `app/src/widgets/output.sdd` — grammaires et scénarios portés (`bar`, `pie`, `timeseries`) ; `dsd/app/widgets.md#DEC-7` — contrat `timeseries`
+
+Exposes:
+  `pub(crate) fn generic_types(limits: TimeseriesLimits) -> Vec<WidgetTypeDef>` — les six définitions, dans l'ordre alphabétique des noms, appelée par `WidgetRegistry::with_generic_types`.
+  Les schémas (tous `"additionalProperties": false` à chaque niveau d'objet) :
+    `bar`, `pie` : `{title?: string, data: [{label: string, value: number}]}`, `data` requis. `markdown` : `{text: string}`, `text` requis. `mermaid` : `{title?: string, source: string}`, `source` requis.
+    `scripted` : `{script: string (minLength 1), ttl_secs?: integer (minimum 0)}`, `script` requis ; non scriptable. `timeseries` : `{title?: string, unit?: string, series: [ {name: string,
+    labels?: {string: string}, points: [[integer, number|null]]} ] (minItems 1), markers?: [{at: integer, label: string}], thresholds?: [{value: number, label: string}], source?: {kind: string, query: string,
+    from: integer, to: integer}}`, `series` requis.
+  Le contrôle Rust de `timeseries` (`TypeCheck`, capture `TimeseriesLimits`) : dans chaque série, le premier élément de chaque point (`t`, millisecondes UTC) est **strictement croissant** ; au plus
+    `max_series` séries, `max_points` points par série, et `max_markers` repères **au total** (`markers` + `thresholds`) ; au-delà, refus — jamais de troncature. Texte fixe.
+
+Must:
+  Ne pas marquer `markdown`, `mermaid` ni `scripted` comme scriptables : un texte ou un diagramme prend son contenu directement dans sa `config`, sans script (`vanyline` `app/widgets#DEC-1`).
+  Un nombre non fini n'existe pas en JSON : `value` et `v` sont des `number` du schéma, un `null` de `v` est un trou **conservé** (jamais interpolé).
+  `markdown` ne rend aucun HTML : ce fichier ne valide que la forme (le rendu est hors crate).
+
+Must not:
+  Nommer un type de domaine (projets, sandboxes, workflows, runs, chat) ni la notion de projet. Interpréter du HTML, du markdown ou du code. Corriger, tronquer ou compléter une `config`.
+
+Handles:
+  Aucune erreur propre : les refus sont des `Err(&'static str)` du `TypeCheck`, ou ceux du schéma via ./registry.sdd.
+
+Depends on:
+  ./registry.sdd (`WidgetTypeDef`, `TimeseriesLimits`), @serde_json.
+
+Tasks:
+  [x] Tests d'abord (un par `Scenario`, via `WidgetRegistry::with_generic_types`), puis ./builtin.rs.
+    Validé 2026-11-24 (implementer + validator GO : 6 tests nommés un par `Scenario`, preuve par mutation pour chaque test, batterie ciblée `dashboards`/défaut/`--all-features` et `fmt` verts). Un défaut de production trouvé par les tests et corrigé dans la foulée : le tuple `prefixItems` du schéma `timeseries` était plaqué sur le tableau `points` lui-même au lieu de ses éléments — une config conforme à trois points était refusée ; correction sous `items` (le contrat d'`Exposes` n'avait pas bougé, le code registry du cycle précédent était fautif).
+    Arbitré 2026-11-26 (développeur principal), traité par la retouche du lot 1 (./mod.sdd, `Tasks`) : Constat validator à solider au prochain passage sur ./builtin.rs : commentaire du test du Scenario « les configs hors grammaire sont refusées » disant « chaque refus cite la valeur » alors que le `Then` dit « sans citer la valeur » — une ligne de doc inverse, le test assert correctement.
+
+Done when:
+  Les `Scenario` sont verts sur `dashboards` et `--all-features` ; la spec est relue et approuvée avant ./builtin.rs.
+
+Scenario: un diagramme en barres conforme passe
+  Given `{title: "t", data: [{label: "ok", value: 0.93}]}`
+  When elle est validée comme `bar` puis comme `pie`
+  Then les deux passent
+
+Scenario: les configs hors grammaire sont refusées
+  Given pour `bar` : `{data: 3}`, `{data: [{label: "a", value: "b"}]}`, `{data: [], extra: 1}` et `{}` ; pour `markdown` : `{text: 1}` ; pour `scripted` : `{script: ""}`, `{script: "1", ttl_secs: -1}`
+  When chacune est validée par son type
+  Then chacune est refusée, sans citer la valeur
+
+Scenario: une série temporelle conforme passe
+  Given `{unit: "%", series: [{name: "cpu", labels: {pod: "a"}, points: [[1000, 0.4], [2000, null], [3000, 0.6]]}], markers: [{at: 2000, label: "incident"}], thresholds: [{value: 0.9, label: "seuil"}]}`
+  When elle est validée comme `timeseries`
+  Then elle passe et le `null` est un trou conservé
+
+Scenario: les séries temporelles hors contrat sont refusées sans troncature
+  Given une `series` vide, des `t` non croissants, des `t` égaux, un `t` non entier, un `v` chaîne, 21 séries, une série de 2 001 points, 51 repères (markers + thresholds), un `source` dont `from` est une chaîne, une clé inconnue dans la config ou dans une série
+  When chacune est validée comme `timeseries` avec les bornes par défaut
+  Then chacune est refusée
+
+Scenario: les bornes de timeseries sont réglables
+  Given `TimeseriesLimits { max_series: 2, max_points: 3, max_markers: 1 }`
+  When une config à 3 séries, puis une série de 4 points, puis 2 repères sont validées
+  Then les trois sont refusées, et une config à 2 séries de 3 points et 1 repère passe
+
+Scenario: seuls trois types sont scriptables
+  Given `generic_types(TimeseriesLimits::default())`
+  When l'indicateur `scriptable` de chaque définition est lu
+  Then il est vrai pour `bar`, `pie`, `timeseries` et faux pour `markdown`, `mermaid`, `scripted`

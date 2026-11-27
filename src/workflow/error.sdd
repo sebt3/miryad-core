@@ -93,7 +93,7 @@ Must:
     remontera par une surface, la règle de ./../rest/error.sdd s'applique (message générique sur le
     fil, détail en trace).
   Valider la configuration avant tout appel réseau (arbitré par Sébastien le 2026-09-29) : @WorkflowError::InvalidConfig
-    (`MRD-WORKFLOW-007`), construit exclusivement par ./client.rs (validation de @WorkflowConfig) ;
+    (`MRD-WORKFLOW-007`), construit par les validateurs d'entrée de ./client.rs et ./periodic.rs (voir `Raises`) ;
     jamais par @classify_transport_error, qui ne voit plus une URL invalide.
 
 Must not:
@@ -161,10 +161,12 @@ Raises:
   `MRD-WORKFLOW-008` — @WorkflowError::MaxDepthExceeded : rendu exclusivement par ./subworkflow.rs
     (`SubWorkflowStep::run`) quand la profondeur du run enfant dépasse `max_depth` ; traduit par
     ce fichier-là en @StepError non retryable (la récursion ne se résorbe pas en rejouant).
-  `MRD-WORKFLOW-007` — @WorkflowError::InvalidConfig : rendu exclusivement par
-    @WorkflowConfig::validate (./client.rs), appelée en tête de @client::register_deployment et de
+  `MRD-WORKFLOW-007` — @WorkflowError::InvalidConfig : rendu par les validateurs d'entrée du module, avant
+    toute requête — @WorkflowConfig::validate (./client.rs), appelée en tête de @client::register_deployment et de
     @client::trigger_run, sur `admin_url` ou `ingress_url` vide, non parsable ou de schéma hors
-    `http`/`https` ; construction directe, aucun @reqwest::Error impliqué (arbitré 2026-09-29).
+    `http`/`https` ; la grammaire d'une `run_key` fournie et d'un nom de workflow fourni (./client.rs) ; le préfixe refusé par `register` et la
+    clé refusée par `start_periodic` (./periodic.rs) — construction directe, aucun @reqwest::Error impliqué
+    (arbitré 2026-09-29, élargi 2026-11-26).
   `MRD-WORKFLOW-009` — @WorkflowError::ScriptTimeout : rendu exclusivement par ./rhai_step.rs (`RhaiStep::run`) quand
     `timeout_secs` expire ; construction directe, aucun @reqwest::Error impliqué.
 

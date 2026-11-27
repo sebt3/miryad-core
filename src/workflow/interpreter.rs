@@ -1,9 +1,10 @@
 //! Service Restate `DagInterpreter` (feature `workflow`) : marche générique d'un DAG de workflow,
 //! de bout en bout (contrat porté par `./interpreter.sdd`).
 //!
-//! Unique `#[workflow]` de la crate : reçoit un `RunInput` (`{"dag", "vars", "trigger"}` —
-//! `trigger` facultatif, omis à la sérialisation quand absent ; amendements 2026-10-30 lot B et
-//! 2026-11-02 lot 0 lymaille) dont le [`DagSteps`] (./definition.rs) est revalidé structurellement
+//! Unique `#[workflow]` de la crate : reçoit un `RunInput` (`{"dag", "vars", "trigger",
+//! "workflow"}` — `trigger` et `workflow` facultatifs, omis à la sérialisation quand absents ;
+//! amendements 2026-10-30 lot B, 2026-11-02 lot 0 lymaille et 2026-11-26 case 16) dont le
+//! [`DagSteps`] (./definition.rs) est revalidé structurellement
 //! (`validate_dag` — `pub(crate)`, ./definition.rs — aucune hypothèse sur sa
 //! provenance), puis marche le graphe
 //! par couches topologiques. Le fan-out d'une couche passe uniquement par
@@ -15,7 +16,11 @@
 use std::collections::HashMap;
 use std::collections::HashSet;
 
+#[cfg(feature = "events")]
+use restate_sdk::context::ContextSideEffects;
 use restate_sdk::context::RequestTarget;
+#[cfg(feature = "events")]
+use restate_sdk::context::RunFuture;
 use restate_sdk::prelude::ContextClient;
 use restate_sdk::prelude::DurableFuturesUnordered;
 use restate_sdk::prelude::HandlerError;
@@ -58,6 +63,12 @@ pub(crate) struct RunInput {
     /// sans `trigger` donne `None`, un `None` n'est pas écrit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) trigger: Option<String>,
+    /// Nom de la définition lancée (amendement 2026-11-26, lot correctif C1, DSD `events`
+    /// `FR-8`) : destiné à la seule portée de l'événement de fin de run (étape 4, sous `events`),
+    /// jamais lu par un step. `#[serde(default, skip_serializing_if = "Option::is_none")]` : un
+    /// corps sans `workflow` donne `None`, un `None` n'est pas écrit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) workflow: Option<String>,
 }
 
 /// Profondeur du run lue depuis la valeur brute de l'en-tête [`DEPTH_HEADER`] : un `u32` valide
@@ -100,136 +111,250 @@ impl DagInterpreter {
         // `dag` est la liste des steps, comme avant. Le `to_string()` de `WorkflowError::InvalidDag`
         // porte déjà le préfixe `MRD-WORKFLOW-004:` — réutilisé verbatim à l'étape 1, jamais
         // reconstruit.
-        let Json(RunInput { dag, vars, trigger }) = input;
-        // Étape 1 — revalidation structurelle systématique, avant tout step : ./client.rs a beau
-        // être le déclencheur usuel (DAG passé par `before_create`), le corps reçu est traité
-        // sans aucune hypothèse (`Accepts`).
-        if let Err(erreur) = validate_dag(&dag.0) {
-            return Err(HandlerError::from(TerminalError::new_with_code(
-                400,
-                erreur.to_string(),
-            )));
-        }
+        let Json(RunInput {
+            dag,
+            vars,
+            trigger,
+            workflow,
+        }) = input;
+        #[cfg(not(feature = "events"))]
+        let _ = &workflow; // lu par la seule étape 4, sous `events`.
 
         // Étape 1b (#26, 2026-10-04) — lecture de la profondeur, une seule fois pour tout le run :
         // en-tête absent, non numérique ou hors `u32` → `0` (`parse_depth`, aucune erreur levée
         // ici). Le garde-fou de récursion vit dans ./subworkflow.rs, pas dans cette lecture.
+        // Placée avant la validation depuis la case 16 (2026-11-26) : l'émission de l'étape 4
+        // teste `depth` dès l'issue terminale qu'est le rejet de validation — lire un en-tête n'a
+        // ni erreur ni effet de bord, le rejeu du journal est identique (`NFR-1`).
         let depth = parse_depth(ctx.headers().get(DEPTH_HEADER).map(String::as_str));
 
-        // Étape 2 — marche topologique. `validate_dag` ayant proscrit cycle et dépendance
-        // pendante, chaque itération produit au moins un step prêt tant que `completed` n'a pas
-        // atteint la taille du DAG : pas de garde de couche vide ici (`Must not` revérifier ce
-        // que `validate_dag` prouve).
-        let mut completed: HashSet<String> = HashSet::new();
-        // Étape a' (amendement 2026-11-18, issue #84, DSD `workflow` `FR-20`/`DEC-14`) —
-        // `skipped` : les steps ignorés, comptés comme terminés pour l'ordonnancement mais sans
-        // clé dans `results` (les décisions sont des fonctions pures de `vars` et `results`,
-        // rejouées à l'identique après crash — `NFR-1`).
-        let mut skipped: HashSet<String> = HashSet::new();
-        let mut results: HashMap<String, serde_json::Value> = HashMap::new();
-        // Exports nommés résolus (amendement 2026-11-18, issue #85, « Exports nommés ») —
-        // alimentée à l'étape 2.e pour chaque step `Run` terminé en `Ok` ; un step ignoré n'y a
-        // aucune entrée. Jamais dans la table de sortie du run ni dans `StepInvocation` ;
-        // reconstituée par rejeu des sorties journalisées (`NFR-1`).
-        let mut exports: HashMap<String, serde_json::Value> = HashMap::new();
-        while completed.len() != dag.0.len() {
-            let prepared = ready_steps(&dag.0, &completed);
-            // Étape a' — décision d'exécution de chaque step de la couche par le code partagé
-            // [`apply_decisions`] (`decide`, fonction pure) : un `Skip` est ajouté à `completed`
-            // et `skipped`, n'est pas dispatché, n'entre pas dans `results`. Seuls les `Run`
-            // passent à l'étape b ; les ignorés ne doivent qu'une trace d'un `step_id` et de la
-            // raison — jamais une valeur lue.
-            let (a_lancer, a_tracer) =
-                apply_decisions(prepared, &mut completed, &mut skipped, &vars, &results, &exports);
-            for (step_id, raison) in &a_tracer {
-                match raison {
-                    SkipReason::Dependency => tracing::info!(
-                        step_id = %step_id,
-                        raison = "dependency",
-                        "step ignoré : une dépendance directe a été ignorée"
-                    ),
-                    SkipReason::When => tracing::info!(
-                        step_id = %step_id,
-                        raison = "when",
-                        "step ignoré : sa condition `when` est fausse"
-                    ),
-                }
-            }
-            if a_lancer.is_empty() {
-                // Couche entièrement ignorée : aucun `DurableFuturesUnordered` construit, la
-                // boucle reprend à l'étape a — `completed` a grandi, la boucle avance.
-                continue;
-            }
-            // Un `DurableFuturesUnordered` par couche, construit ici — jamais partagé entre deux
-            // couches, jamais `join_all` (spike 2026-09-22 : ~60 s de blocage par couche).
-            let mut futures = DurableFuturesUnordered::new();
-            let mut ready_ids: Vec<String> = Vec::with_capacity(a_lancer.len());
-            // Les steps poussés, dans le même ordre que `ready_ids` et que les `push` de
-            // `futures` : l'étape 2.e retrouve l'exportation déclarée du step terminé par ce
-            // même index (amendement 2026-11-18, issue #85).
-            let mut poussees: Vec<&StepDefinition> = Vec::with_capacity(a_lancer.len());
-            for step in &a_lancer {
-                ready_ids.push(step.id.clone());
-                poussees.push(step);
-                // #26 : identité du run — clé de workflow Restate de cette invocation, `id`
-                // du step, profondeur lue une fois à l'étape 1b. B4 (lot B, `FR-12`) : les
-                // `vars` du run, lues une fois à l'étape 0, sont recopiées dans chaque
-                // invocation par `build_invocation` (seul endroit de la crate où une
-                // `StepInvocation` est assemblée). T4 (amendement 2026-11-02, `FR-10`) : le
-                // `trigger` du run, lu à l'étape 0, y est recopié de même.
-                let invocation = build_invocation(
-                    step,
-                    build_inputs(step, &results, &skipped),
-                    ctx.key(),
-                    depth,
-                    &vars,
-                    trigger.as_deref(),
-                );
-                futures.push(
-                    ctx.request::<Json<StepInvocation>, Json<serde_json::Value>>(
-                        RequestTarget::Service {
-                            name: "StepDispatcher".into(),
-                            // DEC-29 (amendement 2026-11-03, ./dispatcher.sdd) : routage par liste
-                            // fixe — un kind de LONG_RUNNING_KINDS cible `execute_long`, sinon `execute`.
-                            handler: super::dispatcher::handler_name(&step.kind).into(),
-                        },
-                        Json(invocation),
-                    )
-                    .call(),
-                );
-            }
-            // `idx` est l'index de push dans CETTE couche, jamais un id ; `ready_ids` est poussé
-            // dans le même ordre que les futures. Un `None` ici est un bug interne, rendu en
-            // TerminalError (jamais un panic — harnais).
-            while let Some((idx, result)) = futures.next().await? {
-                let Some(id) = ready_ids.get(idx) else {
-                    return Err(HandlerError::from(TerminalError::new(
-                        "internal index out of bounds",
-                    )));
-                };
-                // Premier `Err` de step observé : propagé immédiatement (`?` → `HandlerError`
-                // terminal), sans attendre les frères encore en vol ni les annuler — un step
-                // frère dispatché poursuit ses effets de bord côté ./dispatcher.rs, son résultat
-                // n'est simplement plus attendu (`Tasks` actée 2026-09-23).
-                let Json(output) = result?;
-                // Étape 2.e (amendement 2026-11-18, issue #85) — collecte des exports nommés du
-                // step terminé : un step `Run` couronné en `Ok` alimente la table `exports` ;
-                // un step ignoré n'y parvient jamais (aucun résultat à collecter). Le repli sur
-                // un `None` de `poussees.get` est défensif, hors contrat : `poussees` et les
-                // poussées de `futures` sont construits dans la même boucle, même longueur.
-                if let Some(etape) = poussees.get(idx).copied() {
-                    for (nom, valeur) in collect_exports(etape, &output) {
-                        exports.insert(nom, valeur);
-                    }
-                }
-                results.insert(id.clone(), output);
-                completed.insert(id.clone());
-            }
+        // Étapes 1 à 3 — le corps du run jusqu'à son issue : [`marche`] (extraction imposée par
+        // la longueur du handler, harnais `too_many_lines` — comportement strictement inchangé,
+        // la doc de l'étape 1 est sur la fonction).
+        let issue = marche(&ctx, &dag, &vars, trigger.as_deref(), depth).await;
+
+        // Étape 4 (amendement 2026-11-26, lot correctif C1, DSD `events` `FR-8`, sous
+        // `#[cfg(feature = "events")]` : sans la feature, `run` se compile tel quel et n'émet
+        // rien) — à l'issue terminale d'un run de premier niveau (`depth == 0`), succès comme
+        // échec terminal (annulation comprise : le `TerminalError` de `futures.next()` porte le
+        // 409 « cancelled » mesuré du SDK), un `workflow.run.finished` unique par run, dans
+        // **un** `ctx.run` — seule exception du `Must not` « aucun `ctx.run()` autour d'un step »
+        // de ./interpreter.sdd, posée par cet amendement : c'est l'émission, pas un step. Une
+        // erreur non terminale n'émet rien (`should_emit_run_finished`) — et ne peut même pas
+        // atteindre ce point : `issue` est typée `TerminalError`, le rejeu d'une erreur
+        // retentable n'arrive jamais ici. Un run tué (`kill`) n'émet rien : le handler est
+        // interrompu avant. L'échec d'écriture est retentable — la fermeture le rend
+        // non terminal, Restate retente le bloc (politique par défaut, indéfinie), la clé
+        // `run-finished:{clé}` écarte le doublon. Une fois l'émission passée, le résultat ou
+        // l'erreur du run est rendu inchangé.
+        #[cfg(feature = "events")]
+        if should_emit_run_finished(
+            depth,
+            if issue.is_ok() {
+                RunOutcome::Succeeded
+            } else {
+                RunOutcome::TerminalFailed
+            },
+        ) {
+            let cle = ctx.key().to_string();
+            let nom = workflow.clone();
+            let declencheur = trigger.clone();
+            let reussi = issue.is_ok();
+            ctx.run(move || async move {
+                crate::events::run_finished::emit_run_finished(
+                    &cle,
+                    nom.as_deref(),
+                    reussi,
+                    declencheur.as_deref(),
+                )
+                .await
+                .map_err(HandlerError::from)?;
+                Ok(())
+            })
+            .name("emit-run-finished")
+            .await
+            .map_err(|erreur| {
+                // La fermeture ne rend jamais de `TerminalError` : cette branche est une anomalie
+                // du mécanisme Restate lui-même. Rendue retentable, l'invocation entière est
+                // rejouée et l'émission retentée — la perte de l'événement n'est pas admise.
+                HandlerError::from(format!("émission de fin de run interrompue : {erreur}"))
+            })?;
         }
 
-        // Étape 3 — DAG intégralement marché.
-        Ok(Json(results))
+        issue.map(Json).map_err(HandlerError::from)
     }
+}
+
+/// Le corps du run jusqu'à son issue terminale — étapes 1 à 3 du handler [`DagInterpreter::run`]
+/// (extraction pour la longueur, harnais `too_many_lines`, comportement strictement inchangé) :
+/// revalidation structurelle systématique (étape 1), marche topologique par couches (étape 2),
+/// table de sortie (étape 3). L'erreur y est typée [`TerminalError`] : ./interpreter.rs ne
+/// construit jamais de `HandlerError` retryable lui-même (`Returns` de ./interpreter.sdd) et les
+/// deux seules erreurs du protocole (`futures.next()`, `result` d'appel) sont des `TerminalError`
+/// dans `restate-sdk` `0.12.1` — toute erreur rendue ici est terminale par construction, la
+/// conversion en `HandlerError` n'a lieu que dans `run`. La marche elle-même reste insécable du
+/// `WorkflowContext` (borne des `Tasks` de ./interpreter.sdd) : ses parties décidables sans lui
+/// ([`ready_steps`], [`apply_decisions`], [`build_inputs`], [`collect_exports`],
+/// [`build_invocation`]) sont testées en unitaire.
+async fn marche(
+    ctx: &WorkflowContext<'_>,
+    dag: &DagSteps,
+    vars: &serde_json::Map<String, serde_json::Value>,
+    trigger: Option<&str>,
+    depth: u32,
+) -> Result<HashMap<String, serde_json::Value>, TerminalError> {
+    // Étape 1 — revalidation structurelle systématique, avant tout step : ./client.rs a beau
+    // être le déclencheur usuel (DAG passé par `before_create`), le corps reçu est traité sans
+    // aucune hypothèse (`Accepts`). Aucun step exécuté si elle échoue — cette erreur terminale
+    // est une issue du run, elle s'émet à l'étape 4 sous `events`.
+    if let Err(erreur) = validate_dag(&dag.0) {
+        return Err(TerminalError::new_with_code(400, erreur.to_string()));
+    }
+
+    // Étape 2 — marche topologique. `validate_dag` ayant proscrit cycle et dépendance
+    // pendante, chaque itération produit au moins un step prêt tant que `completed` n'a pas
+    // atteint la taille du DAG : pas de garde de couche vide ici (`Must not` revérifier ce
+    // que `validate_dag` prouve).
+    let mut completed: HashSet<String> = HashSet::new();
+    // Étape a' (amendement 2026-11-18, issue #84, DSD `workflow` `FR-20`/`DEC-14`) —
+    // `skipped` : les steps ignorés, comptés comme terminés pour l'ordonnancement mais sans
+    // clé dans `results` (les décisions sont des fonctions pures de `vars` et `results`,
+    // rejouées à l'identique après crash — `NFR-1`).
+    let mut skipped: HashSet<String> = HashSet::new();
+    let mut results: HashMap<String, serde_json::Value> = HashMap::new();
+    // Exports nommés résolus (amendement 2026-11-18, issue #85, « Exports nommés ») —
+    // alimentée à l'étape 2.e pour chaque step `Run` terminé en `Ok` ; un step ignoré n'y a
+    // aucune entrée. Jamais dans la table de sortie du run ni dans `StepInvocation` ;
+    // reconstituée par rejeu des sorties journalisées (`NFR-1`).
+    let mut exports: HashMap<String, serde_json::Value> = HashMap::new();
+    while completed.len() != dag.0.len() {
+        let prepared = ready_steps(&dag.0, &completed);
+        // Étape a' — décision d'exécution de chaque step de la couche par le code partagé
+        // [`apply_decisions`] (`decide`, fonction pure) : un `Skip` est ajouté à `completed`
+        // et `skipped`, n'est pas dispatché, n'entre pas dans `results`. Seuls les `Run`
+        // passent à l'étape b ; les ignorés ne doivent qu'une trace d'un `step_id` et de la
+        // raison — jamais une valeur lue.
+        let (a_lancer, a_tracer) =
+            apply_decisions(prepared, &mut completed, &mut skipped, vars, &results, &exports);
+        for (step_id, raison) in &a_tracer {
+            match raison {
+                SkipReason::Dependency => tracing::info!(
+                    step_id = %step_id,
+                    raison = "dependency",
+                    "step ignoré : une dépendance directe a été ignorée"
+                ),
+                SkipReason::When => tracing::info!(
+                    step_id = %step_id,
+                    raison = "when",
+                    "step ignoré : sa condition `when` est fausse"
+                ),
+            }
+        }
+        if a_lancer.is_empty() {
+            // Couche entièrement ignorée : aucun `DurableFuturesUnordered` construit, la
+            // boucle reprend à l'étape a — `completed` a grandi, la boucle avance.
+            continue;
+        }
+        // Un `DurableFuturesUnordered` par couche, construit ici — jamais partagé entre deux
+        // couches, jamais `join_all` (spike 2026-09-22 : ~60 s de blocage par couche).
+        let mut futures = DurableFuturesUnordered::new();
+        let mut ready_ids: Vec<String> = Vec::with_capacity(a_lancer.len());
+        // Les steps poussés, dans le même ordre que `ready_ids` et que les `push` de
+        // `futures` : l'étape 2.e retrouve l'exportation déclarée du step terminé par ce
+        // même index (amendement 2026-11-18, issue #85).
+        let mut poussees: Vec<&StepDefinition> = Vec::with_capacity(a_lancer.len());
+        for step in &a_lancer {
+            ready_ids.push(step.id.clone());
+            poussees.push(step);
+            // #26 : identité du run — clé de workflow Restate de cette invocation, `id`
+            // du step, profondeur lue une fois à l'étape 1b. B4 (lot B, `FR-12`) : les
+            // `vars` du run, lues une fois à l'étape 0, sont recopiées dans chaque
+            // invocation par `build_invocation` (seul endroit de la crate où une
+            // `StepInvocation` est assemblée). T4 (amendement 2026-11-02, `FR-10`) : le
+            // `trigger` du run, lu à l'étape 0, y est recopié de même.
+            let invocation = build_invocation(
+                step,
+                build_inputs(step, &results, &skipped),
+                ctx.key(),
+                depth,
+                vars,
+                trigger,
+            );
+            futures.push(
+                ctx.request::<Json<StepInvocation>, Json<serde_json::Value>>(
+                    RequestTarget::Service {
+                        name: "StepDispatcher".into(),
+                        // DEC-29 (amendement 2026-11-03, ./dispatcher.sdd) : routage par liste
+                        // fixe — un kind de LONG_RUNNING_KINDS cible `execute_long`, sinon `execute`.
+                        handler: super::dispatcher::handler_name(&step.kind).into(),
+                    },
+                    Json(invocation),
+                )
+                .call(),
+            );
+        }
+        // `idx` est l'index de push dans CETTE couche, jamais un id ; `ready_ids` est poussé
+        // dans le même ordre que les futures. Un `None` ici est un bug interne, rendu en
+        // TerminalError (jamais un panic — harnais).
+        while let Some((idx, result)) = futures.next().await? {
+            let Some(id) = ready_ids.get(idx) else {
+                return Err(TerminalError::new("internal index out of bounds"));
+            };
+            // Premier `Err` de step observé : propagé immédiatement (issue terminale, rendue
+            // `HandlerError` au retour de `run`), sans attendre les frères encore en vol ni
+            // les annuler — un step frère dispatché poursuit ses effets de bord côté
+            // ./dispatcher.rs, son résultat n'est simplement plus attendu (`Tasks` actée
+            // 2026-09-23).
+            let Json(output) = result?;
+            // Étape 2.e (amendement 2026-11-18, issue #85) — collecte des exports nommés du
+            // step terminé : un step `Run` couronné en `Ok` alimente la table `exports` ;
+            // un step ignoré n'y parvient jamais (aucun résultat à collecter). Le repli sur
+            // un `None` de `poussees.get` est défensif, hors contrat : `poussees` et les
+            // poussées de `futures` sont construits dans la même boucle, même longueur.
+            if let Some(etape) = poussees.get(idx).copied() {
+                for (nom, valeur) in collect_exports(etape, &output) {
+                    exports.insert(nom, valeur);
+                }
+            }
+            results.insert(id.clone(), output);
+            completed.insert(id.clone());
+        }
+    }
+
+    // Étape 3 — DAG intégralement marché.
+    Ok(results)
+}
+
+/// Issue d'un run, vue par la décision d'émission de fin de run (amendement 2026-11-26, lot
+/// correctif C1, DSD `events` `FR-8`). Un run tué (`kill`) n'est pas un cas : le handler est
+/// interrompu avant toute décision, aucune émission n'a lieu.
+#[cfg(feature = "events")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RunOutcome {
+    /// Étape 3 : le DAG est intégralement marché, la table de sortie est rendue.
+    Succeeded,
+    /// Issue en `TerminalError` : rejet de validation (étape 1), échec de step ou annulation
+    /// (étape 2) — le type de `issue` dans `run` rend ce cas structurel pour toute erreur
+    /// observable ici.
+    TerminalFailed,
+    /// Erreur non terminale : Restate rejoue l'invocation, le run n'est pas à son issue.
+    /// `#[allow(dead_code)]` (justifié par l'étape 4 de `./interpreter.sdd`, case 16) : ce cas
+    /// est contractuel — le Scenario « l'émission ne concerne que l'issue terminale » l'évalue —
+    /// mais jamais construit en production : `issue` y est typée `TerminalError`, une erreur
+    /// retentable n'atteint pas l'étape 4 (Restate rejoue avant).
+    #[allow(dead_code)] // ./interpreter.sdd étape 4, Scenario de la case 16 : variant contractuel.
+    NonTerminal,
+}
+
+/// Décision d'émission de l'événement de fin de run (amendement 2026-11-26, lot correctif C1,
+/// DSD `events` `FR-8`) : fonction pure, sans `ctx` — l'émission ne concerne que l'issue
+/// **terminale** d'un run de **premier niveau** : profondeur `0` et issue autre qu'une erreur
+/// non terminale (succès ou échec terminal, annulation comprise). Un sous-workflow (`depth > 0`)
+/// n'émet jamais — son issue appartient au run parent.
+#[cfg(feature = "events")]
+#[must_use]
+pub(crate) const fn should_emit_run_finished(depth: u32, outcome: RunOutcome) -> bool {
+    depth == 0 && !matches!(outcome, RunOutcome::NonTerminal)
 }
 
 /// Steps dont toutes les dépendances sont dans `completed` et qui n'y sont pas déjà, dans
@@ -400,6 +525,8 @@ pub(crate) fn build_invocation(
 #[cfg(test)]
 mod tests {
     use super::RunInput;
+    #[cfg(feature = "events")]
+    use super::RunOutcome;
     use super::SkipReason;
     use super::StepDecision;
     use super::apply_decisions;
@@ -409,6 +536,8 @@ mod tests {
     use super::decide;
     use super::parse_depth;
     use super::ready_steps;
+    #[cfg(feature = "events")]
+    use super::should_emit_run_finished;
     use crate::workflow::definition::DagSteps;
     use crate::workflow::definition::StepDefinition;
     use serde_json::json;
@@ -703,6 +832,7 @@ mod tests {
             dag: DagSteps(vec![etape("a", &[])]),
             vars: serde_json::Map::new(),
             trigger: None,
+            workflow: None,
         })
         .expect("un `RunInput` se sérialise");
         assert!(
@@ -714,6 +844,7 @@ mod tests {
             dag: DagSteps(vec![etape("a", &[])]),
             vars: serde_json::Map::new(),
             trigger: Some("sub-42".to_string()),
+            workflow: None,
         })
         .expect("un `RunInput` se sérialise");
         assert_eq!(
@@ -1105,6 +1236,79 @@ mod tests {
             ),
             StepDecision::Run,
             "`B` non ignoré, export absent : `Run` — l'absence d'un export ne propage rien"
+        );
+    }
+
+    // ---------------------------------------------------------------------------
+    // Émission de fin de run (lot correctif C1, case 16, 2026-11-26, DSD `events`
+    // `FR-8`) — le champ `workflow` de `RunInput` et la fonction pure de décision de
+    // l'émission. Le corps de l'étape 4 (`ctx.run` + `emit_run_finished`) exige le banc
+    // Restate : « la fin de run s'émet une fois », `#[ignore]`, dans
+    // ../../tests/workflow_restate.rs.
+    // ---------------------------------------------------------------------------
+
+    /// Scenario « le nom du workflow est facultatif dans l'entrée du run » (case 16,
+    /// `RunInput` amendé 2026-11-26) : un corps sans `workflow` se désérialise en `None` et ne
+    /// réécrit pas la clé (`skip_serializing_if`) ; un corps avec `"workflow": "deploy"` conserve
+    /// `Some("deploy")` à la désérialisation comme à la resérialisation, verbatim.
+    #[test]
+    fn le_nom_du_workflow_est_facultatif_dans_les_entrees_du_run() {
+        let sans_workflow: RunInput = serde_json::from_value(json!({
+            "dag": [{ "id": "a", "depends_on": [], "kind": "echo", "config": {} }]
+        }))
+        .expect("`{\"dag\": [a]}` doit se désérialiser en `RunInput`");
+        assert_eq!(
+            sans_workflow.workflow, None,
+            "un corps sans clé `workflow` donne None"
+        );
+        let reecrit_sans_nom = serde_json::to_value(&sans_workflow).expect("un `RunInput` se sérialise");
+        assert!(
+            reecrit_sans_nom.get("workflow").is_none(),
+            "un `workflow: None` ne doit pas être écrit : {reecrit_sans_nom}"
+        );
+
+        let avec_workflow: RunInput = serde_json::from_value(json!({
+            "dag": [{ "id": "a", "depends_on": [], "kind": "echo", "config": {} }],
+            "workflow": "deploy"
+        }))
+        .expect("`{.., \"workflow\": \"deploy\"}` doit se désérialiser en `RunInput`");
+        assert_eq!(
+            avec_workflow.workflow.as_deref(),
+            Some("deploy"),
+            "le `workflow` du corps doit traverser tel quel"
+        );
+        let reecrit_avec_nom = serde_json::to_value(&avec_workflow).expect("un `RunInput` se sérialise");
+        assert_eq!(
+            reecrit_avec_nom.get("workflow"),
+            Some(&json!("deploy")),
+            "un `Some` s'écrit sous la clé `workflow`, verbatim : {reecrit_avec_nom}"
+        );
+    }
+
+    /// Scenario « l'émission ne concerne que l'issue terminale d'un run de premier niveau »
+    /// (case 16, DSD `events` `FR-8`) : profondeur 0 en succès → émission ; profondeur 0 en
+    /// échec terminal → émission ; profondeur 0 en erreur non terminale → rien (Restate rejoue,
+    /// le run n'est pas à son issue) ; profondeur 1 en succès → rien (un sous-workflow n'émet
+    /// pas). Un run tué (`kill`) n'émet rien : le handler est interrompu avant toute émission,
+    /// aucun cas de la fonction — le chemin n'existe pas.
+    #[cfg(feature = "events")]
+    #[test]
+    fn emission_ne_concerne_que_l_issue_terminale_d_un_run_de_premier_niveau() {
+        assert!(
+            should_emit_run_finished(0, RunOutcome::Succeeded),
+            "profondeur 0, issue terminale en succès : émission"
+        );
+        assert!(
+            should_emit_run_finished(0, RunOutcome::TerminalFailed),
+            "profondeur 0, issue terminale en échec (annulation comprise) : émission"
+        );
+        assert!(
+            !should_emit_run_finished(0, RunOutcome::NonTerminal),
+            "profondeur 0 mais erreur non terminale : rien — Restate rejoue l'invocation"
+        );
+        assert!(
+            !should_emit_run_finished(1, RunOutcome::Succeeded),
+            "profondeur 1 : rien — seule l'issue d'un run de premier niveau s'émet"
         );
     }
 }

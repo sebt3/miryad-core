@@ -1,0 +1,74 @@
+Spec: mod — agrégation du module `dashboards`, gating, graphe Cargo
+
+Platform: Rust/miryad-core/lib — feature `dashboards` (implique `db`)
+
+Purpose:
+  Contrat d'agrégation de `src/dashboards/` : le backend générique de tableaux de bord déclaratifs d'une application hôte (DSD `miryad-core/dashboards`). Le module est **backend seul** — aucun rendu, aucun paquet
+    frontend (DSD `Scope and Non-goals`). Il est déclaré par `/src/lib.rs` sous `#[cfg(feature = "dashboards")]` ; la feature `dashboards = ["db", "dep:jsonschema", "dep:ts-rs"]` implique `db` et n'implique pas `lymaille` ;
+    le service de widget scripté (`./scripted/`) n'existe que sous `lymaille` (`#[cfg(feature = "lymaille")] pub mod scripted;`, pas de sous-feature). Contrat volontairement mince : tout le comportement est chez les enfants.
+    Fichier neuf.
+
+Owns:
+  ./mod.rs
+
+References:
+  /dsd/miryad-core/dashboards.md — l'ensemble ; `DEC-4` (frontière avec l'hôte), `DEC-5` (configuration par cellule)
+  /tooling.sdd — features et combinaisons (`dashboards`, `dashboards,lymaille`) ; /src/lib.sdd — gating du module racine ; /src/migration/mod.sdd — assemble `migrations()`
+  ./error.sdd ./model.sdd ./config.sdd ./registry.sdd ./builtin.sdd ./validate.sdd ./output.sdd ./entity.sdd ./migration.sdd ./resolve.sdd ./export.sdd ./scripted/mod.sdd — enfants
+
+Exposes:
+  Déclarations, ordre alphabétique : `pub mod builtin;` (`pub(crate)` : détail d'implémentation du registre, jamais public), `pub mod config; pub mod entity; pub mod error; pub mod export; pub mod model; pub mod output;
+    pub mod registry; pub mod resolve; pub mod validate;` et `pub(crate) mod migration;` ; sous `#[cfg(feature = "lymaille")]` : `pub mod scripted;`.
+  Ré-exports plats (les noms que l'hôte nomme) : `DashboardsError`, `DashboardsFailure` (de `error`) ; `Layout`, `Widget`, `DashboardBody`, `DashboardDef`, `Kind`, `Origin`, `DashboardView`, `Resolved`, `WidgetOutput`,
+    `DASHBOARD_GRID_COLUMNS` (de `model`) ; `DashboardBounds`, `DashboardDefaults`, `DashboardsConfig`, `configure` (de `config`) ; `WidgetRegistry`, `WidgetTypeDef`, `RegisteredType`, `TypeCheck`, `ContextCheck`,
+    `TimeseriesLimits`, `GENERIC_TYPES` (de `registry`) ; `validate_definition`, `validate_ephemeral`, `validate_screen` (de `validate`) ; `validate_output` (de `output`) ; `resolve`, `reset`, `delete_by_screen` (de `resolve`) ;
+    `export_typescript` (de `export`).
+  `pub(crate) fn migrations() -> Vec<Box<dyn MigrationTrait>>` ré-exporté de `migration` pour `/src/migration/mod.rs`.
+
+Must:
+  Ne contenir aucune logique : déclarations, gating et ré-exports. Ne jamais déclarer de module de rendu, de route ni de widget de domaine.
+  Ne rien exposer d'`axum` : la crate ne monte aucune route pour les tableaux de bord ; la route de résolution et celle d'exécution sont à l'hôte (DSD `DEC-4`).
+  Compiler sur les combinaisons `dashboards` et `dashboards,lymaille` de `/tooling.sdd` ; `cargo tree --no-default-features -e normal -i jsonschema` reste vide hors `mcp` et `dashboards`.
+
+Must not:
+  Se compiler sans la feature `dashboards` (le gating est posé par `/src/lib.rs`). Rendre `pub` le module `builtin` ou `migration`.
+
+Depends on:
+  les enfants listés en `References`.
+
+Tasks:
+  [x] Tests d'abord (un témoin de compilation qui nomme chaque ré-export plat en position de type ou de valeur, sous `cfg(feature = "dashboards")`, modèle des `witness_*` de `/src/workflow/mod.rs`), puis ./mod.rs.
+    Validé 2026-11-25 (synthèse validateur au vert : parité exacte 31+1 des ré-exports, les deux témoins
+    nomment chaque nom sans oubli, gating et non-fuite prouvés en exécution, doc de surface corrigée,
+    batteries ciblées vertes).
+    Soldé de fait, constaté le 2026-11-26 : Le validateur note que la case consommatrice de `/src/migration/mod.sdd` (celle du 2026-11-24
+        qui consommera `dashboards::migrations()`) ne mentionne pas le retrait de l'`allow(unused_imports)`
+        posé ici ; le retrait n'est consigné que de ce côté. Ajouter le rappel dans la case consommatrice
+        à son prochain passage ? Choix provisoire : oui, rappel à ajouter quand cette case sera prise.
+        Fermé 2026-11-25 : la case consommatrice a été prise et le rappel y est consigné (amendement 2026-11-24 de
+        `/src/migration/mod.sdd`, effet induit) ; le retrait est opéré dans `./mod.rs` — le `#[allow(unused_imports)]`
+        est retiré, la consommation est faite (`crate::dashboards::migrations()` appelé hors `cfg(test)` par
+        `/src/migration/mod.rs`), clippy vert sous `dashboards` comme sous `dashboards,lymaille`.
+    Détail du cycle : les deux témoins de `./mod.rs` sont verts. `surface_plate_resout_sans_structure_interne` nomme les trente et un ré-exports plats — 20 en position de type (dont `DashboardDefaults` en `&dyn`, `TypeCheck`/`ContextCheck` en alias), 11 en position de valeur (constantes et fonctions) — plus `migrations` (`pub(crate)`) ; les trois fonctions de `resolve`, génériques sur la connexion, sont instanciées sur le type `sea_orm::DatabaseConnection` sans jamais ouvrir de connexion. `service_scripte_resout_sous_le_croisement` ne nomme `scripted::WidgetService` que sous `dashboards,lymaille` ; sous `dashboards` seul, aucun témoin ne nomme `scripted` — sa non-résolution est la preuve négative du premier `Scenario`. Compilation prouvée sous `dashboards`, `dashboards,lymaille` et `--all-features` ; non-fuite vérifiée (`cargo tree --no-default-features -e normal -i jsonschema` à stdout vide). `pub(crate) use migration::migrations` porte un `#[allow(unused_imports)]` commenté : sa consommation par `/src/migration/mod.rs` est la case `[ ]` du 2026-11-24 de `/src/migration/mod.sdd` — retirer cet allow au clos de cette case, sinon l'import est inutilisé hors `cfg(test)` et fait échouer clippy (retrait opéré 2026-11-25 au clos de cette case, la consommation est faite).
+  [x] Retouche du lot 1 (arbitrée le 2026-11-26) : (1) retirer les `#[allow(dead_code)]` superflus de ./config.rs, ./error.rs et ./migration.rs avec leurs commentaires « à venir » ; (2) dans ./builtin.rs, le commentaire du test « les configs hors
+    grammaire sont refusées » dit « sans citer la valeur » ; (3) dans /tests/dashboards_config.rs, un titre de 200 octets s'écrit de bout en bout sous configuration posée ; (4) même fichier, dans le refus
+    « 21 séries », le fragment interdit `"cpu"` devient `"s0"`. Fichiers cités modifiables pour cette seule case. Aucun changement de comportement. Un item qui reste mort sous une combinaison de `/tooling.sdd` (consommateur présent sous une autre feature seulement) porte `#[cfg_attr(not(feature = "…"), allow(dead_code))]` avec un commentaire à jour, jamais un `allow` inconditionnel.
+    Validé 2026-11-26 (synthèse validator PASS, case 27 : (1) six allows retirés — registry/defaults/bounds/current, @to_hook_error (hooks hors @cfg(test)), @migrations (assemblage clos, doc réécrite à l'indicatif) — appelants vérifiés au source, aucun @cfg_attr nécessaire ; (2) commentaire @builtin.rs aligné (le test assertait déjà l'absence de citation) ; (3) titre de 200 octets écrit de bout en bout dans « une définition valide s'écrit » après pose de la configuration, titre rendu intact ; (4) canari `"s0"` réellement soumis dans le payload `s0`…`s20`, `MRD-DASHBOARDS-021` conservé ; fmt + tests + clippy `-D warnings` verts sur `dashboards`, `dashboards,lymaille`, défaut, `--all-features`).
+
+Done when:
+  Le témoin compile sous `dashboards`, `dashboards,lymaille` et `--all-features` ; `cargo tree` de non-fuite vert ; la spec est relue et approuvée avant ./mod.rs.
+
+Scenario: la surface plate existe sous dashboards
+  Given la combinaison `dashboards`
+  When le témoin nomme chaque ré-export plat
+  Then il compile, et `dashboards::scripted` ne résout pas
+
+Scenario: le service scripté existe sous son croisement
+  Given la combinaison `dashboards,lymaille`
+  When le témoin nomme `dashboards::scripted::WidgetService`
+  Then il compile
+
+Scenario: rien n'entre dans le graphe sans la feature
+  Given `--no-default-features`
+  When `cargo tree -e normal -i jsonschema` est lancé
+  Then sa sortie standard est vide

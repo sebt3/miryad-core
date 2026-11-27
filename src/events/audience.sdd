@@ -1,0 +1,49 @@
+Spec: audience — qui peut recevoir un événement
+
+Platform: Rust/miryad-core/lib — SeaORM, async-trait ; feature `events`
+
+Purpose:
+  La règle d'audience d'un type d'événement (DSD `miryad-core/events`, `FR-6`, `DEC-4`) : pour un événement donné, les utilisateurs de la crate qui peuvent le recevoir. Déclarée par l'émetteur avec son type (./config.sdd), consultée à la
+    remise par tout consommateur qui agit pour un utilisateur (`triggers`, plus tard `notifications`). Un type sans règle n'a pour audience personne. Fichier neuf.
+
+Owns:
+  ./audience.rs
+
+References:
+  /dsd/miryad-core/events.md — `FR-6`, `DEC-4` ; ./config.sdd — enregistrement ; ./entity.sdd — `Model` ; /src/triggers/consumer.sdd — premier consommateur
+
+Exposes:
+  `Audience` — `pub trait` (`Send + Sync + 'static`, `#[async_trait]`) : `async fn members(&self, db: &DatabaseConnection, event: &Event) -> Result<Vec<i32>, sea_orm::DbErr>` — identifiants `miryad_users.id`, sous les droits **courants**.
+  `pub(crate) async fn audience_of(config: &EventsConfig, db: &DatabaseConnection, event: &Event) -> Result<Vec<i32>, sea_orm::DbErr>` — la règle du type `event.kind`, vide si le type n'en a pas.
+
+Must:
+  Rendre une liste vide, sans requête, pour un type sans règle ou non déclaré. Propager le `DbErr` de la règle nu. Ne donner aucune audience implicite aux administrateurs.
+
+Must not:
+  Mettre l'audience en cache. Journaliser une charge utile.
+
+Returns:
+  La liste rendue par la règle, telle quelle.
+
+Raises:
+  Tout `DbErr`.
+
+Depends on:
+  ./config.sdd, ./entity.sdd, @sea_orm, @async_trait.
+
+Tasks:
+  [x] Lot correctif C1, case 12 (2026-11-26) : livrer le trait `Audience` seul (`audience_of` et ses `Scenario` arrivent avec la case 13), puis déclarer `pub mod audience;` dans /src/events/mod.rs (modifiable pour cette case).
+    Validé 2026-11-26 (synthèse validator PASS : trait conforme à l'@Exposes, objet-sûr prouvé par `Box<dyn Audience>`, @audience_of absent comme prescrit, @mod.rs limité à la ligne de déclaration ; fmt + tests + clippy `-D warnings` verts sur `events`, défaut, `--all-features`).
+
+Done when:
+  Les `Scenario` sont verts sur `events` et `--all-features` ; la spec est relue et approuvée avant ./audience.rs.
+
+Scenario: un type sans règle n'a personne pour audience
+  Given un type déclaré sans règle et une `MockDatabase` à file vide
+  When `audience_of` est appelée sur un événement de ce type
+  Then la liste est vide et le journal de la base est vide
+
+Scenario: la règle du type est consultée
+  Given un type déclaré avec une règle factice rendant `[3, 5]`
+  When `audience_of` est appelée
+  Then `[3, 5]` est rendue et la règle a reçu l'événement

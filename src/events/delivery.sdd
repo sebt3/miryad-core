@@ -1,0 +1,53 @@
+Spec: delivery — entité SeaORM `miryad_event_deliveries`
+
+Platform: Rust/miryad-core/lib — SeaORM ; feature `events`
+
+Purpose:
+  L'état de remise par consommateur (DSD `miryad-core/events`, `FR-3`, `FR-7`, `DEC-3`, amendement 2026-11-26) : une ligne `(event_id, consumer)` porte les essais, l'échéance du prochain et l'issue. Le dispatcher (./dispatch.sdd) en est le seul
+    lecteur et écrivain ; la purge (`FR-5`) exige une ligne soldée pour **chacun** des consommateurs enregistrés. Pas de `MiryadResource`.
+
+Owns:
+  ./delivery.rs
+
+References:
+  /dsd/miryad-core/events.md — `FR-3`, `FR-5` ; ./entity.sdd — l'événement ; ./migration.sdd — le DDL ; ./dispatch.sdd — seul lecteur et écrivain
+
+Exposes:
+  `Model` — `pub struct`, `DeriveEntityModel`, `#[sea_orm(table_name = "miryad_event_deliveries")]`, `Clone`, `Debug`, `PartialEq` : `event_id: i64` et `consumer: String`, **clé primaire composite** ; `state: String` ; `attempts: i32` ;
+    `next_attempt_at: DateTimeUtc` ; `settled_at: Option<DateTimeUtc>`.
+  `Entity`, `Column`, `PrimaryKey` (deux colonnes), `Relation` (vide), `ActiveModel`.
+  `pub(crate) const STATE_PENDING = "pending"`, `STATE_DELIVERED = "delivered"`, `STATE_ABANDONED = "abandoned"`.
+
+Must:
+  Une ligne est **soldée** quand `state` vaut `delivered` ou `abandoned` (alors `settled_at` est posé) ; `pending` : un essai a échoué ou la remise est différée, `next_attempt_at` dit quand la reprendre. L'absence de ligne vaut « jamais essayé ».
+
+Must not:
+  Poser une relation ou une clé étrangère vers `miryad_events`. Contenir de logique.
+
+Depends on:
+  ./migration.sdd, @sea_orm.
+
+Tasks:
+  [x] Tests d'abord (un par `Scenario`, `MockDatabase`), puis ./delivery.rs.
+      Validé 2026-11-25 — synthèse validateur au vert : clé composite `event_id`+`consumer` sans
+      auto_increment prouvée, trois colonnes exactes et table `miryad_event_deliveries`, batteries
+      ciblées vertes.
+      Arbitré 2026-11-26 (développeur principal), traité par la retouche du lot 1 (./mod.sdd, `Tasks`) : Défaut cosmétique relevé par le validateur : le bloc de doc de module est dupliqué en tête de
+          ./delivery.rs (deux formulations côte à côte). Choix provisoire : purge à la prochaine main sur
+          le fichier, sans commit dédié.
+  [x] Lot correctif C1, case 9 (2026-11-26) : après la case 8. Tests d'abord, puis ./delivery.rs ; adapter **au minimum** /src/events/dispatch.rs (modifiable pour cette case) pour que la crate compile : une remise réussie écrit `state = delivered`, comportement inchangé par ailleurs.
+    Validé 2026-11-26 (synthèse validator PASS : Model six colonnes conforme à l'@Exposes, constantes @STATE_* verrouillées, aucune FK ni logique ; dispatch.rs retouché +10/−1 dans la seule branche de succès — @STATE_DELIVERED, `settled_at` posé, `attempts` 1, `next_attempt_at` à l'instant (choix minimal consigné, vrai suivi = case 14) — échec inchangé ; purge du doc dupliqué conforme à l'arbitrage consigné ; miroir DDL PG du test d'intégration aligné colonne par colonne sur la case 8 ; fmt + tests + clippy `-D warnings` verts sur `events`, défaut, `--all-features`).
+      Ratifié 2026-11-27 (développeur principal) : Le validator : /tests/events_dispatch.rs retouché (colonnes du miroir et de la fixture) sans être nommé par la ligne de tâche — adaptation inévitable pour compiler, dans le @Can modify de ./dispatch.sdd. Choix provisoire : conserver. Les deux @#[allow(dead_code)] de @STATE_PENDING/@STATE_ABANDONED devront disparaître quand la case 14 les lira. Choix provisoire confirmé.
+
+Done when:
+  Les `Scenario` sont verts sur `events` et `--all-features` ; la spec est relue et approuvée avant ./delivery.rs.
+
+Scenario: la clé primaire est composite
+  Given `PrimaryKey`
+  When ses colonnes sont listées
+  Then elles sont `event_id` puis `consumer`
+
+Scenario: le modèle mappe les six colonnes
+  Given `Entity`
+  When ses colonnes sont listées
+  Then `event_id`, `consumer`, `state`, `attempts`, `next_attempt_at`, `settled_at`, table `miryad_event_deliveries`

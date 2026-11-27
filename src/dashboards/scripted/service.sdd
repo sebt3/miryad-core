@@ -1,0 +1,114 @@
+Spec: service — exécution d'un widget scripté d'un tableau stocké
+
+Platform: Rust/miryad-core/lib — SeaORM, tokio ; features `dashboards` et `lymaille`
+
+Purpose:
+  Le service de widget scripté (DSD `miryad-core/dashboards`, `FR-7`, `FR-8`, `FR-11`) : à partir d'un tableau stocké et d'un identifiant de widget, il **relit le script dans la définition du spectateur** (jamais fourni par
+    l'appelant), le fait exécuter sous l'identité du spectateur dans le contexte que l'hôte résout depuis le `screen`, valide la sortie, la met en cache et rend un `WidgetRun`. L'hôte garde la route, la traduction d'un
+    nom d'écran en contexte de script (`ScreenContext`), la politique de durée de vie par défaut et les plafonds (DSD `DEC-4`). L'interruption par l'utilisateur est l'**abandon** de l'appel (le futur est lâché) : le cache annule
+    le jeton quand le dernier demandeur a abandonné (./cache.sdd). Portage de `app/src/widgets/{run,runtime}.rs` de `vanyline`, sans la route ni le choix de contexte de domaine. Fichier neuf.
+
+Owns:
+  ./service.rs
+
+References:
+  /dsd/miryad-core/dashboards.md — `FR-7`, `FR-8`, `FR-11`, `DEC-1`, `DEC-4`, `AC-6`, `AC-7`
+  ./cache.sdd — `WidgetCache`, `CacheKey`, `Entry`, `Clock` ; ./executor.sdd — `ScriptExecutor` ; ../output.sdd — `validate_output` ; ../entity.sdd — le tableau stocké ; ../model.sdd — `WidgetOutput`
+  ../error.sdd — `DashboardsFailure`, `WidgetNotFound` (`016`), `NoContext` (`025`)
+  /tests/dashboards_config.rs — binaire de scénarios à cellule posée (propriété `../config.sdd`, protocole d'extension consigné dans son en-tête) pour les scénarios qui exigent la config posée
+  `vanyline` `app/src/widgets/run.sdd` — spec portée (relecture du script côté serveur, widget introuvable sans distinction, états)
+
+Exposes:
+  `WidgetViewer` — `pub struct { owner_id: i32, subject: String }` : l'identité du spectateur, **fournie par l'hôte** (la crate n'infère rien) ; `owner_id` borne la lecture du tableau (`OwnerOnly`), `subject` est l'identité de
+    `lymaille` sous laquelle le script s'exécute.
+  `ScreenContext` — `pub trait` (`Send + Sync + 'static`) : `fn context_for(&self, screen: &str) -> Option<String>` — le contexte de script (`G_…`, `H_…`) d'un écran ; `None` si l'écran n'en a pas (DSD `DEC-1`).
+  `WidgetServiceOptions` — `pub struct { default_ttl_secs: u64 }`, `Default` = `3600` : la politique de durée de vie quand `config.ttl_secs` est absent (DSD `FR-8`, politique de l'hôte).
+  `WidgetRun` — `pub struct { output: WidgetOutput, computed_at: String (RFC 3339), duration_ms: u64, cached: bool }` ; `Clone`, `Debug`, `Serialize`, `ts_rs::TS`.
+  `WidgetService` — `pub struct`, `Clone` (`Arc` internes), `WidgetService::new(executor: Arc<dyn ScriptExecutor>, cache: Arc<dyn WidgetCache>, contexts: Arc<dyn ScreenContext>, options: WidgetServiceOptions, clock: Clock) -> Self`.
+  `WidgetService::execute<C: ConnectionTrait>(&self, db: &C, viewer: &WidgetViewer, dashboard_id: i32, widget_id: &str, refresh: bool) -> Result<WidgetRun, DashboardsFailure>`.
+
+Must:
+  `execute` : (1) lit la ligne `id = dashboard_id AND owner_id = viewer.owner_id` — absente, ou d'un autre propriétaire : `WidgetNotFound` (`016`), **sans distinction** ; (2) cherche le widget `widget_id` : absent, ou de type autre
+    que `scripted` : `WidgetNotFound` ; (3) relit `script` et `ttl_secs` de sa `config` (chaîne non vide, entier positif ou nul ; sinon `ConfigInvalid` `007`, défense en profondeur) ; (4) résout le contexte par
+    `ScreenContext::context_for(screen)` : `None` → `NoContext` (`025`) ; (5) construit la `CacheKey` (`subject`, contexte, tableau, widget, empreinte du script) ; (6) appelle `WidgetCache::get_or_compute` avec `ttl_secs` (celui de
+    la config, sinon `default_ttl_secs`) et `refresh` ; le calcul exécute `ScriptExecutor::execute`, mesure la durée par `Clock`, valide la sortie par `validate_output` (`021` si hors contrat) et rend l'`Entry` ; (7) rend le
+    `WidgetRun` (`computed_at` en RFC 3339 UTC).
+  Ne jamais exécuter un script fourni par l'appelant : la signature n'en porte aucun. Ne jamais mettre en cache une sortie invalide ni une erreur.
+  Abandon : lâcher le futur de `execute` abandonne l'attente de ce demandeur ; il n'interrompt pas les autres demandeurs de la même clé (./cache.sdd).
+  Une erreur d'exécution est un résultat (`DashboardsFailure::Invalid(017..025)`), pas une panne du service ; un `DbErr` traverse par `DashboardsFailure::Db`.
+
+Must not:
+  Lire un tableau sans filtrer sur `owner_id`. Exécuter un widget d'un type autre que `scripted`. Choisir un contexte de script ou un identifiant d'écran : c'est `ScreenContext`, à l'hôte. Fournir une route.
+
+Raises:
+  `DashboardsFailure::Invalid` : `007`, `016`, `017`..`025` ; `DashboardsFailure::Db` : tout `DbErr`.
+
+Depends on:
+  ./cache.sdd, ./executor.sdd, ../output.sdd, ../entity.sdd, ../model.sdd, ../error.sdd, @sea_orm, @chrono, @serde.
+
+Tasks:
+  [x] Tests d'abord (un par `Scenario` ; exécuteur et cache factices injectés, base `MockDatabase` ; la configuration de ../config.sdd en processus dédié, `/tests/dashboards_config.rs` rattaché à ../config.sdd), puis ./service.rs.
+    Validé 2026-11-25 — les huit Scenario sont couverts : cinq inline dans ./service.rs
+    (« le script n'est jamais fourni par l'appelant », « un tableau d'un autre propriétaire… »,
+    « un écran sans contexte de script… », « la durée de vie vient de la config… », « modifier le
+    script change la clé de cache »), trois dans /tests/dashboards_config.rs sous
+    `cfg(feature = "lymaille")` car ils atteignent `validate_output` et donc la cellule posée
+    (« un widget scripté s'exécute et rend sa sortie », « une sortie hors contrat… », « l'abandon
+    d'un demandeur… »). Batterie ciblée verte (fmt, `dashboards,lymaille`, `dashboards` seul,
+    défaut, `--all-features` — tests et clippy `-D warnings` un build à la fois) ; synthèse
+    validator à relancer par l'orchestrateur avant clôture définitive.
+    Ratifié 2026-11-26 (développeur principal) : L'empreinte `script_hash` de la `CacheKey` n'est pas contractée par ./cache.sdd (seule sa
+        variation l'est) : choix du hasheur standard de la bibliothèque std (`DefaultHasher`,
+        stabilité intra-processus seulement — le cache n'est jamais persisté, ./cache.sdd `Must
+        not`). Options : fnv ou sha2 (déjà au graphe par `db`) si une stabilité inter-processus
+        devient un jour requise. Recommandation : conserver tant que le cache reste mémoire pure.
+    [x] La citation de /tests/dashboards_config.rs en `References` de cette spec, restée à la main
+        du `spec-dd` : ajoutée le 2026-11-25 (binaire à propriétaire unique `../config.sdd`,
+        protocole d'extension de son en-tête).
+    Ratifié 2026-11-26 (développeur principal) : Le fil de « l'abandon d'un demandeur » exerce l'abandon par `select!` puis abandon du futur
+        épinglé (le Scenario ne dit pas comment l'hôte abandonne) ; le cache garantit que
+        l'inscription est retirée au drop du futur d'attente, quelle que soit la voie d'abandon.
+        Recommandation : conserver ce fil, borné par garde-fou de 30 s côté test.
+
+Done when:
+  Les `Scenario` sont verts sur `dashboards,lymaille` et `--all-features` ; la spec est relue et approuvée avant ./service.rs.
+
+Scenario: un widget scripté s'exécute et rend sa sortie
+  Given un tableau du spectateur avec un widget `scripted` `{script: "…"}`, un exécuteur factice qui rend `{type: "bar", config: {data: []}}` et un contexte `G_home`
+  When `execute(db, viewer, id, "w1", false)` est appelée
+  Then le `WidgetRun` porte `output.type = "bar"`, `cached` faux, `computed_at` RFC 3339 ; l'exécuteur a reçu le sujet du spectateur, le contexte `G_home` et le script de la ligne
+
+Scenario: le script n'est jamais fourni par l'appelant
+  Given la signature de `execute`
+  When elle est lue
+  Then aucun paramètre ne porte de script ; le script exécuté est toujours celui de la définition stockée
+
+Scenario: un tableau d'un autre propriétaire est introuvable, sans distinction
+  Given un tableau du propriétaire 2 et un spectateur de propriétaire 1
+  When `execute` est appelée dessus, puis sur un identifiant inexistant, puis sur un widget `markdown`
+  Then les trois rendent `WidgetNotFound` (`016`)
+
+Scenario: un écran sans contexte de script est refusé
+  Given un `ScreenContext` qui rend `None` pour l'écran du tableau
+  When `execute` est appelée
+  Then `NoContext` (`025`), l'exécuteur n'est pas appelé
+
+Scenario: une sortie hors contrat est refusée et jamais mise en cache
+  Given un exécuteur qui rend `{type: "markdown", config: {text: "x"}}`
+  When `execute` est appelée deux fois
+  Then les deux rendent `OutputInvalid` (`021`) et l'exécuteur est appelé deux fois
+
+Scenario: la durée de vie vient de la config, sinon de l'hôte
+  Given un widget `ttl_secs: 60` et un autre sans `ttl_secs`, avec `default_ttl_secs = 3600`
+  When `execute` est appelée sur chacun
+  Then le cache reçoit `60` pour le premier et `3600` pour le second
+
+Scenario: modifier le script change la clé de cache
+  Given deux appels sur le même widget dont le script a changé entre eux
+  When les `CacheKey` reçues par le cache sont comparées
+  Then leurs `script_hash` diffèrent
+
+Scenario: l'abandon d'un demandeur ne laisse pas d'entrée
+  Given un exécuteur lent et un unique demandeur qui lâche le futur de `execute`
+  When l'exécuteur s'achève
+  Then aucune entrée n'est en cache et l'appel suivant recalcule

@@ -1,0 +1,99 @@
+Spec: config — configuration du journal d'événements par cellule de processus
+
+Platform: Rust/miryad-core/lib — `std::sync::OnceLock` ; feature `events`
+
+Purpose:
+  L'hôte configure le journal **une fois** au démarrage (DSD `miryad-core/events`, `FR-1`, `FR-3`, `FR-4`, `FR-5`) : les types d'événement que les émetteurs déclarent, les consommateurs à qui le dispatcher remet, les bornes. Même mécanisme que
+    `../dashboards/config.sdd` (cellule `OnceLock`, `configure_policy` de `workflow` en précédent) : l'émission est une fonction de bibliothèque sans état. Fichier neuf.
+
+Owns:
+  ./config.rs
+
+Can modify:
+  /tests/events_config.rs
+
+References:
+  /dsd/miryad-core/events.md — `FR-1`, `FR-3`, `FR-4`, `FR-5`, `DEC-2`, `OI-2`
+  ../dashboards/config.sdd — précédent exact ; ./model.sdd — `validate_kind_name` ; ./dispatch.sdd — `EventConsumer` ; ./error.sdd — `NotConfigured` (`005`), `AlreadyConfigured` (`006`), `InvalidRegistration` (`007`)
+
+Exposes:
+  `EventLimits` — `pub struct { max_payload_bytes: usize, batch_size: i64, retention_secs: i64, tick_secs: u64, max_attempts: i32, retry_base_secs: i64, retry_max_secs: i64 }`, `Default` = `16_384`, `50`, `604_800` (7 jours, **ASSUMPTION** : DSD `OI-2` à confirmer), `5`, `48`, `5`, `3_600` (DSD `DEC-3`) ; `Clone`, `Copy`, `Debug`, `PartialEq`, `Eq`.
+  `EventKinds` — `pub struct`, `Clone`, `Default` vide : `register(&mut self, name: &str, description: &str) -> Result<(), EventsError>` (`InvalidRegistration` `007` si le nom viole `validate_kind_name`, est déjà pris, ou si la description
+    dépasse 200 octets) ; `contains(&self, name: &str) -> bool` ; `names(&self) -> Vec<&str>` (alphabétique).
+  Amendement 2026-11-26 (DSD `FR-6`, `FR-8`) : `EventKinds::register_with_audience(&mut self, name, description, audience: Arc<dyn Audience>)` — mêmes refus que `register`, qui déclare un type **sans** règle ; `pub(crate) fn audience(&self, name) -> Option<&Arc<dyn Audience>>` ;
+    `Debug` d'`EventKinds` manuel (noms seulement). `EventsConfig::with_run_events(self, db: DatabaseConnection) -> Result<Self, EventsError>` déclare `RUN_FINISHED_KIND` avec la règle de ./run_finished.sdd et retient la connexion (`007` si le type est déjà déclaré) ;
+    `pub(crate) fn run_db(&self) -> Option<&DatabaseConnection>`.
+  `EventsConfig` — `pub struct`, champs privés, `EventsConfig::new(kinds: EventKinds) -> Self` puis `with_consumer(self, consumer: Arc<dyn EventConsumer>) -> Result<Self, EventsError>` (`007` si le nom du consommateur est mal formé — `[a-z0-9-]`, 1 à 64 octets — ou déjà
+    pris) et `with_limits(self, EventLimits) -> Self` (`#[must_use]`). `Clone`, `Debug` manuel. Accesseurs `pub(crate)` : `kinds()`, `consumers()`, `limits()`.
+  `configure(config: EventsConfig) -> Result<(), EventsError>` — pose la cellule ; un second appel rend `AlreadyConfigured` (`006`) et ne change rien. `pub(crate) fn current() -> Result<&'static EventsConfig, EventsError>` — `NotConfigured` (`005`) avant.
+
+Must:
+  Ne poser aucun défaut implicite avant `configure` : une émission ou un dispatch avant configuration est une erreur typée. Un registre de types vide est légal (aucune émission ne passera).
+  La `description` d'un type est validée (200 octets au plus) et **non conservée** : aucun lecteur n'est contracté (arbitré 2026-11-27).
+  Rendre `names()` triés et sans doublon. `with_limits` ne valide rien ; `configure` rend `InvalidRegistration` si `batch_size <= 0`, `retention_secs <= 0`, `tick_secs == 0`, `max_payload_bytes == 0`, `max_attempts <= 0`, `retry_base_secs <= 0` ou `retry_max_secs < retry_base_secs`.
+
+Must not:
+  Lire l'environnement du processus. Construire un consommateur : l'hôte les fournit.
+
+Depends on:
+  ./model.sdd, ./dispatch.sdd (`EventConsumer`), ./error.sdd, @std::sync::OnceLock.
+
+Tasks:
+  [x] Tests d'abord, **dans un processus de test dédié** pour la cellule (`/tests/events_config.rs`, mécanisme de `/tests/workflow_policy.rs`), puis ./config.rs. Les scénarios qui ne posent pas la cellule restent des tests unitaires.
+    Validé 2026-11-25 — synthèse validateur au vert : les cinq `Scenario` prouvés énoncé par énoncé
+    (dont les quatre cas de bornes invalides du `Must` et la cellule vide vérifiée par `current()`),
+    `names()` triées sans doublon, `Debug` sans registre ni consommateurs, un seul `#[test]` poseur
+    dans le binaire dédié, batteries ciblées vertes.
+    Note de graphe vérifiée avant cycle : `events = ["workflow"]` suffit — le dispatch est **au polling**
+    (`poll_ms` de cette spec), aucun `LISTEN`/`pg_notify` n'est contracté par config.sdd ni dispatch.sdd ;
+    `sqlx-postgres` n'entre pas dans le graphe `events` et le contrôle de `tooling.sdd` reste valable tel quel.
+    Soldé de fait, constaté le 2026-11-26 : **Amorce de `./dispatch.rs`** : `Depends on` exige `EventConsumer` et le fichier n'existait pas —
+    une amorce portant le trait seul, recopié de l'`Exposes` de ./dispatch.sdd, a été posée (plus la ligne
+    `pub mod dispatch;` de `./mod.sdd`) pour que `./config.rs` compile. Choix provisoire : le cycle de
+    ./dispatch.sdd complète le fichier sur place, le trait n'a pas à bouger. Options : amorce (retenu, seul
+    voie qui compile sans élargir le contrat) ; attendre le cycle de ./dispatch.sdd (bloque config.sdd) ;
+    redéclarer le trait dans ./config.rs (contredit l'`Owns` de ./dispatch.sdd). Recommandation : valoir
+    l'amorce comme dépendance due, et la consigner dans ./dispatch.sdd à son cycle.
+    Arbitré 2026-11-26 (développeur principal), inscrit au contrat : **Description de type au-delà de 200 octets** : l'`Exposes` énonce la borne sans dire si elle est
+    truncée ou refusée. Choix provisoire : refus `InvalidRegistration` (`007`), comme le nom — cohérent avec
+    « aucune valeur implicite » du module ; l'autre option (troncature silencieuse, patron `error.rs`) est
+    recommandée seulement si une description longue doit survivre.
+  [x] Lot correctif C1, case 13 (2026-11-26) : après la case 12. Tests d'abord, puis ./config.rs et `audience_of` avec ses deux `Scenario` dans /src/events/audience.rs ; `with_run_events` et `run_db` sont hors de cette case (case 15). Adapter les littéraux `EventLimits` des tests. /src/events/audience.rs et /tests/events_dispatch.rs modifiables pour cette case.
+    Validé 2026-11-26 (synthèse validator PASS après un FAIL — un @#[allow(dead_code)] superflu retiré : bornes `max_attempts`/`retry_base_secs`/`retry_max_secs` au @Default et au refus de `configure`, @register_with_audience et @audience conformes, @Debug manuel noms seulement, @audience_of vide sans requête et @DbErr nu, les deux `Scenario` d'./audience.sdd assertés, @with_run_events absent comme prescrit ; fmt + tests + clippy `-D warnings` verts sur `events`, défaut, `--all-features`).
+      Soldé 2026-11-27 (développeur principal) : Le validator : le champ `description` d'@EntreeType est consigné mais lu par aucun code et contracté par aucune spec (son @#[allow(dead_code)] cite un appelant que ./dispatch.sdd ne prévoit pas). Options : (a) le conserver en attente d'une destination contractuelle (retenu) ; (b) retirer le champ, `register` ne faisant que valider. Choix provisoire : (a), le commentaire de l'allow dit « lecteur à venir ».
+      Arbitré 2026-11-27 (développeur principal) : option (b), le champ est retiré, voir la case C2-5.
+  [ ] Lot correctif C2, case 5 (2026-11-27) : retirer le champ `description` d'@EntreeType et son `allow(dead_code)` dans ./config.rs. Signatures publiques inchangées, refus au-delà de 200 octets inchangé. Aucun test nouveau : les tests existants,
+    inchangés, prouvent le comportement ; clippy `-D warnings` sur `events`, `triggers`, défaut et `--all-features` prouve qu'aucun `allow` ne manque.
+
+Done when:
+  Les `Scenario` sont verts sur `events` et `--all-features` ; la spec est relue et approuvée avant ./config.rs.
+
+Scenario: un type s'enregistre une fois et se valide
+  Given un `EventKinds` vide
+  When `register("feeds.entry.created", "…")` est appelé deux fois, puis `register("Feeds", "")`
+  Then le premier réussit, les deux autres rendent `InvalidRegistration`, et `contains("feeds.entry.created")` est vrai
+
+Scenario: un consommateur mal nommé ou dupliqué est refusé
+  Given deux consommateurs nommés `triggers`, un nommé `Bad Name`
+  When `with_consumer` est appelé pour chacun
+  Then le premier réussit, les deux autres rendent `InvalidRegistration`
+
+Scenario: les bornes par défaut sont celles du DSD
+  Given `EventLimits::default()`
+  When ses champs sont lus
+  Then `max_payload_bytes` vaut 16 384, `batch_size` 50, `retention_secs` 604 800, `tick_secs` 5, `max_attempts` 48, `retry_base_secs` 5, `retry_max_secs` 3 600
+
+Scenario: une borne invalide fait échouer configure
+  Given une configuration dont `batch_size` vaut 0, puis une dont `tick_secs` vaut 0
+  When `configure` est appelée sur chacune
+  Then les deux rendent `InvalidRegistration` et la cellule reste vide
+
+Scenario: une configuration se pose une fois (processus dédié)
+  Given un processus dédié
+  When `configure` est appelée, puis `current()`, puis `configure` de nouveau
+  Then `Ok`, la config posée, `AlreadyConfigured` ; avant tout appel, `current()` rendait `NotConfigured`
+
+Scenario: les événements de run se déclarent avec leur audience
+  Given une configuration neuve
+  When `with_run_events` est appelée, puis une seconde fois sur le résultat
+  Then la première déclare `workflow.run.finished` avec une règle et retient la connexion, la seconde rend `InvalidRegistration`

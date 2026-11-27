@@ -56,6 +56,7 @@ Depends on:
 
 Exposes:
   `CallerPrincipal`, `Identity::{new, resolve}`, `caller_of`, `ADMIN_ONLY_MODULES`, `IdKind`, `classify`, `check_write`, `check_grants`
+  **Amendement 2026-11-24 (DSD `miryad-core/triggers#DEC-3`)** : `Identity::resolve(subject)` refuse `users::user::SYSTEM_SUBJECT` par `UnknownSubject` **avant** toute requête : un run interne ne peut ni emprunter les droits d'un utilisateur ni en avoir de propres ; le kind `subagent` et les modules d'hôte, qui résolvent par `Identity`, le refusent donc sans changement de leur propre spec.
 
 Tasks:
   [x] Réalignement R5 (DSD `DEC-27`, 2026-11-03) : spec amendée le 2026-11-03 (variante `IdKind::Host`, préfixe `H_`, refus d'écriture, `Scenario` ci-dessous),
@@ -93,6 +94,16 @@ Tasks:
     Arbitré (2026-11-23, développeur principal) : le test est corrigé par la tâche ci-dessous ; rien touché dans le lot de migration.
 
   [ ] Test `admin_only_modules_has_a_single_declaration` (arbitré le 2026-11-23, constat du validator E1 de la migration `lymaille` 0.4.0) : retirer `src/lymaille/definitions/private_agent.rs` de la liste des consommateurs qui « importent et emploient » `ADMIN_ONLY_MODULES` — depuis le retrait du contrôle dans les hooks (DEC-32), ce fichier ne nomme plus la constante que dans un doc-comment, et le test ne passe que par cette ligne de doc ; la liste passe de cinq à **quatre** consommateurs (`assemble.rs`, `activation.rs`, `subagent_step.rs`, `private_toolset.rs`), le doc-comment du test est aligné. Test seul, aucun changement de production ; rouge d'abord impossible (le test est vert par accident) : la preuve est que le test reste vert **et** échoue si on retire `ADMIN_ONLY_MODULES` de `private_toolset.rs` (mutation à jeter). Fichier : ./identity.rs (`mod tests` seul).
+  [x] Amendement 2026-11-24 (`SYSTEM_SUBJECT`) : tests d'abord (`resolve("miryad:system")` rend `UnknownSubject` sans requête, même si une ligne portant ce `subject` existait), puis ./identity.rs. Dépend de ../users/user.sdd.
+    Validé 2026-11-25 (synthèse validateur au vert) : deux tests d'abord rouges constatés —
+    `resolve_system_subject_is_refused_without_any_statement` (MockDatabase sans résultat préparé : seul un chemin **sans aucun SELECT**
+    rend `UnknownSubject` là où le `SELECT` eût tourné en `Store` ; preuve complémentaire par `into_transaction_log` vide, pattern de
+    ./../users/membership.rs) et `resolve_system_subject_is_refused_even_if_a_row_exists` (ligne posée en force par `ActiveModel` —
+    `resolve_user` la refuse depuis l'amendement de ../users/user.sdd — jamais un principal). Garde posé en tête de `caller_of`, corps de
+    `resolve` : les hooks (`ConnectionTrait` générique) et le kind `subagent` héritent du refus sans changement de leur spec.
+    Combinaison `lymaille` : tests 17 suites vertes (dont `lymaille::identity` 12/12), clippy `--all-targets -D warnings` sans warning ;
+    `--all-features` 1880 tests verts, clippy `--all-features --all-targets -D warnings` sans warning, fmt propre.
+
 Done when:
   Les `Scenario` sont verts sous `lymaille` ; la spec est relue et approuvée avant ./identity.rs.
 
