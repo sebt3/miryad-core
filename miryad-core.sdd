@@ -336,7 +336,8 @@ Tasks:
       Retouches (case « Retouche du lot 1 ») : 23 [x] ./src/events/dispatch.sdd · 24 [x] ./src/events/emit.sdd · 25 [x] ./src/events/mod.sdd · 26 [x] ./src/triggers/mod.sdd
       27 [x] ./src/dashboards/mod.sdd · 28 [x] ./src/dashboards/registry.sdd · 29 [x] ./src/dashboards/validate.sdd
       30 [x] `CHANGELOG.md` : l'entrée 0.5.0 gagne les trois Solutions `dashboards`, `events`, `triggers` et les ruptures de ce lot (`HookError` non constructible par littéral, `RunInput.workflow`, `trigger_run_named`) ; README si une feature y manque.
-  [ ] Lot correctif C2 (2026-11-27, relecture du lot C1) — en tête du prochain lot, une case à la fois, dans cet ordre, mêmes règles de vérification que le lot C1.
+  [x] Lot correctif C2 (2026-11-27, relecture du lot C1) — en tête du prochain lot, une case à la fois, dans cet ordre, mêmes règles de vérification que le lot C1.
+    Validé 2026-11-27 (clôture : neuf cases closes une à une, validator au vert et un commit chacune ; batterie complète de ./tooling.sdd rejouée par le validator — 24 tests + 24 clippy @-D warnings + fmt + 13 contrôles @cargo tree + specdd lint, tout rc=0, aucun flaky constaté ; @MIRYAD_TEST_PG_URL non posée, scénarios @#[ignore] non dus).
       1 [x] ./src/events/run_finished.sdd (solde la case 15 de C1) · 2 [x] ./src/triggers/consumer.sdd (définition illisible) · 3 [x] ./src/triggers/consumer.sdd (cadence)
       4 [x] ./src/workflow/client.sdd (contrôles Unicode) · 5 annulée (la description d'un type est lue par `notifications`) · 6 [x] ./src/triggers/schedule.sdd (code `012`)
       Tests seuls : 7 [x] ./src/triggers/consumer.sdd · 8 [x] ./src/triggers/schedule.sdd · 9 [x] ./src/dashboards/scripted/cache.sdd
