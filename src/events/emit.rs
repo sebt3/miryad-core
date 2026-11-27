@@ -16,6 +16,7 @@ use sea_orm::EntityTrait;
 use sea_orm::NotSet;
 use sea_orm::sea_query::OnConflict;
 
+use super::config::EventsConfig;
 use super::config::current;
 use super::entity::ActiveModel;
 use super::entity::Column;
@@ -95,18 +96,35 @@ fn validate_dedup_key(dedup_key: &str) -> Result<(), EventsError> {
 /// jamais en erreur : la transaction de l'appelant reste utilisable après un conflit. Ne
 /// journalise que le type et la portée, au niveau `debug` — jamais la charge utile.
 ///
+/// [`emit_once`] est la lecture de [`current`] suivie de [`emit_once_avec`] : il n'existe
+/// qu'une écriture dédupliquée dans la crate (`./emit.sdd`, arbitrage du 2026-11-27 ;
+/// `./run_finished.sdd` est le second appelant, par la couture à configuration en paramètre).
+///
 /// # Errors
 ///
-/// Les mêmes rejets qu'[`emit`] : [`EventsError::NotConfigured`] (`005`),
-/// [`EventsError::UnknownKind`] (`001`), [`EventsError::InvalidScope`] (`004`) — portée
-/// invalide ou clé vide ou de plus de 255 octets — , [`EventsError::PayloadInvalid`] (`003`) ;
-/// tout autre `DbErr` nu par [`EventsFailure::Db`].
+/// Les mêmes rejets qu'[`emit`] : [`EventsError::NotConfigured`] (`005`, lu par [`emit_once`]
+/// depuis [`current`]), [`EventsError::UnknownKind`] (`001`), [`EventsError::InvalidScope`]
+/// (`004`) — portée invalide ou clé vide ou de plus de 255 octets — ,
+/// [`EventsError::PayloadInvalid`] (`003`) ; tout autre `DbErr` nu par [`EventsFailure::Db`].
 pub async fn emit_once<C: ConnectionTrait>(
     db: &C,
     event: NewEvent,
     dedup_key: &str,
 ) -> Result<bool, EventsFailure> {
     let config = current()?;
+    emit_once_avec(config, db, event, dedup_key).await
+}
+
+/// Le corps d'[`emit_once`], configuration en paramètre (`./emit.sdd`, `Exposes` amendé du
+/// 2026-11-27) : mêmes validations (2) à (4) dans le même ordre, même écriture, même trace —
+/// la lecture de [`current`] n'est pas d'ici. `emit_once` n'est que cette lecture suivie de
+/// cet appel.
+pub(crate) async fn emit_once_avec<C: ConnectionTrait>(
+    config: &EventsConfig,
+    db: &C,
+    event: NewEvent,
+    dedup_key: &str,
+) -> Result<bool, EventsFailure> {
     if !config.kinds().contains(&event.kind) {
         return Err(EventsFailure::Invalid(EventsError::UnknownKind {
             kind: event.kind,
