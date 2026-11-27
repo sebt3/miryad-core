@@ -384,7 +384,7 @@ mod tests {
 
     /// Scenario « up pose la table et les index » :
     /// `#[ignore]` faute de PostgreSQL (`MIRYAD_TEST_PG_URL`) ; rejouer avec
-    /// `MIRYAD_TEST_PG_URL=postgres://… cargo test --no-default-features --features triggers -- triggers::migration -- --ignored`.
+    /// `MIRYAD_TEST_PG_URL=postgres://… cargo test --no-default-features --features triggers -- --ignored triggers::migration`.
     #[tokio::test]
     #[ignore = "exige PostgreSQL (MIRYAD_TEST_PG_URL)"]
     async fn up_pose_la_table_et_les_index() {
@@ -496,7 +496,7 @@ mod tests {
     /// (trois colonnes, clé composite, index de service), puis son `down` la retire sans
     /// toucher `miryad_workflow_triggers`.
     /// `#[ignore]` faute de PostgreSQL (`MIRYAD_TEST_PG_URL`) ; rejouer avec
-    /// `MIRYAD_TEST_PG_URL=postgres://… cargo test --no-default-features --features triggers -- triggers::migration -- --ignored`.
+    /// `MIRYAD_TEST_PG_URL=postgres://… cargo test --no-default-features --features triggers -- --ignored triggers::migration`.
     #[tokio::test]
     #[ignore = "exige PostgreSQL (MIRYAD_TEST_PG_URL)"]
     async fn la_table_des_tirs_est_posee_et_defaite() {

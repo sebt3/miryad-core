@@ -27,8 +27,12 @@ use super::model::NewEvent;
 use super::model::validate_payload;
 use super::model::validate_scope;
 
-/// Longueur maximale d'une clé de déduplication : `varchar(255)` de la colonne `dedup_key`
-/// (`./entity.sdd`, `./migration.sdd`, amendement 2026-11-26).
+/// Longueur maximale d'une clé de déduplication, mesurée en **octets** : la colonne `dedup_key`
+/// est `varchar(255)` (`./entity.sdd`, `./migration.sdd`, amendement 2026-11-26) et PostgreSQL
+/// compte des **caractères** ; cette borne en octets est donc plus stricte que la colonne
+/// (255 octets UTF-8 font au plus 255 caractères). Rejet conservateur : une clé multioctet
+/// peut être refusée alors qu'elle tiendrait dans la colonne, mais aucune clé acceptée ici ne
+/// peut déborder la colonne.
 const MAX_DEDUP_KEY_BYTES: usize = 255;
 
 /// Écrit `event` dans `miryad_events` sur la connexion `db` — la transaction de
