@@ -15,6 +15,7 @@ use sea_orm::EntityTrait;
 use sea_orm::Order;
 use sea_orm::QueryFilter;
 use sea_orm::QueryOrder;
+use sea_orm::entity::prelude::DateTimeUtc;
 
 use super::config::TriggersConfig;
 use super::config::current;
@@ -187,10 +188,22 @@ pub(crate) async fn lancer_pour_evenement(
     Ok(Delivery::Done)
 }
 
+/// La décision de cadence, pure (`./consumer.sdd`, `Exposes`, arbitré 2026-11-27) : l'échéance
+/// `fired_at + CADENCE_SECS` si elle est **strictement postérieure** à `now`, `None` sinon — la
+/// comparaison porte sur les instants complets, jamais sur des secondes entières tronquées : un
+/// tir à `t.999` reste caduc jusqu'à `t + 10.999`, pas seulement jusqu'à `t + 10.000`. Une
+/// addition en dépassement d'intervalle (`checked_add_signed`) rend `None` : plus loin que la
+/// fin des instants, il n'y a rien à reporter.
+pub(crate) fn echeance_cadence(fired_at: DateTimeUtc, now: DateTimeUtc) -> Option<DateTimeUtc> {
+    chrono::TimeDelta::try_seconds(CADENCE_SECS)
+        .and_then(|delta| fired_at.checked_add_signed(delta))
+        .filter(|echeance| *echeance > now)
+}
+
 /// Le service d'une liaison candidate (`Exposes` (5)) : hors cadence, le tir direct ; sous
 /// cadence (`workflow.run.finished` seulement), une ligne `./firing.rs` (liaison, événement)
-/// existante veut dire « déjà servi » — liaison ignorée ; sinon, le dernier `fired_at` de la
-/// liaison plus récent que [`CADENCE_SECS`] la reporte à `fired_at + CADENCE_SECS` ; sinon tirer,
+/// existante veut dire « déjà servi » — liaison ignorée ; sinon, [`echeance_cadence`] sur le
+/// dernier `fired_at` de la liaison peut la reporter à `fired_at + CADENCE_SECS` ; sinon tirer,
 /// et au succès (accepté ou rejoué) insérer la ligne de tir. Les autres types ne lisent ni
 /// n'écrivent cette table.
 async fn servir_liaison(
@@ -218,14 +231,8 @@ async fn servir_liaison(
         .await
     {
         Ok(Some(dernier_tir)) => {
-            let age = chrono::Utc::now()
-                .timestamp()
-                .checked_sub(dernier_tir.fired_at.timestamp());
-            let echeance = chrono::TimeDelta::try_seconds(CADENCE_SECS)
-                .and_then(|delta| dernier_tir.fired_at.checked_add_signed(delta));
-            match (age, echeance) {
-                (Some(age), Some(echeance)) if age < CADENCE_SECS => return Tirage::Reporte(echeance),
-                _ => {}
+            if let Some(echeance) = echeance_cadence(dernier_tir.fired_at, chrono::Utc::now()) {
+                return Tirage::Reporte(echeance);
             }
         }
         Ok(None) => {}
@@ -291,6 +298,16 @@ async fn tirer_liaison(
             );
             return Tirage::Casse;
         }
+        Err(err) if super::schedule::definition_illisible(&err) => {
+            // Définition illisible : échec **permanent** (`010`) — rejouer ne lira rien de mieux
+            // (`./consumer.sdd`, `Exposes` (3)(4) ; classification de `./schedule.rs`).
+            tracing::error!(
+                binding = liaison.id,
+                code = TriggersError::DefinitionUnavailable.code(),
+                "trigger binding workflow definition is unreadable"
+            );
+            return Tirage::Casse;
+        }
         Err(err) => {
             tracing::error!(binding = liaison.id, %err, "trigger binding definition query failed");
             return Tirage::Retentable;
@@ -331,6 +348,7 @@ mod tests {
     use super::ERREUR_LANCEMENT;
     use super::ERREUR_SANS_CONFIGURATION;
     use super::TriggersConsumer;
+    use super::echeance_cadence;
     use super::lancer_pour_evenement;
     use crate::events::dispatch::Delivery;
     use crate::events::dispatch::EventConsumer;
@@ -877,6 +895,105 @@ mod tests {
         );
     }
 
+    /// Scenario « une définition illisible est une liaison cassée » (case C2-2) : deux liaisons
+    /// correspondantes, la lecture de définition de la première rendant successivement
+    /// `DbErr::Type`, `DbErr::Json`, `DbErr::TryIntoErr` — à chaque fois la seconde est lancée,
+    /// la première est journalisée (`010`) et le rendu est `Ok(Done)` : une définition illisible
+    /// est un échec permanent — la classification est celle de `./schedule.rs`
+    /// (`definition_illisible`), réutilisée.
+    #[tokio::test]
+    async fn scenario_une_definition_illisible_est_une_liaison_cassee() {
+        let stub = StubIngress::spawn(vec![accepted(), accepted()]);
+        for (i, panne) in [
+            sea_orm::DbErr::Type("colonne steps de type inattendu".to_string()),
+            sea_orm::DbErr::Json("steps : JSON illisible".to_string()),
+            sea_orm::DbErr::TryIntoErr {
+                from: "serde_json::Value",
+                into: "DagSteps",
+                source: Arc::new(std::io::Error::other("steps : conversion impossible")),
+            },
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let db = MockDatabase::new(DbBackend::Postgres)
+                .append_query_results(vec![vec![
+                    liaison(1, "feeds.entry.created", 11),
+                    liaison(2, "feeds.entry.created", 11),
+                ]])
+                .append_query_results(vec![vec![utilisateur(11, "s-ana")]])
+                .append_query_errors(vec![panne])
+                .append_query_results(vec![vec![utilisateur(11, "s-ana")]])
+                .append_query_results(vec![vec![definition_ligne(5, 11)]])
+                .into_connection();
+            let (_garde, traces) = capturer_traces();
+            let rendu = lancer_pour_evenement(
+                &db,
+                &config_vers(&stub.url),
+                Some(&config_events_avec_audience("feeds.entry.created", vec![11])),
+                &evenement(42, "feeds.entry.created", "feed/1", json!({})),
+            )
+            .await;
+            assert_eq!(
+                rendu,
+                Ok(Delivery::Done),
+                "cas {i} : une définition illisible est un échec permanent, la remise réussit"
+            );
+            let uris: Vec<String> = stub.requetes().into_iter().map(|(_, uri, _)| uri).collect();
+            assert_eq!(
+                uris.len(),
+                i + 1,
+                "cas {i} : une seule requête de plus part : {uris:?}"
+            );
+            assert!(
+                uris.last().is_some_and(|uri| uri.contains("trg-e2-42")),
+                "cas {i} : seule la seconde liaison est lancée : {uris:?}"
+            );
+            assert!(
+                traces
+                    .lignes()
+                    .iter()
+                    .any(|(niveau, ligne)| *niveau == tracing::Level::ERROR
+                        && ligne.contains("MRD-TRIGGERS-010")
+                        && ligne.contains("binding=1")),
+                "cas {i} : la liaison 1 est journalisée en 010 : {:?}",
+                traces.lignes()
+            );
+        }
+    }
+
+    /// Scenario « une panne à la lecture de la définition fait réessayer » (case C2-2) : un
+    /// `DbErr` de connexion (non imputable au décodage) est retentable — `Err` à message fixe,
+    /// aucun run lancé.
+    #[tokio::test]
+    async fn scenario_une_panne_a_la_lecture_de_la_definition_fait_reessayer() {
+        let stub = StubIngress::spawn(vec![accepted()]);
+        let db = MockDatabase::new(DbBackend::Postgres)
+            .append_query_results(vec![vec![liaison(3, "feeds.entry.created", 11)]])
+            .append_query_results(vec![vec![utilisateur(11, "s-ana")]])
+            .append_query_errors(vec![sea_orm::DbErr::Query(sea_orm::RuntimeErr::Internal(
+                "connexion à la base perdue".to_string(),
+            ))])
+            .into_connection();
+        let rendu = lancer_pour_evenement(
+            &db,
+            &config_vers(&stub.url),
+            Some(&config_events_avec_audience("feeds.entry.created", vec![11])),
+            &evenement(42, "feeds.entry.created", "feed/1", json!({})),
+        )
+        .await;
+        assert_eq!(
+            rendu.err().as_deref(),
+            Some(ERREUR_LANCEMENT),
+            "un `DbErr` de connexion est retentable : la remise sera rejouée"
+        );
+        assert!(
+            stub.requetes().is_empty(),
+            "aucun run n'est lancé : {:?}",
+            stub.requetes()
+        );
+    }
+
     /// Scenario « Restate injoignable fait réessayer la remise » : l'ingress est un port refusé —
     /// le rendu est l'`Err` à message fixe, nu, sans rien d'une réponse Restate.
     #[tokio::test]
@@ -1117,6 +1234,96 @@ mod tests {
         assert!(
             uris.first().is_some_and(|uri| uri.contains("trg-e2-42")),
             "la liaison 1, déjà servie pour cet événement, est ignorée : {uris:?}"
+        );
+    }
+
+    /// Scenario « la cadence compare des instants » (case C2-3) : un tir à 12:00:00.999 —
+    /// `echeance_cadence` appelée à 12:00:10.000 rend `Some(12:00:10.999)`, l'échéance
+    /// `fired_at + CADENCE_SECS` étant **strictement postérieure** à l'instant courant ; appelée à
+    /// 12:00:10.999 elle rend `None` — l'échéance n'est plus que contemporaine, la cadence est
+    /// écoulée. La comparaison porte sur les instants complets, jamais sur des secondes entières
+    /// tronquées (`./consumer.sdd`, `Exposes`).
+    #[test]
+    fn scenario_la_cadence_compare_des_instants() {
+        // Minuit de fixture (`instant_fixe`) à midi : 12:00:00 pile, auquel on ajoute les
+        // millisecondes du Scenario — le tir est à 12:00:00.999.
+        let midi = 1_763_942_400 + 43_200;
+        let tir =
+            chrono::DateTime::from_timestamp(midi, 999_000_000).expect("12:00:00.999 est un instant valide");
+        let echeance = chrono::TimeDelta::try_seconds(10).expect("10 s");
+        let a_dix_segondes_nettes =
+            chrono::DateTime::from_timestamp(midi + 10, 0).expect("12:00:10.000 est un instant valide");
+        let a_dix_segondes_et_999 = chrono::DateTime::from_timestamp(midi + 10, 999_000_000)
+            .expect("12:00:10.999 est un instant valide");
+        assert_eq!(
+            echeance_cadence(tir, a_dix_segondes_nettes),
+            Some(tir + echeance),
+            "à 12:00:10.000 l'échéance 12:00:10.999 est strictement postérieure : report"
+        );
+        assert_eq!(
+            echeance_cadence(tir, a_dix_segondes_et_999),
+            None,
+            "à 12:00:10.999 l'échéance n'est plus que contemporaine : la cadence est écoulée"
+        );
+    }
+
+    /// Scenario « un report prime sur un échec retentable » (case C2-7) : un événement
+    /// `workflow.run.finished`, une liaison cadencée (1) dont le dernier tir a 3 s — reportée à
+    /// `fired_at + CADENCE_SECS` — et une liaison libre (2) dont le lancement échoue de façon
+    /// retentable (ingress rejeté par une réponse 500). Le rendu est `Ok(Deferred)` à l'échéance
+    /// de la liaison cadencée, **jamais** `Err` : le report prime sur l'échec retentable, qui sera
+    /// rejoué avec lui sans essai compté (`./consumer.sdd`, `Exposes` (4)). L'échec de la liaison 2
+    /// est réel : sa requête est bien partie vers l'ingress (clé `trg-e2-42` au journal du stub).
+    #[tokio::test]
+    async fn scenario_un_report_prime_sur_un_echec_retentable() {
+        let stub = StubIngress::spawn(vec![ReponseStub {
+            statut: 500,
+            corps: "{\"detail\":\"ingress en échec\"}".to_string(),
+        }]);
+        let fired_at = chrono::Utc::now() - chrono::TimeDelta::try_seconds(3).expect("3 s");
+        let db = MockDatabase::new(DbBackend::Postgres)
+            .append_query_results(vec![vec![
+                liaison(1, crate::events::RUN_FINISHED_KIND, 11),
+                liaison(2, crate::events::RUN_FINISHED_KIND, 11),
+            ]])
+            // Liaison 1 : pas de ligne pour l'événement 42, dernier tir (événement 41) à −3 s.
+            .append_query_results(vec![Vec::<crate::triggers::firing::Model>::new()])
+            .append_query_results(vec![vec![tir(1, 41, fired_at)]])
+            // Liaison 1 reportée : aucune autre lecture. Liaison 2 : aucune ligne de tir, tir direct.
+            .append_query_results(vec![Vec::<crate::triggers::firing::Model>::new()])
+            .append_query_results(vec![Vec::<crate::triggers::firing::Model>::new()])
+            .append_query_results(vec![vec![utilisateur(11, "s-ana")]])
+            .append_query_results(vec![vec![definition_ligne(5, 11)]])
+            .into_connection();
+        let rendu = lancer_pour_evenement(
+            &db,
+            &config_vers(&stub.url),
+            Some(&config_events_avec_audience(
+                crate::events::RUN_FINISHED_KIND,
+                vec![11],
+            )),
+            &evenement(42, crate::events::RUN_FINISHED_KIND, "run/1", json!({})),
+        )
+        .await;
+        let attendu = fired_at + chrono::TimeDelta::try_seconds(super::CADENCE_SECS).expect("CADENCE_SECS");
+        assert!(
+            rendu.is_ok(),
+            "le report prime sur l'échec retentable, jamais `Err` : {rendu:?}"
+        );
+        assert_eq!(
+            rendu,
+            Ok(Delivery::Deferred { until: attendu }),
+            "reporté à l'échéance de la liaison cadencée (fired_at + CADENCE_SECS) : {rendu:?}"
+        );
+        let uris: Vec<String> = stub.requetes().into_iter().map(|(_, uri, _)| uri).collect();
+        assert_eq!(
+            uris.len(),
+            1,
+            "une seule tentative de lancement, celle de la liaison libre : {uris:?}"
+        );
+        assert!(
+            uris.first().is_some_and(|uri| uri.contains("trg-e2-42")),
+            "la liaison libre a bien tenté son tir, l'échec est réel : {uris:?}"
         );
     }
 

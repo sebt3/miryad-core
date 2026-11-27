@@ -1,0 +1,75 @@
+Spec: policy — règles de la garde réseau, URL et environnement
+
+Platform: Rust/miryad-core/lib — `std::net`, `ipnet` ; feature `feeds`
+
+Purpose:
+  Les règles **pures** de la garde réseau (DSD `miryad-core/feeds`, `FR-5`, `FR-10`, `DEC-2`, `DEC-6`) : quelle URL est acceptable, quelle adresse est joignable, quels plafonds, et ce que l'environnement remplace. Aucune entrée-sortie ; ./fetch.sdd les applique. Fichier neuf.
+
+Owns:
+  ./policy.rs
+
+References:
+  /dsd/miryad-core/feeds.md — `FR-5`, `FR-10`, `DEC-2`, `DEC-6`, `AC-5`, `AC-9` ; ./fetch.sdd, ./subscriptions.sdd — appelants ; ./error.sdd — `001`, `004`
+
+Exposes:
+  `pub use ipnet::IpNet;` — l'hôte construit les listes sans déclarer la dépendance.
+  `FeedsNetPolicy` — `pub struct { allowed_cidrs: Vec<ipnet::IpNet>, allowed_hosts: BTreeSet<String>, denied_cidrs: Vec<ipnet::IpNet>, max_bytes: usize, timeout_secs: u64, max_redirects: u8 }`, `Clone`, `Debug`, `PartialEq`, `Eq`.
+    `Default` : listes vides, `2_097_152`, `10`, `3`.
+  `FeedsNetPolicy::with_env(self, lookup: impl Fn(&str) -> Option<std::ffi::OsString>) -> Result<Self, FeedsError>` — applique les variables, puis valide.
+  `pub(crate) fn normalize_url(raw: &str) -> Result<reqwest::Url, FeedsError>`.
+  `pub(crate) fn address_allowed(policy: &FeedsNetPolicy, host: &str, address: IpAddr) -> bool`.
+
+Must:
+  Variables (`FR-10`) : `MIRYAD_FEEDS_ALLOWED_CIDRS`, `MIRYAD_FEEDS_ALLOWED_HOSTS`, `MIRYAD_FEEDS_DENIED_CIDRS` (listes séparées par des virgules, espaces autour ignorés), `MIRYAD_FEEDS_MAX_BYTES`, `MIRYAD_FEEDS_TIMEOUT_SECS`, `MIRYAD_FEEDS_MAX_REDIRECTS` (entiers décimaux).
+    Une variable posée **remplace** la valeur reçue ; absente, la valeur reçue reste. Une liste posée vide ou blanche vide la liste. Non Unicode, élément de liste vide ou illisible, entier illisible : `InvalidConfig(<nom de la variable>)`.
+  Après application, valider : `max_bytes` dans `1..=16_777_216`, `timeout_secs` dans `1..=300`, `max_redirects` au plus `10`, hôtes autorisés non vides sans `/` ni espace (comparés en minuscules). Sinon `InvalidConfig(<nom de la variable correspondante>)`.
+  `normalize_url` : analyse par `Url` ; accepte seulement `http` ou `https`, un hôte présent, ni nom d'utilisateur ni mot de passe, une forme normalisée de 2048 octets au plus ; retire le fragment ; ne touche ni au chemin ni à la requête. Sinon `InvalidUrl` (`001`).
+  `address_allowed`, dans cet ordre : (1) adresse dans `denied_cidrs` → faux ; (2) `host` (minuscules) dans `allowed_hosts` → vrai ; (3) adresse dans `allowed_cidrs` → vrai ; (4) sinon vrai si et seulement si l'adresse est **publique**.
+    Une adresse IPv4 portée par `::ffff:0:0/96` est d'abord ramenée à l'IPv4, pour les quatre étapes.
+  Non publique en IPv4 : `0.0.0.0/8`, `10.0.0.0/8`, `100.64.0.0/10`, `127.0.0.0/8`, `169.254.0.0/16`, `172.16.0.0/12`, `192.0.0.0/24`, `192.0.2.0/24`, `192.88.99.0/24`, `192.168.0.0/16`, `198.18.0.0/15`, `198.51.100.0/24`, `203.0.113.0/24`, `224.0.0.0/4`, `240.0.0.0/4`.
+  IPv6 : publique seulement dans `2000::/3`, hors `2001::/32`, `2001:db8::/32` et `3fff::/20`. Une adresse de `64:ff9b::/96` ou de `2002::/16` prend le verdict de l'IPv4 qu'elle embarque (à l'étape 4) ; tout le reste est non public.
+
+Must not:
+  Lire l'environnement du processus : `lookup` est le seul accès (les tests ne modifient jamais l'environnement, `unsafe` étant interdit). Résoudre un nom. Inclure une valeur de variable ou une URL dans une erreur ou une trace.
+
+Raises:
+  `FeedsError::InvalidUrl`, `FeedsError::InvalidConfig`.
+
+Depends on:
+  ./error.sdd, @ipnet, @reqwest::Url.
+
+Tasks:
+  [ ] Lot 2, case F5 : tests d'abord (un par `Scenario`), puis ./policy.rs ; déclarer `pub mod policy;` dans ./mod.rs.
+
+Done when:
+  Les `Scenario` sont verts sur `feeds` et `--all-features`.
+
+Scenario: le défaut est strict
+  Given `FeedsNetPolicy::default()`
+  When `address_allowed` reçoit une adresse de chaque plage non publique IPv4 et IPv6, puis `93.184.215.14` et `2606:2800:21f:cb07::1`
+  Then toutes les premières sont refusées, les deux dernières acceptées
+
+Scenario: les formes IPv6 d'une IPv4 privée ne contournent rien
+  Given la politique par défaut
+  When `::ffff:127.0.0.1`, `64:ff9b::a9fe:a9fe`, `2002:0a00:0001::` et `64:ff9b::5db8:d70e` sont jugées
+  Then les trois premières sont refusées, la dernière acceptée
+
+Scenario: autoriser et interdire ont un ordre
+  Given `allowed_cidrs` `10.0.0.0/8`, `allowed_hosts` `intra.test`, `denied_cidrs` `10.9.0.0/16` et `93.184.215.0/24`
+  When `10.1.2.3`, `192.168.1.1` pour `INTRA.test`, `192.168.1.1` pour un autre hôte, `10.9.0.1` pour `intra.test` et `93.184.215.14` sont jugées
+  Then vrai, vrai, faux, faux, faux
+
+Scenario: l'environnement remplace le montage
+  Given un montage autorisant `10.0.0.0/8` avec `max_bytes` 1000, et des variables posant `ALLOWED_CIDRS` à vide et `TIMEOUT_SECS` à `30`
+  When `with_env` est appliquée
+  Then la liste autorisée est vide, le délai vaut 30, `max_bytes` reste 1000
+
+Scenario: une variable illisible est refusée
+  Given tour à tour `MAX_BYTES=abc`, `MAX_BYTES=0`, `ALLOWED_CIDRS=10.0.0.0/8,,`, `DENIED_CIDRS=secret`, `ALLOWED_HOSTS=a/b` et une valeur non Unicode
+  When `with_env` est appliquée
+  Then `InvalidConfig` nommant la variable, sans sa valeur
+
+Scenario: une URL est normalisée ou refusée
+  Given `HTTPS://Example.COM:443/a?b=1#c`, puis `ftp://a/`, `file:///etc/passwd`, `http://user:pw@a/`, `pas une url` et une URL de plus de 2048 octets
+  When `normalize_url` est appelée
+  Then la première rend `https://example.com/a?b=1`, les autres `001`

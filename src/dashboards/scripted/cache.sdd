@@ -76,7 +76,8 @@ Tasks:
       Ratifié 2026-11-27 (développeur principal) : Le validator : la purge ne jouant qu'à l'insertion (lettre de l'amendement), un `ttl_secs == 0` qui ne calcule aucune entrée ne purge rien — conforme à « chaque insertion », mais des expirées peuvent persister entre deux insertions. Choix provisoire : conserver la lettre. Choix provisoire confirmé.
       Soldé 2026-11-27 (développeur principal) : Le validator (préexistant hors case) : le partage d'exécution « y compris `refresh` vrai » est prouvable par inspection mais n'a pas de test dédié. Un `Scenario` de verrouillage est à décider par le développeur principal, hors cette case.
       Arbitré 2026-11-27 (développeur principal) : `Scenario` ajouté, voir la case C2-9.
-  [ ] Lot correctif C2, case 9 (2026-11-27) : tests seuls (le `Scenario` « refresh rejoint une exécution en cours »), dans ./cache.rs `mod tests`. Verrou d'un comportement existant : vert d'emblée attendu ; un rouge arrête la case et pose la question.
+  [x] Lot correctif C2, case 9 (2026-11-27) : tests seuls (le `Scenario` « refresh rejoint une exécution en cours »), dans ./cache.rs `mod tests`. Verrou d'un comportement existant : vert d'emblée attendu ; un rouge arrête la case et pose la question.
+    Validé 2026-11-27 (synthèse validator PASS : @scenario_refresh_rejoint_une_execution_en_cours — interclassement verrou par inscription synchrone à l'appel et @Notify (aucune attente réelle), @count == 1 + @never == 0 + résultats égaux, @cached faux des deux côtés conforme au contrat @Fetched ; diff limité à @mod tests, production intacte ; stabilité mesurée 20/20 ; batterie ciblée dashboards,lymaille / --all-features / défaut + clippy @-D warnings + fmt + specdd lint verts).
 
 Done when:
   Les `Scenario` sont verts sur `dashboards,lymaille` et `--all-features`, sans attente réelle ; la spec est relue et approuvée avant ./cache.rs.

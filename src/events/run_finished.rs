@@ -10,23 +10,19 @@
 //! `OnceLock` de `./config.rs` n'intervient que dans [`emit_run_finished`].
 
 use async_trait::async_trait;
-use sea_orm::ActiveValue::NotSet;
-use sea_orm::ActiveValue::Set;
 use sea_orm::ColumnTrait;
 use sea_orm::DatabaseConnection;
 use sea_orm::DbErr;
 use sea_orm::EntityTrait;
 use sea_orm::QueryFilter;
-use sea_orm::sea_query::OnConflict;
 
 use super::audience::Audience;
 use super::config::EventsConfig;
 use super::config::current;
-use super::entity::ActiveModel;
-use super::entity::Column;
-use super::entity::Entity;
+use super::emit::emit_once_avec;
 use super::entity::Model as Event;
 use super::error::EventsFailure;
+use super::model::NewEvent;
 use crate::users::user;
 use crate::users::user::SYSTEM_SUBJECT;
 
@@ -80,14 +76,17 @@ pub(crate) async fn emit_run_finished(
 /// trace `debug` (`Must`). Sinon, une écriture à la clé `run-finished:{run_key}` (une seule
 /// par run, rejeu neutralisé), type [`RUN_FINISHED_KIND`], portée
 /// `workflow/{nom}/{succeeded|failed}` et charge utile du `Must` — ni sortie, ni variable,
-/// ni message d'erreur du run.
+/// ni message d'erreur du run — par [`emit_once_avec`] : l'unique écriture dédupliquée de la
+/// crate (`./emit.sdd`, arbitrage du 2026-11-27), validations (2) à (4) comprises.
+///
+/// Un rejet de validation (`EventsFailure::Invalid`) est déterministe : `tracing::warn!`
+/// (clé du run et code seulement, jamais la charge utile) puis `Ok(())` — l'appelant le
+/// retenterait indéfiniment (`Must` de ./`run_finished.sdd`). Un `EventsFailure::Db` est rendu
+/// tel quel, pour être retenté.
 ///
 /// # Errors
 ///
-/// Les erreurs d'écriture du journal ([`EventsFailure`]), comme `emit_once` de `./emit.sdd`
-/// dont la couture porte l'énoncé à l'identique (`ON CONFLICT (dedup_key) DO NOTHING`) : la
-/// couture ne lit jamais la cellule `OnceLock` (protocole de test des modules à cellule),
-/// alors que `emit_once` la lit avant d'écrire — question consignée au clos du cycle.
+/// [`EventsFailure::Db`] seulement : les rejets de validation du journal sont absorbés ici.
 pub(crate) async fn emit_run_finished_avec(
     config: Option<&EventsConfig>,
     run_key: &str,
@@ -95,7 +94,13 @@ pub(crate) async fn emit_run_finished_avec(
     succeeded: bool,
     trigger: Option<&str>,
 ) -> Result<(), EventsFailure> {
-    let Some(db) = config.and_then(EventsConfig::run_db) else {
+    // La porte du `Must` : pas de configuration, ou configuration sans `with_run_events` →
+    // `Ok(())` sans écriture, trace `debug`. Les deux cas se ressemblent, la trace aussi.
+    let Some(config) = config else {
+        tracing::debug!(run_key, "run finished event emission disabled");
+        return Ok(());
+    };
+    let Some(db) = config.run_db() else {
         tracing::debug!(run_key, "run finished event emission disabled");
         return Ok(());
     };
@@ -109,33 +114,26 @@ pub(crate) async fn emit_run_finished_avec(
         "outcome": outcome,
         "trigger": trigger,
     });
-    tracing::debug!(
-        kind = RUN_FINISHED_KIND,
-        scope = %scope,
-        "event accepted for emission"
-    );
-    // Énoncé à l'identique de `emit_once` de ./emit.rs — type déclaré par construction avec
-    // la connexion (`with_run_events`), portée et charge utile statiquement valides : seule
-    // l'écriture compte ici. La clause `ON CONFLICT (dedup_key) DO NOTHING` porte
-    // l'unicité par run (`Must`, DSD `events#FR-8`).
-    let line = ActiveModel {
-        id: NotSet,
-        kind: Set(RUN_FINISHED_KIND.to_owned()),
-        scope: Set(scope),
-        payload: Set(payload),
-        created_at: Set(chrono::Utc::now()),
-        dedup_key: Set(Some(format!("run-finished:{run_key}"))),
+    let event = NewEvent {
+        kind: RUN_FINISHED_KIND.to_owned(),
+        scope,
+        payload,
     };
-    match Entity::insert(line)
-        .on_conflict(OnConflict::column(Column::DedupKey).do_nothing().to_owned())
-        .exec(db)
-        .await
-    {
-        // Écrit, ou clé déjà présente (`RecordNotInserted` du jeu `RETURNING` vide sur
-        // conflit) : dans les deux cas le run a son unique événement.
-        Ok(_inserted) => Ok(()),
-        Err(DbErr::RecordNotInserted) => Ok(()),
-        Err(err) => Err(EventsFailure::Db(err)),
+    match emit_once_avec(config, db, event, &format!("run-finished:{run_key}")).await {
+        // Écrit, ou clé déjà présente (`RecordNotInserted` cartographié `false` par
+        // `emit_once_avec`) : dans les deux cas le run a son unique événement.
+        Ok(_written) => Ok(()),
+        Err(EventsFailure::Invalid(err)) => {
+            // Rejet déterministe : le propager priverait le run de son résultat (`Must`).
+            // Clé du run et code seulement, jamais la charge utile (`Must not`).
+            tracing::warn!(
+                run_key,
+                code = err.code(),
+                "run finished event rejected by validation"
+            );
+            Ok(())
+        }
+        Err(failure @ EventsFailure::Db(_)) => Err(failure),
     }
 }
 
@@ -146,12 +144,15 @@ mod tests {
     use super::emit_run_finished_avec;
     use crate::events::audience::Audience;
     use crate::events::config::EventKinds;
+    use crate::events::config::EventLimits;
     use crate::events::config::EventsConfig;
     use crate::events::entity::Model as Event;
+    use crate::events::error::EventsFailure;
     use crate::users::user;
     use crate::users::user::SYSTEM_SUBJECT;
     use sea_orm::DatabaseConnection;
     use sea_orm::DbBackend;
+    use sea_orm::DbErr;
     use sea_orm::MockDatabase;
     use sea_orm::Transaction;
     use serde_json::json;
@@ -433,5 +434,122 @@ mod tests {
             premiere.contains("miryad_users") && premiere.contains("'s-ana'"),
             "la première lecture cherche le subject du déclencheur : {premiere}"
         );
+    }
+
+    /// Une ligne `warn` porte la clé du run et le code donnés (couture de la case C2-1,
+    /// `Must` : « `tracing::warn!` (clé du run et code seulement) »).
+    fn warn_porte_cle_et_code(captured: &TracesCapturees, cle: &str, code: &str) -> String {
+        let trouvee = captured.lignes().into_iter().find(|(niveau, ligne)| {
+            *niveau == tracing::Level::WARN && ligne.contains(cle) && ligne.contains(code)
+        });
+        match trouvee {
+            Some((_, ligne)) => ligne,
+            None => panic!(
+                "un avertissement doit porter la clé du run {cle:?} et le code {code:?} : {:?}",
+                captured.lignes()
+            ),
+        }
+    }
+
+    /// L'avertissement ne porte pas la charge utile : aucune de ses clés, aucun de ses
+    /// délimiteurs JSON (`Must not` : « Journaliser la charge utile »).
+    fn avertissement_sans_charge_utile(ligne: &str) {
+        assert!(
+            !ligne.contains("outcome") && !ligne.contains('{') && !ligne.contains('}'),
+            "l'avertissement ne doit pas porter la charge utile : {ligne}"
+        );
+    }
+
+    /// Scenario « un rejet de validation ne bloque pas le run » (case C2-1) : dans la
+    /// configuration à événements de run, successivement (a) une borne `max_payload_bytes` de
+    /// 16 — la charge utile du `Must` déborde, `003` ; (b) un `workflow` de 300 octets — la
+    /// portée dépasse les 255 octets de `validate_scope`, `004` ; (c) une `run_key` de 250
+    /// octets — la clé `run-finished:…` fait 263 octets, plus de 255, `004`. À chaque fois
+    /// `Ok(())`, **aucune écriture**, et un `warn` porte la clé du run et le code, sans la
+    /// charge utile.
+    #[tokio::test]
+    async fn scenario_un_rejet_de_validation_ne_bloque_pas_le_run() {
+        let (_garde, traces) = capturer_traces();
+
+        // (a) borne `max_payload_bytes` à 16 : `PayloadInvalid` (`003`), portée et clé licites.
+        let db = MockDatabase::new(DbBackend::Postgres).into_connection();
+        let config = config_runs(db.clone()).with_limits(EventLimits {
+            max_payload_bytes: 16,
+            ..EventLimits::default()
+        });
+        let rendu = emit_run_finished_avec(
+            Some(&config),
+            "k-trop-grosse",
+            Some("deploy"),
+            true,
+            Some("s-ana"),
+        )
+        .await;
+        rendu.expect("(a) un rejet de validation ne bloque pas le run : `Ok(())` attendu");
+        drop(config);
+        let statements = enonces(db);
+        assert!(
+            statements.is_empty(),
+            "(a) aucune écriture sur un rejet : {statements:?}"
+        );
+        avertissement_sans_charge_utile(&warn_porte_cle_et_code(
+            &traces,
+            "k-trop-grosse",
+            "MRD-EVENTS-003",
+        ));
+
+        // (b) `workflow` de 300 octets : la portée franchit `SCOPE_MAX_BYTES` → `004`.
+        let db = MockDatabase::new(DbBackend::Postgres).into_connection();
+        let config = config_runs(db.clone());
+        let workflow_long = "w".repeat(300);
+        let rendu =
+            emit_run_finished_avec(Some(&config), "k-workflow-long", Some(&workflow_long), true, None).await;
+        rendu.expect("(b) un rejet de validation ne bloque pas le run : `Ok(())` attendu");
+        drop(config);
+        let statements = enonces(db);
+        assert!(
+            statements.is_empty(),
+            "(b) aucune écriture sur un rejet : {statements:?}"
+        );
+        let ligne = warn_porte_cle_et_code(&traces, "k-workflow-long", "MRD-EVENTS-004");
+        avertissement_sans_charge_utile(ligne.as_str());
+        assert!(
+            !ligne.contains(&workflow_long),
+            "la portée rejetée n'est pas journalisée : {ligne}"
+        );
+
+        // (c) `run_key` de 250 octets : la clé de déduplication fait 263 octets → `004`.
+        let db = MockDatabase::new(DbBackend::Postgres).into_connection();
+        let config = config_runs(db.clone());
+        let run_key_long = "r".repeat(250);
+        let rendu =
+            emit_run_finished_avec(Some(&config), &run_key_long, Some("deploy"), false, Some("s-ana")).await;
+        rendu.expect("(c) un rejet de validation ne bloque pas le run : `Ok(())` attendu");
+        drop(config);
+        let statements = enonces(db);
+        assert!(
+            statements.is_empty(),
+            "(c) aucune écriture sur un rejet : {statements:?}"
+        );
+        avertissement_sans_charge_utile(&warn_porte_cle_et_code(&traces, &run_key_long, "MRD-EVENTS-004"));
+    }
+
+    /// Scenario « une panne de base est rendue » (case C2-1) : `MockDatabase` dont l'écriture
+    /// `INSERT … RETURNING` échoue — la couture rend `EventsFailure::Db` tel quel, pour être
+    /// retentée par l'appelant (`Must`), sans le convertir en `Ok` ni le recoder.
+    #[tokio::test]
+    async fn scenario_une_panne_de_base_est_rendue() {
+        let db = MockDatabase::new(DbBackend::Postgres)
+            .append_query_errors([DbErr::Custom("écriture du journal simulée en échec".to_string())])
+            .into_connection();
+        let config = config_runs(db.clone());
+        let rendu =
+            emit_run_finished_avec(Some(&config), "k-panne", Some("deploy"), true, Some("s-ana")).await;
+        match rendu {
+            Err(EventsFailure::Db(_)) => {}
+            other => {
+                panic!("une panne d'écriture doit être rendue par `EventsFailure::Db`, rendu : {other:?}")
+            }
+        }
     }
 }

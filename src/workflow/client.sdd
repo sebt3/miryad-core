@@ -324,7 +324,7 @@ Tasks:
     case I8 ouverte dans ../lymaille/interactive/pg_relay.sdd).
     Arbitré 2026-11-23 (développeur principal) : le lien de `Predicate` vers `Predicate::validate` privé (./predicate.rs:40) est tracé dans ./predicate.sdd (case ouverte) ; la dette rustdoc du dépôt est consignée dans /tooling.sdd.
 
-  [ ] Politique d'échec `on_failure` (issue #26, arbitré le 2026-11-23, DSD `workflow` `FR-22`) : compléter les littéraux `StepDefinition { … }` de ./client.rs (code et `mod tests`) par `on_failure: OnFailure::default()` ; mécanique, aucun test nouveau (les tests existants du fichier, inchangés, prouvent la compilation et le comportement). Après ./definition.sdd (champ), même branche `feat/on-failure`, un seul commit vert à la fin. Fichier : ./client.rs seul.
+  [ ] Politique d'échec `on_failure` (issue #26, arbitré le 2026-11-23, DSD `workflow` `FR-22`) : compléter les littéraux `StepDefinition { … }` de ./client.rs (code et `mod tests`) par `on_failure: OnFailure::default()` ; mécanique, les tests existants du fichier, inchangés, prouvent la compilation et le comportement ; un seul test nouveau (arbitré 2026-11-27), celui du `Scenario` « la borne d'un nom de workflow est en octets », vert d'emblée attendu. Après ./definition.sdd (champ), même branche `feat/on-failure`, un seul commit vert à la fin. Fichier : ./client.rs seul.
   [x] Amendement 2026-11-24 (`trigger_run_keyed`, DSD `triggers#DEC-4`) : tests d'abord (clé valide rejouée → `already_accepted` vrai ; première émission → faux ; clé invalide refusée avant requête ; la fonction publique `trigger_run` refuse toujours une clé), puis ./client.rs.
     Validé 2026-11-25 (synthèse validateur au vert) : trois tests d'abord rouges constatés (E0425 sur `trigger_run_keyed` absent), puis
     verts — `trigger_run_keyed_rejoue_signale_already_accepted` (corps `status: PreviouslyAccepted`, même `invocationId`, clé fournie rendue et
@@ -342,8 +342,11 @@ Tasks:
       Soldé 2026-11-27 (développeur principal) : Le validator : le libellé dit « les DEUX appels de ./../triggers/consumer.rs » — la réalité est UN site dans ./../triggers/consumer.rs et DEUX dans ./../triggers/schedule.rs (@tick_interne, @tick_donnees), tous les trois adaptés selon le contrat. Correction de libellé à poser par le développeur principal hors cycle. Choix provisoire : code conforme à la sémantique, libellé laissé. Libellé de la case 17 corrigé.
       Soldé 2026-11-27 (développeur principal) : Le validator : « sans caractère de contrôle » est implémenté en contrôles ASCII (@is_ascii_control, 0x00–0x1F + 0x7F) — les contrôles Unicode U+0080–U+009F passeraient. Les quatre formes du `Scenario` sont couvertes telles quelles. Faut-il tendre vers @is_control (Unicode) ? Choix provisoire : ASCII, grammaire des noms de workflow alignée sur l'ASCII dominant de la crate.
       Arbitré 2026-11-27 (développeur principal) : règle Unicode, voir la case C2-4.
-  [ ] Lot correctif C2, case 4 (2026-11-27) : tests d'abord (le `Scenario` « un nom de workflow invalide est refusé avant requête » gagne U+0085 et U+009F, rouges d'abord ; un nom non ASCII sans contrôle, `déploiement`, reste accepté), puis ./client.rs.
+  [x] Lot correctif C2, case 4 (2026-11-27) : tests d'abord (le `Scenario` « un nom de workflow invalide est refusé avant requête » gagne U+0085 et U+009F, rouges d'abord ; un nom non ASCII sans contrôle, `déploiement`, reste accepté), puis ./client.rs.
     La grammaire d'une `run_key` ne change pas.
+    Validé 2026-11-27 (synthèse validator PASS : @nom_workflow_valide en @chars + @char::is_control, borne 1..=128 octets et refus de @/ conservés, source partagée avec @workflow_name_or_none ; six formes du `Scenario` refusées avant requête (stub sans requête asserté), @déploiement accepté en une requête ; delta accepté→refusé réduit à U+0080–U+009F, @U+2028 inchangé, alignement @events/model.rs vérifié ; @valider_cle_run intact ; batterie ciblée workflow/défaut/--all-features + clippy @-D warnings + fmt + specdd lint verts).
+      [?] Le validator : aucun test ne franchit la borne de 128 avec un nom **multi-octets** (les tests de borne sont en ASCII) — la sémantique « borne en octets » n'est pas verrouillée contre une future réécriture en @chars().count(). Options : (a) ajouter un test explicite (65×@é + 1 ASCII accepté, 129ᵉ octet refusé) ; (b) le contrat (« 1 à 128 octets ») suffit. Choix provisoire : (b), rien ajouté. Recommandation : (a) à l'occasion d'une prochaine ouverture du fichier.
+      Arbitré 2026-11-27 (développeur principal) : option (a), jouée dans la case `on_failure` ci-dessus. Les valeurs de l'option (a) sont fausses (65 × `é` font 130 octets) : voir le `Scenario` « la borne d'un nom de workflow est en octets ».
       Soldé 2026-11-27 (développeur principal) : L'implementer : @trigger_run_named est publique mais ./mod.rs (hors périmètre) ne la ré-exporte pas — précédent « Issue #26 — ré-exports ». Quelque tâche de ./../workflow/mod.sdd (hors des retouches 23–29 de ce lot) doit l'inscrire à sa surface plate. Choix provisoire : import par chemin `workflow::client::trigger_run_named` en attendant. Voir la case C2-10 de ./mod.sdd.
 
 Done when:
@@ -470,6 +473,11 @@ Scenario: un run nommé porte son nom
   Given un ingress factice
   When `trigger_run_named` est appelée avec `deploy`, puis `trigger_run`
   Then le premier corps porte `"workflow":"deploy"`, le second n'a pas la clé
+
+Scenario: la borne d'un nom de workflow est en octets
+  Given un nom de 64 × `é` (128 octets), puis ce nom suivi de `a` (129 octets, 65 caractères)
+  When `trigger_run_named` est appelée avec chacun
+  Then le premier part en une requête ; le second rend `007` sans requête
 
 Scenario: un nom de workflow invalide est refusé avant requête
   Given les noms vide, `a/b`, un caractère de contrôle ASCII, U+0085, U+009F et 129 octets

@@ -1,0 +1,47 @@
+Spec: mute — entité `miryad_notification_mutes` et règle de coupure
+
+Platform: Rust/miryad-core/lib — SeaORM ; feature `notifications`
+
+Purpose:
+  Une coupure d'un utilisateur et la règle pure qui dit si elle couvre un événement (DSD `miryad-core/notifications`, `FR-3`, `DEC-2`). La règle vit avec l'entité parce que le consommateur et les préférences la partagent. Fichier neuf.
+
+Owns:
+  ./mute.rs
+
+References:
+  ./migration.sdd — le DDL ; ./consumer.sdd, ./preferences.sdd — les appelants
+
+Exposes:
+  `Model` — `pub struct`, `DeriveEntityModel`, `#[sea_orm(table_name = "miryad_notification_mutes")]`, `Clone`, `Debug`, `PartialEq`, `Eq` : `id: i32` (clé primaire), `user_id: i32`, `kind: String`, `scope: String`.
+  `Entity`, `Column`, `PrimaryKey`, `Relation` (vide), `ActiveModel`.
+  `pub(crate) fn covers(mute_kind: &str, mute_scope: &str, kind: &str, scope: &str) -> bool`.
+
+Must:
+  `covers` est vrai si et seulement si les types sont égaux et que `scope_covers(mute_scope, scope)` de ../events/model.sdd est vrai : la règle de portée est partagée avec les déclencheurs, jamais recopiée.
+
+Must not:
+  Poser une relation ou une clé étrangère. Lire la base depuis `covers`.
+
+Depends on:
+  ./migration.sdd, ../events/model.sdd, @sea_orm.
+
+Tasks:
+  [ ] Lot 2, case N5 : tests d'abord, puis ./mute.rs ; déclarer `pub mod mute;` dans ./mod.rs. `covers` n'ayant son appelant qu'à la case N6, un `allow(dead_code)` commenté citant cette case est admis et la case N6 le retire. Prérequis : case S1 de ../events/model.sdd (`scope_covers`).
+
+Done when:
+  Les `Scenario` sont verts sur `notifications` et `--all-features`.
+
+Scenario: la coupure couvre la portée et ses sous-chemins seulement
+  Given une coupure du type `feeds.entry.created` sur la portée `feeds/1`
+  When `covers` est appelée pour les portées `feeds/1`, `feeds/1/entry/9`, `feeds/12`, `feeds`, puis pour un autre type sur `feeds/1`
+  Then vrai, vrai, faux, faux, faux
+
+Scenario: une coupure sans portée couvre tout le type
+  Given une coupure de portée vide sur `workflow.run.finished`
+  When `covers` est appelée pour une portée quelconque de ce type, puis pour un autre type
+  Then vrai, puis faux
+
+Scenario: le modèle relit ce que la table porte
+  Given la base SQLite migrée et une coupure insérée
+  When elle est relue
+  Then les quatre champs sont rendus à l'identique

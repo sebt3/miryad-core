@@ -1,0 +1,91 @@
+Spec: poll — interrogation des flux dus
+
+Platform: Rust/miryad-core/lib — SeaORM ; feature `feeds`
+
+Purpose:
+  Le corps idempotent de l'interrogation (DSD `miryad-core/feeds`, `FR-6`, `FR-7`, `FR-9`) : réserver les flux échus, les récupérer, stocker, émettre, replanifier. ./step.sdd en fait un step de workflow. Fichier neuf.
+
+Owns:
+  ./poll.rs
+
+References:
+  ./config.sdd, ./fetch.sdd, ./parse.sdd, ./ingest.sdd, ./audience.sdd ; ../events/emit.sdd — `emit_once_avec` ; ../events/config.sdd — `current`
+
+Exposes:
+  `PollReport` — `pub struct { claimed: u64, fetched: u64, not_modified: u64, failed: u64, new_entries: u64 }`, `Clone`, `Copy`, `Debug`, `Default`, `PartialEq`, `Eq`, `serde::Serialize`.
+  `pub async fn poll_due(service: &FeedsService) -> Result<PollReport, FeedsFailure>` — lit `current()` puis appelle la couture à l'instant courant.
+  `pub(crate) async fn poll_due_avec(service, events: &EventsConfig, now: DateTimeUtc) -> Result<PollReport, FeedsFailure>`.
+  `pub(crate) fn backoff_secs(limits: &FeedsLimits, failures: i32) -> u64`.
+
+Must:
+  Avant toute réservation : configuration d'`events` posée et `FEED_ENTRY_CREATED` déclaré, sinon `NotConfigured` (`005`).
+  Sélectionner au plus `poll_batch` flux de `next_fetch_at <= now`, par `next_fetch_at` puis `id`. Pour chacun, juste avant de le traiter, le **réserver** par une mise à jour conditionnelle unique : `next_fetch_at = now + lease_secs` là où `id` est le sien **et** `next_fetch_at <= now` ; zéro ligne touchée : un autre l'a pris, passer au suivant (`FR-7`).
+  Récupérer avec les validateurs stockés, hors de toute transaction.
+    `NotModified` : `last_fetched_at` et `last_success_at` à `now`, `failure_count` 0, `next_fetch_at = now + fetch_interval_secs`.
+    Échec de récupération ou d'analyse : `last_fetched_at` à `now`, `failure_count` augmenté de un (saturé), `next_fetch_at = now + backoff_secs(nouveau compte)` ; entrées, titre et validateurs inchangés.
+    Succès : **une transaction** verrouille la ligne du flux (`lock_exclusive`) ; disparue : ne rien écrire ; sinon `store_entries`, puis pour chaque entrée ajoutée, **si le flux avait déjà un `last_success_at`**, émettre dans cette transaction `FEED_ENTRY_CREATED`, portée `feed_scope`, charge utile `{"feed_id": …, "entry_id": …}`, clé `feeds-entry:{entry_id}`, dans l'ordre croissant des identifiants ; puis titre, validateurs, dates, compteur à 0 et prochaine échéance.
+  `backoff_secs` : `fetch_interval_secs × 2^min(failures, 16)`, saturé, plafonné à `max_backoff_secs`.
+  Un échec réseau ou d'analyse d'un flux n'interrompt pas les suivants. Un `DbErr` ou un refus d'émission interrompt l'appel et remonte (un refus d'émission qui n'est pas un `DbErr` devient `NotConfigured` `005`) ; le flux en cours reste réservé jusqu'à l'expiration du bail.
+  Tracer l'identifiant du flux et son code `MRD-FEEDS-002` en cas d'échec (`tracing::warn!`).
+
+Must not:
+  Tenir une transaction pendant une requête réseau. Émettre pour une entrée mise à jour. Supprimer une entrée ou un flux. Tracer une URL, un titre ou un contenu.
+
+Raises:
+  `FeedsFailure` : `Invalid(NotConfigured)`, `Db`.
+
+Depends on:
+  ./config.sdd, ./fetch.sdd, ./parse.sdd, ./ingest.sdd, ./audience.sdd, ./entity.sdd, ./error.sdd, ../events/config.sdd, ../events/emit.sdd, @sea_orm, @chrono, @tracing.
+
+Tasks:
+  [ ] Lot 2, case F14 : réservation, échecs et `304` — tests d'abord (SQLite migré, serveur factice, `EventsConfig` en paramètre), puis ./poll.rs ; déclarer `pub mod poll;` dans ./mod.rs. Le `Scenario` de concurrence PostgreSQL est `#[ignore]` (banc).
+  [ ] Lot 2, case F15 : succès — tests d'abord (`Scenario` d'ajout, d'émission et de flux disparu), puis la transaction de succès.
+    `emit_once_avec` perd au besoin un `allow(dead_code)` ; /src/events/emit.rs est modifiable pour ce seul attribut.
+
+Done when:
+  Les `Scenario` sont verts sur `feeds` et `--all-features` ; le `Scenario` PostgreSQL est écrit et reste à jouer.
+
+Scenario: seuls les flux échus sont lus, dans la limite du lot
+  Given trois flux échus, un à échéance future, et `poll_batch` 2
+  When `poll_due_avec` est appelée deux fois au même instant
+  Then deux requêtes puis une, les plus anciennes échéances d'abord, le flux futur jamais
+
+Scenario: un échec espace et n'efface rien
+  Given un flux avec entrées dont le serveur rend `500`, intervalle 900 et plafond 86400
+  When il est lu à deux échéances successives
+  Then `failure_count` 1 puis 2, échéances à +1800 puis +3600, entrées intactes, et un flux sain suivant est lu
+
+Scenario: le recul est plafonné
+  Given les mêmes bornes
+  When `backoff_secs` reçoit 0, 1, 7 et 2000000000
+  Then 900, 1800, 86400, 86400
+
+Scenario: un 304 ne change que le suivi
+  Given un flux en échec avec validateurs et un serveur rendant `304`
+  When il est lu
+  Then compteur à 0, échéance à +900, entrées intactes, aucun événement
+
+Scenario: une entrée apparue émet une fois
+  Given un flux déjà lu, puis deux entrées de plus au serveur
+  When il est lu à deux échéances successives sans autre changement
+  Then deux entrées ajoutées et deux événements de portée `feeds/{id}` portant les identifiants, puis rien
+
+Scenario: une entrée modifiée n'émet pas
+  Given un flux dont une entrée change de titre
+  When il est lu
+  Then le titre est mis à jour et aucun événement n'est écrit
+
+Scenario: sans configuration, rien n'est réservé
+  Given un registre d'`events` sans `FEED_ENTRY_CREATED`
+  When `poll_due_avec` est appelée
+  Then `005`, aucune requête et les échéances inchangées
+
+Scenario: un flux supprimé pendant sa lecture ne laisse rien
+  Given un serveur factice qui, à la requête, supprime le flux et son abonnement
+  When `poll_due_avec` est appelée
+  Then aucune entrée ni événement n'est écrit
+
+Scenario: deux interrogations simultanées ne partagent aucun flux (PostgreSQL)
+  Given vingt flux échus
+  When deux `poll_due_avec` s'exécutent en même temps
+  Then chaque flux est demandé une seule fois

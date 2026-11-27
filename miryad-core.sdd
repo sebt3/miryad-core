@@ -325,22 +325,36 @@ Tasks:
     3. **Intégrations** : ./src/lymaille/interactive/assemble.sdd, ./src/workflow/subagent_step.sdd, ./src/lymaille/mod.sdd (dans cet ordre).
     4. **Preuve de sortie** : batterie complète à vingt combinaisons (tests + clippy) + fmt + les `cargo tree` ; `CHANGELOG.md` (Ajouts, Limites connues : pas de revalidation par appel, scripts sans modules amont, `OI-16`).
     Hors lot, acté le 2026-11-23 : `embedder` (voir `dsd/miryad-core/memoire-semantique.md`, conception à faire) et le montage de modules amont dans `ScriptRunner`. L'ancienne tâche L2 (`lymaille-embedder` et `lymaille-feeds`) est **retirée** : `feeds` est dans L1, `embedder` sort du plan.
-  [ ] Lot correctif C1 (2026-11-26, revue du lot 1) — trente cases, **une à la fois, dans cet ordre exact**, chacune dans sa spec (`Tasks`, case non cochée), un commit par case vérifiée ; batterie ciblée avant chaque commit, batterie complète de
+  [x] Lot correctif C1 (2026-11-26, revue du lot 1) — trente cases, **une à la fois, dans cet ordre exact**, chacune dans sa spec (`Tasks`, case non cochée), un commit par case vérifiée ; batterie ciblée avant chaque commit, batterie complète de
+    Clos le 2026-11-27 (arbitrage du développeur principal) : les trente cases sont cochées et le lot est mergé ; la batterie complète rejouée à la clôture du lot C2 couvre ce code.
     `./tooling.sdd` et `validator` à la clôture. Une case qui change une signature adapte au minimum les appelants qu'elle nomme. Les bancs PostgreSQL et Restate se jouent avant la livraison : leurs scénarios restent `#[ignore]` et leurs cases le disent.
     Cocher ci-dessous au fil du lot (c'est la mémoire de l'orchestrateur après une compaction).
       1 [x] ./src/workflow/periodic.sdd · 2 [x] ./src/resource.sdd · 3 [x] ./src/rest/error.sdd · 4 [x] ./src/rest/core.sdd · 5 [x] ./src/triggers/entity.sdd
       6 [x] ./src/dashboards/scripted/cache.sdd · 7 [x] ./src/dashboards/scripted/executor.sdd
       8 [x] ./src/events/migration.sdd · 9 [x] ./src/events/delivery.sdd · 10 [x] ./src/events/entity.sdd · 11 [x] ./src/events/emit.sdd · 12 [x] ./src/events/audience.sdd · 13 [x] ./src/events/config.sdd
-      14 [x] ./src/events/dispatch.sdd · 15 ./src/events/run_finished.sdd · 16 [x] ./src/workflow/interpreter.sdd · 17 [x] ./src/workflow/client.sdd · 18 [x] ./src/events/mod.sdd
+      14 [x] ./src/events/dispatch.sdd · 15 [x] ./src/events/run_finished.sdd · 16 [x] ./src/workflow/interpreter.sdd · 17 [x] ./src/workflow/client.sdd · 18 [x] ./src/events/mod.sdd
       19 [x] ./src/triggers/migration.sdd · 20 [x] ./src/triggers/firing.sdd · 21 [x] ./src/triggers/consumer.sdd · 22 [x] ./src/triggers/schedule.sdd
       Retouches (case « Retouche du lot 1 ») : 23 [x] ./src/events/dispatch.sdd · 24 [x] ./src/events/emit.sdd · 25 [x] ./src/events/mod.sdd · 26 [x] ./src/triggers/mod.sdd
       27 [x] ./src/dashboards/mod.sdd · 28 [x] ./src/dashboards/registry.sdd · 29 [x] ./src/dashboards/validate.sdd
       30 [x] `CHANGELOG.md` : l'entrée 0.5.0 gagne les trois Solutions `dashboards`, `events`, `triggers` et les ruptures de ce lot (`HookError` non constructible par littéral, `RunInput.workflow`, `trigger_run_named`) ; README si une feature y manque.
-  [ ] Lot correctif C2 (2026-11-27, relecture du lot C1) — en tête du prochain lot, une case à la fois, dans cet ordre, mêmes règles de vérification que le lot C1.
-      1 ./src/events/run_finished.sdd (solde la case 15 de C1) · 2 ./src/triggers/consumer.sdd (définition illisible) · 3 ./src/triggers/consumer.sdd (cadence)
-      4 ./src/workflow/client.sdd (contrôles Unicode) · 5 ./src/events/config.sdd (description non conservée) · 6 ./src/triggers/schedule.sdd (code `012`)
-      Tests seuls : 7 ./src/triggers/consumer.sdd · 8 ./src/triggers/schedule.sdd · 9 ./src/dashboards/scripted/cache.sdd
-      10 ./src/workflow/mod.sdd (ré-export `trigger_run_named`, commentaires)
+  [x] Lot correctif C2 (2026-11-27, relecture du lot C1) — en tête du prochain lot, une case à la fois, dans cet ordre, mêmes règles de vérification que le lot C1.
+    Validé 2026-11-27 (clôture : neuf cases closes une à une, validator au vert et un commit chacune ; batterie complète de ./tooling.sdd rejouée par le validator — 24 tests + 24 clippy @-D warnings + fmt + 13 contrôles @cargo tree + specdd lint, tout rc=0, aucun flaky constaté ; @MIRYAD_TEST_PG_URL non posée, scénarios @#[ignore] non dus).
+      1 [x] ./src/events/run_finished.sdd (solde la case 15 de C1) · 2 [x] ./src/triggers/consumer.sdd (définition illisible) · 3 [x] ./src/triggers/consumer.sdd (cadence)
+      4 [x] ./src/workflow/client.sdd (contrôles Unicode) · 5 annulée (la description d'un type est lue par `notifications`) · 6 [x] ./src/triggers/schedule.sdd (code `012`)
+      Tests seuls : 7 [x] ./src/triggers/consumer.sdd · 8 [x] ./src/triggers/schedule.sdd · 9 [x] ./src/dashboards/scripted/cache.sdd
+      10 [x] ./src/workflow/mod.sdd (ré-export `trigger_run_named`, commentaires)
+  [ ] Lot 2, `notifications` (arbitré le 2026-11-27, DSD `miryad-core/notifications`) — après le lot correctif C2, une case à la fois, dans cet ordre, mêmes règles de vérification ; dernière case : `CHANGELOG.md` et README.
+      P0 ./tooling.sdd (profils supportés, arbitré 2026-11-27), en tout premier
+      N0 ./src/triggers/schedule.sdd puis ./src/triggers/consumer.sdd (codes de journal `009`/`012`, arbitré 2026-11-27)
+      S1 ./src/events/model.sdd puis ./src/triggers/consumer.sdd (filtre de portée par segments, arbitré 2026-11-27)
+      N1 ./src/notifications/error.sdd · N2 ./src/notifications/migration.sdd · N3 ./src/migration/mod.sdd · N4 ./src/notifications/entity.sdd · N5 ./src/notifications/mute.sdd · N6 ./src/notifications/consumer.sdd
+      N7, N8 ./src/notifications/inbox.sdd · N9 ./src/notifications/preferences.sdd · N10 ./src/notifications/purge.sdd · N11 ./src/notifications/rest.sdd · N12 ./src/notifications/mcp.sdd · N13 ./src/notifications/mod.sdd
+      N14 `CHANGELOG.md` : l'entrée 0.5.0 gagne la Solution `notifications` (préfixe `/api/v1/notifications` réservé quand le routeur est fusionné) ; README : la feature et son câblage. Y inscrire aussi le filtre de portée par segments des déclencheurs (case S1).
+      Suite du même lot, `feeds` (arbitré le 2026-11-27, DSD `miryad-core/feeds`), après N14, dans cet ordre exact ; les `allow` provisoires admis par ./src/feeds/mod.sdd sont retirés par F20 :
+      F1 ./src/feeds/error.sdd · F2 ./src/feeds/migration.sdd · F3 ./src/migration/mod.sdd · F4 ./src/feeds/entity.sdd · F5 ./src/feeds/policy.sdd · F6 ./src/feeds/fetch.sdd · F7 ./src/feeds/parse.sdd
+      F8 ./src/feeds/config.sdd · F9 ./src/feeds/audience.sdd · F10 ./src/feeds/ingest.sdd · F11 ./src/feeds/subscriptions.sdd · F12, F13 ./src/feeds/entries.sdd · F14, F15 ./src/feeds/poll.sdd · F16 ./src/feeds/step.sdd
+      F17 ./src/feeds/rest.sdd · F18 ./src/feeds/mcp.sdd · F19 ./src/feeds/host.sdd · F20 ./src/feeds/mod.sdd
+      F21 `CHANGELOG.md` : l'entrée 0.5.0 gagne la Solution `feeds` (préfixe `/api/v1/feeds` réservé quand le routeur est fusionné ; Limites connues : entrées jamais purgées, bancs PostgreSQL à jouer) ; README : la feature, son câblage et les variables `MIRYAD_FEEDS_*`.
   [ ] R — Release 0.5.0 (arbitré le 2026-11-23) : **dernière tâche**, après toutes les cases `[ ]` énumérées ici — `on_failure` (./src/workflow/definition.sdd, ./src/workflow/client.sdd, ./src/workflow/interpreter.sdd, ./src/workflow/mod.sdd, puis le cas de ./src/workflow/subworkflow.sdd), les Solutions neuves `dashboards` (lot 1, specs de `./src/dashboards/`, ./src/migration/mod.sdd, ./src/lib.sdd, ./tooling.sdd), `events` et `triggers` (lot 1, specs de `./src/events/`, `./src/triggers/`, `./src/workflow/periodic.sdd`, amendements de `./src/workflow/client.sdd`, `./src/workflow/mod.sdd`, `./src/users/user.sdd`, `./src/lymaille/identity.sdd`), `notifications`, `feeds` et `embedding` (lots suivants, DSD `miryad-core` `DEC-2`), le test de `auth` (./src/auth/mod.sdd), les verrous (./src/lymaille/chat/bridge.sdd, ./src/lymaille/identity.sdd), les scénarios d'omission (./src/lymaille/interactive/assemble.sdd), J2 (./src/matrix/client.sdd), les deux cases I8 (./src/lymaille/interactive/pg_relay.sdd, ./src/workflow/predicate.sdd). `CHANGELOG.md` (entrée 0.5.0 : ajouter `on_failure` en rupture — `StepDefinition` gagne un champ — ; L1 reportée après la 0.5.0, les relais `prometheus`/`loki`/`feeds` restent en Limites connues ; relire l'entrée 0.4.1 rétroactive) ; `Cargo.toml`/`Cargo.lock` à `0.5.0` ; batterie complète (vingt-quatre combinaisons) ; `specdd lint` ; `cargo clean`. **Pas de tag ni de push sans demande explicite du développeur principal.**
 
 Done when:

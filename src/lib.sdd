@@ -228,6 +228,10 @@ Handles:
     sans le présenter comme une feature.
   **Amendement 2026-11-24 (`events`, `triggers`)** : la racine déclare deux modules gated de plus, `#[cfg(feature = "events")] pub mod events;` (./events/mod.sdd) et `#[cfg(feature = "triggers")] pub mod triggers;` (./triggers/mod.sdd) ; le tableau de la doc de crate nomme les features
     `events` (implique `workflow`) et `triggers` (implique `events`), hors `default`. Sans elles, aucune table `miryad_events*` ni `miryad_workflow_triggers` n'existe dans le schéma.
+  **Amendement 2026-11-27 (`notifications`)** : la racine déclare un module gated de plus, `#[cfg(feature = "notifications")] pub mod notifications;` (./notifications/mod.sdd) ; le tableau de la doc de crate nomme la feature `notifications`
+    (hors `default`, implique `events`). Sans elle, aucune table `miryad_notification*` n'existe dans le schéma. Livré par la case N13 de ./notifications/mod.sdd.
+  **Amendement 2026-11-27 (`feeds`)** : la racine déclare un module gated de plus, `#[cfg(feature = "feeds")] pub mod feeds;` (./feeds/mod.sdd) ; le tableau de la doc de crate nomme la feature `feeds`
+    (hors `default`, implique `triggers`). Sans elle, aucune table `miryad_feeds*` n'existe dans le schéma. Déclaration livrée par la case F1 de ./feeds/error.sdd, documentation par la case F20 de ./feeds/mod.sdd.
 Tasks:
   [x] Amendement du 2026-09-23 (@workflow) : convertir le nouveau `Scenario` en un test nommé
     distinct, `workflow_gated_compiles` — même méthode que `mcp_gated_compiles`, sous

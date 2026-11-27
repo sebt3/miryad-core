@@ -1,0 +1,66 @@
+Spec: preferences — coupures d'un utilisateur et catalogue des types
+
+Platform: Rust/miryad-core/lib — SeaORM ; feature `notifications`
+
+Purpose:
+  La gestion des coupures et le catalogue des types notifiables (DSD `miryad-core/notifications`, `FR-3`, `FR-4`, `FR-8`) : les fonctions que ./rest.sdd et ./mcp.sdd exposent à l'identique. Fichier neuf.
+
+Owns:
+  ./preferences.rs
+
+References:
+  ./mute.sdd — la table ; ../events/config.sdd — `EventKinds`, son catalogue ; ../events/model.sdd — `validate_scope`
+
+Exposes:
+  `MuteView` — `pub struct { id: i32, kind: String, scope: Option<String> }` (`None` : toutes les portées). `KindView` — `pub struct { name: String, description: String }`. `Clone`, `Debug`, `PartialEq`, `serde::Serialize`.
+  `pub fn list_kinds() -> Result<Vec<KindView>, NotificationsError>`.
+  `pub async fn list_mutes(db, user_id: i32) -> Result<Vec<MuteView>, NotificationsFailure>`.
+  `pub async fn add_mute(db, user_id, kind: &str, scope: Option<&str>) -> Result<MuteView, NotificationsFailure>`.
+  `pub async fn remove_mute(db, user_id, id: i32) -> Result<(), NotificationsFailure>`.
+  Coutures `pub(crate)` `list_kinds_with(events: Option<&EventsConfig>)` et `add_mute_with(events: Option<&EventsConfig>, …)` : les fonctions publiques lisent la configuration d'`events` puis les appellent.
+
+Must:
+  `list_kinds` rend les seuls types qui ont une règle d'audience, avec leur description, par nom croissant. Sans configuration : `NotConfigured` (`005`).
+  `add_mute` valide dans l'ordre : configuration (`005`), type notifiable au sens de `list_kinds` (`001`), portée, si elle est fournie, non vide, acceptée par `validate_scope` et sans `/` final (`002`). Rien n'est écrit si une validation échoue.
+  `add_mute` est idempotente : une coupure identique rend la ligne existante, sans seconde ligne. Une portée absente est stockée vide et rendue `None`.
+  `list_mutes` rend les seules coupures de l'utilisateur, par `id` croissant. `remove_mute` d'un `id` absent ou d'un autre utilisateur rend `NotFound` (`003`), sans distinction. La retirer reste possible quand son type n'est plus déclaré.
+
+Must not:
+  Modifier une notification existante. Écrire dans une autre table que ./mute.sdd.
+
+Raises:
+  `NotificationsFailure` : `Invalid` (`001`, `002`, `003`, `005`), `Db`.
+
+Depends on:
+  ./mute.sdd, ./error.sdd, ../events/config.sdd, ../events/model.sdd, @sea_orm, @serde.
+
+Tasks:
+  [ ] Lot 2, case N9 : tests d'abord (SQLite migré, coutures à configuration en paramètre), puis ./preferences.rs et le catalogue de /src/events/config.rs décrit à /src/events/config.sdd (modifiables pour cette case) ; déclarer `pub mod preferences;` dans ./mod.rs.
+
+Done when:
+  Les `Scenario` sont verts sur `notifications`, `events` et `--all-features`.
+
+Scenario: le catalogue ne montre que les types notifiables
+  Given les types `b.audible` et `a.audible` avec règle et `c.muet` sans règle
+  When `list_kinds_with` est appelée, puis sans configuration
+  Then `a.audible` puis `b.audible` avec leurs descriptions, puis `005`
+
+Scenario: une coupure invalide n'écrit rien
+  Given un type notifiable et un type sans règle
+  When `add_mute_with` reçoit tour à tour aucune configuration, le type sans règle, un type inconnu, puis les portées vide, `a/`, de 256 octets et à caractère de contrôle
+  Then `005`, `001`, `001`, puis quatre `002`, et la table reste vide
+
+Scenario: couper deux fois ne crée qu'une ligne
+  Given un type notifiable
+  When la même coupure est ajoutée deux fois, avec puis sans portée
+  Then chaque paire rend le même `id`, la table porte deux lignes et la portée absente est rendue `None`
+
+Scenario: chacun ne gère que ses coupures
+  Given une coupure de `ben`
+  When `ana` liste ses coupures puis retire celle de `ben`
+  Then liste vide, `NotFound`, et la ligne de `ben` reste
+
+Scenario: une coupure d'un type disparu se retire
+  Given une coupure d'un type qui n'est plus déclaré
+  When `remove_mute` est appelée par son auteur
+  Then succès et la ligne a disparu

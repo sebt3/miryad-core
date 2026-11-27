@@ -1,0 +1,44 @@
+Spec: error — erreurs `MRD-NOTIFICATIONS-*`
+
+Platform: Rust/miryad-core/lib — feature `notifications` (implique `events`)
+
+Purpose:
+  L'unique énumération d'erreurs de `src/notifications/` (DSD `miryad-core/notifications`) : un code par cas, un message fixe, et l'enveloppe qui laisse traverser un `DbErr`. Même forme que `../triggers/error.sdd`. Fichier neuf.
+
+Owns:
+  ./error.rs
+
+References:
+  /dsd/miryad-core/notifications.md ; ../triggers/error.sdd — précédent de forme
+
+Exposes:
+  `NotificationsError` — enum `pub`, `#[derive(Clone, Debug, PartialEq, Eq)]`, `#[non_exhaustive]`, `Error` et `Display` (`"MRD-NOTIFICATIONS-NNN: <message fixe>"`) : `001 UnknownKind` (type non déclaré ou sans règle d'audience) ·
+    `002 InvalidScope` · `003 NotFound` · `004 InvalidRegistration` (bornes de purge invalides) · `005 NotConfigured` (journal d'événements non configuré).
+  `NotificationsError::code(&self) -> &'static str` et `message(&self) -> String` (borné à 200 octets).
+  `NotificationsFailure` — enum `pub`, `#[non_exhaustive]`, `Debug` : `Invalid(NotificationsError)` et `Db(sea_orm::DbErr)` ; `From` des deux ; `Display` (délègue), `Error`.
+
+Must:
+  Un message n'embarque aucune valeur fournie par un appelant ni charge utile. Un code n'est attribué qu'une fois, jamais réutilisé.
+
+Must not:
+  Porter un `DbErr` dans `NotificationsError`. Convertir vers `HookError` (le module n'a aucun hook).
+
+Depends on:
+  @sea_orm.
+
+Tasks:
+  [ ] Lot 2, case N1 : tests d'abord (un par `Scenario`), puis ./error.rs ; créer ./mod.rs réduit à `pub mod error;` et déclarer `#[cfg(feature = "notifications")] pub mod notifications;` dans /src/lib.rs (ces deux fichiers sont modifiables pour cette case ;
+    la doc de crate et les tests de surface relèvent de la case N13).
+
+Done when:
+  Les `Scenario` sont verts sur `notifications` et `--all-features`.
+
+Scenario: chaque variante porte son code et un message fixe
+  Given une instance de chaque variante
+  When `code()` et `Display` sont lus
+  Then les cinq codes valent `MRD-NOTIFICATIONS-001` à `005`, deux à deux distincts, le `Display` commence par son code et `message()` tient en 200 octets
+
+Scenario: un DbErr traverse nu
+  Given un `DbErr`
+  When il est converti en `NotificationsFailure`
+  Then la variante est `Db` et porte l'erreur d'origine

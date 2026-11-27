@@ -40,7 +40,7 @@ mod template;
 pub use client::{
     InvocationFilter, InvocationStatus, JournalEntry, RunHandle, WorkflowConfig, cancel_invocation,
     invocation_journal, invocation_statuses, list_invocations, register_deployment, reject_awakeable,
-    resolve_awakeable, trigger_run,
+    resolve_awakeable, trigger_run, trigger_run_named,
 };
 pub use definition::{
     ActiveModel as WorkflowDefinitionActiveModel, Column as WorkflowDefinitionColumn, DagSteps,
@@ -142,6 +142,9 @@ mod tests {
         // Amendement 2026-11-24 (`periodic`) : la fonction de planification en position de
         // valeur, sans appel (mêmes motifs que `configure_policy` ci-dessus).
         std::hint::black_box(crate::workflow::start_periodic);
+        // Amendement 2026-11-27 (`events#FR-8`, case C2-10) : `trigger_run_named` en position de
+        // valeur, sans appel (mêmes motifs que ci-dessus) — sans jamais nommer `client`.
+        std::hint::black_box(crate::workflow::trigger_run_named);
     }
 
     /// Scenario « les steps croisés n'existent que sous leur croisement de features » : ces deux tests

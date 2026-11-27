@@ -1,7 +1,7 @@
 //! Déclencheurs de workflow (feature `triggers`, implique `events`, donc `workflow` et `db`) —
 //! agrégation contractuelle portée par `./mod.sdd` : déclarations, gating et ré-exports plats ;
 //! tout le comportement est chez les enfants (`./error.sdd` `./model.sdd` `./entity.sdd`
-//! `./migration.sdd` `./config.sdd` `./consumer.sdd` `./schedule.sdd`).
+//! `./migration.sdd` `./config.sdd` `./consumer.sdd` `./firing.sdd` `./schedule.sdd`).
 //!
 //! Le module n'implémente **aucune** horloge : l'horloge est l'objet Restate périodique de
 //! `/src/workflow/periodic.rs` (le réveil des liaisons horaires, `./schedule.rs`) et le journal

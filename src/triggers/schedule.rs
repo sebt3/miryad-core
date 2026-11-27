@@ -179,8 +179,8 @@ pub(crate) async fn tick_avec(
 /// Le tir d'une liaison interne : toujours sous `SYSTEM_SUBJECT`, clé `internal_run_key(nom,
 /// créneau de l'échéance)` — deux ticks de la même échéance rendent la même clé, donc
 /// `PreviouslyAccepted`, jamais un second run. Un échec de lancement **passager** (ingress
-/// injoignable, rejet Restate) journalise clé et code `009` et rend `Err(JobUnavailable)` ; les
-/// autres rendent `Ok` après journal (`Must`).
+/// injoignable, rejet Restate) journalise clé et code `009` et rend `Err(JobUnavailable)` ; tout
+/// **autre** échec de lancement journalise `012` (`Internal`) et rend `Ok` (case C2-6, `Must`).
 async fn tick_interne(
     config: &TriggersConfig,
     key: &str,
@@ -209,10 +209,11 @@ async fn tick_interne(
         Ok(_) => Ok(()),
         Err(err) => {
             // Jamais le `Display` de l'erreur : `RestateRejected` porte le corps de la réponse
-            // (`Must` de ./schedule.sdd). Clé et code seulement.
+            // (`Must` de ./schedule.sdd). Clé et code seulement — `009` si le refus vient de
+            // l'ingress, `012` pour tout autre échec local (`case C2-6`).
             tracing::error!(
                 key,
-                code = TriggersError::RunRejected.code(),
+                code = code_du_tirage(&err),
                 "triggers internal tick launch failed"
             );
             rejouer_si_passager(&err)
@@ -308,9 +309,11 @@ async fn tick_donnees(
     {
         Ok(_) => Ok(()),
         Err(err) => {
+            // Clé et code seulement ; `009` réservé au passager ingress, `012` pour tout autre
+            // échec local (`case C2-6`).
             tracing::error!(
                 key,
-                code = TriggersError::RunRejected.code(),
+                code = code_du_tirage(&err),
                 "triggers schedule tick launch failed"
             );
             rejouer_si_passager(&err)
@@ -322,7 +325,7 @@ async fn tick_donnees(
 /// (`001`) ou rejet HTTP (`002`, porté `RunRejected` `009` par la trace de l'appelant) — rend
 /// `Err(JobUnavailable)`, l'horloge rejoue le tick ; les autres (`InvalidConfig`,
 /// `Serialization` : rejets déterministes, hors des deux listes du `Must`) rendent `Ok` après
-/// journal de l'appelant, sans rafale de reprise.
+/// journal `012` (`Internal`) de l'appelant — jamais `009` (case C2-6) —, sans rafale de reprise.
 fn rejouer_si_passager(err: &WorkflowError) -> Result<(), JobUnavailable> {
     match err {
         WorkflowError::RestateUnreachable(_) | WorkflowError::RestateRejected { .. } => Err(JobUnavailable),
@@ -330,11 +333,24 @@ fn rejouer_si_passager(err: &WorkflowError) -> Result<(), JobUnavailable> {
     }
 }
 
+/// Le code de journal d'un tirage : `009` (`RunRejected`) pour un échec **passager** — ingress
+/// injoignable ou rejet HTTP, seuls cas nommés par le `Must` — `012` (`Internal`) pour tout
+/// **autre** échec de lancement (`InvalidConfig`, `Serialization` : configuration, sérialisation),
+/// jamais `009` sur ces branches (case C2-6, arbitré 2026-11-27).
+fn code_du_tirage(err: &WorkflowError) -> &'static str {
+    match err {
+        WorkflowError::RestateUnreachable(_) | WorkflowError::RestateRejected { .. } => {
+            TriggersError::RunRejected.code()
+        }
+        _ => TriggersError::Internal.code(),
+    }
+}
+
 /// L'erreur de lecture d'une définition est-elle une **ill lisibilité** définitive — `DbErr::Json`,
 /// `DbErr::Type`, `DbErr::TryIntoErr` (`Must`, amendement 2026-11-26) — plutôt qu'un incident de
 /// connexion ou de requête ?
 #[must_use]
-fn definition_illisible(err: &sea_orm::DbErr) -> bool {
+pub(crate) fn definition_illisible(err: &sea_orm::DbErr) -> bool {
     matches!(
         err,
         sea_orm::DbErr::Json(_) | sea_orm::DbErr::Type(_) | sea_orm::DbErr::TryIntoErr { .. }
@@ -1226,6 +1242,228 @@ mod tests {
             "aucune chaîne démarrée pour une liaison event"
         );
         assert!(stub.requetes().is_empty(), "aucun démarrage n'est fait pour elle");
+    }
+
+    /// Scenario « un échec local de lancement se journalise 012 » (case C2-6) : une liaison
+    /// interne puis une liaison de données, et un ingress qui répond `202` au corps **illisible**
+    /// — `WorkflowError::Serialization`, hors des deux listes du `Must`. Les deux ticks rendent
+    /// `Ok` (aucune rafale), le journal porte `MRD-TRIGGERS-012` avec la clé et **jamais**
+    /// `MRD-TRIGGERS-009`.
+    #[tokio::test]
+    async fn scenario_un_echec_local_de_lancement_se_journalise_012() {
+        let (_garde, traces) = capturer_traces();
+        let corps_illisible = ReponseStub {
+            statut: 202,
+            corps: "pas-du-json".to_string(),
+        };
+        // 1) Liaison interne : la requête part, le corps 202 ne se décode pas → Serialization.
+        let stub = StubIngress::spawn(vec![corps_illisible.clone()]);
+        let rendu = tick_avec(
+            Some(&config_interne(&stub.url)),
+            &db_vierge(),
+            "triggers:internal-feeds-poll",
+            DUE_FIXE_MS,
+        )
+        .await;
+        assert_eq!(
+            rendu,
+            Ok(()),
+            "échec local au tir interne : Ok, pas de rafale de reprise"
+        );
+        assert_eq!(
+            stub.requetes().len(),
+            1,
+            "une requête est partie avant le décodage"
+        );
+        assert!(
+            traces
+                .lignes()
+                .iter()
+                .any(|(niveau, ligne)| *niveau == tracing::Level::ERROR
+                    && ligne.contains("MRD-TRIGGERS-012")
+                    && ligne.contains("triggers:internal-feeds-poll")),
+            "le tir interne journalise 012 avec la clé : {:?}",
+            traces.lignes()
+        );
+        // 2) Liaison de données : les trois lectures sont saines, le tir se heurte au même
+        //    202 illisible.
+        let stub = StubIngress::spawn(vec![corps_illisible]);
+        let rendu = tick_avec(
+            Some(&config_seche(&stub.url)),
+            &db_liaison_7(),
+            "triggers:7",
+            DUE_FIXE_MS,
+        )
+        .await;
+        assert_eq!(
+            rendu,
+            Ok(()),
+            "échec local au tir de données : Ok, pas de rafale de reprise"
+        );
+        assert_eq!(
+            stub.requetes().len(),
+            1,
+            "une requête est partie avant le décodage"
+        );
+        assert!(
+            traces
+                .lignes()
+                .iter()
+                .any(|(niveau, ligne)| *niveau == tracing::Level::ERROR
+                    && ligne.contains("MRD-TRIGGERS-012")
+                    && ligne.contains("triggers:7")),
+            "le tir de données journalise 012 avec la clé : {:?}",
+            traces.lignes()
+        );
+        assert!(
+            traces
+                .lignes()
+                .iter()
+                .all(|(_, ligne)| !ligne.contains("MRD-TRIGGERS-009")),
+            "jamais 009 sur un échec local de lancement : {:?}",
+            traces.lignes()
+        );
+    }
+
+    /// Scenario « les échecs définitifs d'un tir rendent Ok » (case C2-8, verrou d'un comportement
+    /// existant), première branche : définition absente, puis définition illisible (`DbErr::Json`/
+    /// `Type`/`TryIntoErr`, la parenthèse du `Must` — `definition_illisible`). Les deux rendent
+    /// `Ok` sans lancement — contrairement aux passagers, aucune rafale : rejouer ne lirait rien
+    /// de mieux — et journalisent `010` avec la clé. Aucune requête ne part pour la liaison
+    /// cassée. La branche « propriétaire sans compte » et le tick `sync` suivent dans
+    /// `temoin_echecs_definitifs_proprietaire_et_sync_rendent_ok`.
+    #[tokio::test]
+    async fn scenario_les_echecs_definitifs_dun_tir_rendent_ok() {
+        let (_garde, traces) = capturer_traces();
+        // 1) Définition absente : les liaisons et le propriétaire sont lus, la définition rend une
+        //    page vide → 010 « unavailable », Ok, rien lancé.
+        let stub = StubIngress::spawn(vec![accepted()]);
+        let db = MockDatabase::new(DbBackend::Postgres)
+            .append_query_results(vec![vec![liaison_schedule(7, 60)]])
+            .append_query_results(vec![vec![utilisateur(11, "s-ana")]])
+            .append_query_results(vec![Vec::<definition::Model>::new()])
+            .into_connection();
+        let rendu = tick_avec(Some(&config_seche(&stub.url)), &db, "triggers:7", DUE_FIXE_MS).await;
+        assert_eq!(rendu, Ok(()), "définition absente : Ok, aucune rafale de reprise");
+        assert!(
+            stub.requetes().is_empty(),
+            "aucune requête ne part sur définition absente"
+        );
+        assert!(
+            traces
+                .lignes()
+                .iter()
+                .any(|(niveau, ligne)| *niveau == tracing::Level::ERROR
+                    && ligne.contains("MRD-TRIGGERS-010")
+                    && ligne.contains("unavailable")
+                    && ligne.contains("triggers:7")),
+            "la définition absente est journalisée 010 avec la clé : {:?}",
+            traces.lignes()
+        );
+        // 2) Définition illisible : les trois formes nommées par le `Must` (la parenthèse `010` ne
+        //    porte que sur la lecture de la définition) → 010 « unreadable », Ok, rien lancé.
+        let illisibles = [
+            DbErr::Json("definition illisible (json simulé)".to_string()),
+            DbErr::Type("definition illisible (type simulé)".to_string()),
+            DbErr::TryIntoErr {
+                from: "serde_json::Value",
+                into: "DagSteps",
+                source: Arc::new(std::io::Error::other("conversion simulée")),
+            },
+        ];
+        for err in illisibles {
+            let stub = StubIngress::spawn(vec![accepted()]);
+            let db = MockDatabase::new(DbBackend::Postgres)
+                .append_query_results(vec![vec![liaison_schedule(7, 60)]])
+                .append_query_results(vec![vec![utilisateur(11, "s-ana")]])
+                .append_query_errors([err])
+                .into_connection();
+            let rendu = tick_avec(Some(&config_seche(&stub.url)), &db, "triggers:7", DUE_FIXE_MS).await;
+            assert_eq!(
+                rendu,
+                Ok(()),
+                "définition illisible : Ok, aucune rafale de reprise"
+            );
+            assert!(
+                stub.requetes().is_empty(),
+                "aucune requête ne part sur définition illisible"
+            );
+            assert!(
+                traces
+                    .lignes()
+                    .iter()
+                    .any(|(niveau, ligne)| *niveau == tracing::Level::ERROR
+                        && ligne.contains("MRD-TRIGGERS-010")
+                        && ligne.contains("unreadable")
+                        && ligne.contains("triggers:7")),
+                "la définition illisible est journalisée 010 avec la clé : {:?}",
+                traces.lignes()
+            );
+        }
+    }
+
+    /// Scenario « les échecs définitifs d'un tir rendent Ok » (case C2-8), deuxième branche :
+    /// « un propriétaire sans compte » — la liaison est lue, la page des utilisateurs est vide →
+    /// `011`, `Ok`, rien lancé, et la définition n'est pas même lue : le tampon mock n'a que deux
+    /// jeux, une troisième lecture, rendue en erreur par le tampon vide, ferait rougir le rendu
+    /// `Ok` — la non-requête pour la liaison cassée est ainsi prouvée — ; puis « un `triggers:sync`
+    /// dont la base est en erreur » — le tick sync rend **toujours** `Ok` (`Must`), la panne est
+    /// journalisée par le dispatch, le cycle suivant réessaie, aucune chaîne n'est démarrée : la
+    /// sélection des liaisons échoue avant tout `start_periodic`.
+    #[tokio::test]
+    async fn temoin_echecs_definitifs_proprietaire_et_sync_rendent_ok() {
+        let (_garde, traces) = capturer_traces();
+        // Propriétaire sans compte : 011, Ok, rien lancé.
+        let stub = StubIngress::spawn(vec![accepted()]);
+        let db = MockDatabase::new(DbBackend::Postgres)
+            .append_query_results(vec![vec![liaison_schedule(7, 60)]])
+            .append_query_results(vec![Vec::<user::Model>::new()])
+            .into_connection();
+        let rendu = tick_avec(Some(&config_seche(&stub.url)), &db, "triggers:7", DUE_FIXE_MS).await;
+        assert_eq!(
+            rendu,
+            Ok(()),
+            "propriétaire sans compte : Ok, aucune rafale de reprise"
+        );
+        assert!(
+            stub.requetes().is_empty(),
+            "aucune requête ne part sur propriétaire sans compte"
+        );
+        assert!(
+            traces
+                .lignes()
+                .iter()
+                .any(|(niveau, ligne)| *niveau == tracing::Level::ERROR
+                    && ligne.contains("MRD-TRIGGERS-011")
+                    && ligne.contains("triggers:7")),
+            "le propriétaire sans compte est journalisé 011 avec la clé : {:?}",
+            traces.lignes()
+        );
+        // `triggers:sync` sur base en erreur : le tick sync rend **toujours** `Ok` (`Must`) — la
+        // panne est journalisée par le dispatch, le cycle suivant réessaie, rien n'est démarré :
+        // la sélection des liaisons échoue avant tout `start_periodic`.
+        let stub = StubIngress::spawn(vec![accepted()]);
+        let db = MockDatabase::new(DbBackend::Postgres)
+            .append_query_errors([panne_base()])
+            .into_connection();
+        let rendu = tick_avec(Some(&config_seche(&stub.url)), &db, CLE_SYNC, DUE_FIXE_MS).await;
+        assert_eq!(
+            rendu,
+            Ok(()),
+            "tick sync sur base en erreur : Ok, le cycle suivant réessaie"
+        );
+        assert!(
+            stub.requetes().is_empty(),
+            "aucune chaîne n'est démarrée sur base en erreur"
+        );
+        assert!(
+            traces
+                .lignes()
+                .iter()
+                .all(|(_, ligne)| !ligne.contains("MRD-TRIGGERS-009") && !ligne.contains("MRD-TRIGGERS-012")),
+            "aucun code de tir sur un tick sync : {:?}",
+            traces.lignes()
+        );
     }
 
     /// `Exposes` « `start_triggers` » : arme `triggers:sync` — `POST /Periodic/triggers:sync/start`.

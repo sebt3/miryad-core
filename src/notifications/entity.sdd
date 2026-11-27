@@ -1,0 +1,37 @@
+Spec: entity — entité `miryad_notifications`
+
+Platform: Rust/miryad-core/lib — SeaORM ; feature `notifications`
+
+Purpose:
+  Une notification : la copie d'un événement pour un destinataire et son état de lecture (DSD `miryad-core/notifications`, `DEC-1`, `DEC-5`). Pas de `MiryadResource`. Fichier neuf.
+
+Owns:
+  ./entity.rs
+
+References:
+  ./migration.sdd — le DDL
+
+Exposes:
+  `Model` — `pub struct`, `DeriveEntityModel`, `#[sea_orm(table_name = "miryad_notifications")]`, `Clone`, `Debug`, `PartialEq` : `id: i64` (clé primaire), `user_id: i32`, `event_id: i64`, `kind: String`, `scope: String`, `payload: Json`,
+    `created_at: DateTimeUtc` (la date de l'événement), `read_at: Option<DateTimeUtc>`.
+  `Entity`, `Column`, `PrimaryKey`, `Relation` (vide), `ActiveModel`.
+
+Must:
+  Mapper une à une les colonnes de ./migration.sdd.
+
+Must not:
+  Poser une relation ou une clé étrangère. Contenir de logique. Être exposée par le CRUD générique.
+
+Depends on:
+  ./migration.sdd, @sea_orm.
+
+Tasks:
+  [ ] Lot 2, case N4 : test d'abord, puis ./entity.rs ; déclarer `pub mod entity;` dans ./mod.rs.
+
+Done when:
+  Le `Scenario` est vert sur `notifications` et `--all-features`.
+
+Scenario: le modèle relit ce que la table porte
+  Given la base SQLite migrée et une notification insérée par `ActiveModel`, `read_at` absent
+  When elle est relue
+  Then tous les champs sont rendus à l'identique, la charge utile comprise

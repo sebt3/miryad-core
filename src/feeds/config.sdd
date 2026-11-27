@@ -1,0 +1,53 @@
+Spec: config — service des flux et ses bornes
+
+Platform: Rust/miryad-core/lib — SeaORM ; feature `feeds`
+
+Purpose:
+  La valeur que l'hôte construit une fois et passe à toutes les surfaces du module (DSD `miryad-core/feeds`, `FR-5`, `FR-10`, `DEC-11`) : la base, la garde réseau après environnement, et les bornes d'interrogation. Aucune cellule globale. Fichier neuf.
+
+Owns:
+  ./config.rs
+
+References:
+  ./policy.sdd — `with_env` ; ./fetch.sdd — `Fetcher` ; ./poll.sdd, ./subscriptions.sdd — consommateurs
+
+Exposes:
+  `FeedsLimits` — `pub struct { fetch_interval_secs: u64, max_backoff_secs: u64, poll_batch: u64, lease_secs: u64, max_entries_per_fetch: usize, max_subscriptions_per_user: u64 }`, `Default` = `900`, `86_400`, `50`, `600`, `500`, `200` ; `Clone`, `Copy`, `Debug`, `PartialEq`, `Eq`.
+  `FeedsService` — `pub struct`, champs privés, `Clone`, `Debug` manuel (bornes seulement).
+  `FeedsService::new(db: DatabaseConnection, policy: FeedsNetPolicy, limits: FeedsLimits) -> Result<Self, FeedsError>`.
+  `pub(crate) fn with_lookup(db, policy, limits, lookup, resolver: Arc<dyn Resolver>) -> Result<Self, FeedsError>` — couture de test ; `new` l'appelle avec `std::env::var_os` et `SystemResolver`.
+  Accesseurs `pub(crate)` : `db()`, `fetcher()`, `limits()`.
+
+Must:
+  Appliquer toujours l'environnement à la politique reçue : un hôte ne peut pas l'omettre (`FR-10`), et une variable illisible fait échouer la construction.
+  Valider les bornes : `fetch_interval_secs` dans `60..=2_592_000`, `max_backoff_secs` au moins égal à l'intervalle, `poll_batch` dans `1..=1000`, `max_entries_per_fetch` dans `1..=10_000`, `max_subscriptions_per_user` dans `1..=10_000`, `lease_secs` **strictement supérieur** au délai effectif de la politique. Sinon `InvalidConfig(<nom du champ>)`.
+
+Must not:
+  Lancer une requête ou un run à la construction. Poser une cellule ou un état global.
+
+Raises:
+  `FeedsError::InvalidConfig`.
+
+Depends on:
+  ./policy.sdd, ./fetch.sdd, ./error.sdd, @sea_orm.
+
+Tasks:
+  [ ] Lot 2, case F8 : tests d'abord (un par `Scenario`), puis ./config.rs ; déclarer `pub mod config;` dans ./mod.rs.
+
+Done when:
+  Les `Scenario` sont verts sur `feeds` et `--all-features`.
+
+Scenario: les défauts sont valides
+  Given une base, la politique et les bornes par défaut et un environnement vide
+  When le service est construit
+  Then il réussit avec ces bornes
+
+Scenario: l'environnement s'applique toujours
+  Given un environnement posant `MIRYAD_FEEDS_TIMEOUT_SECS` à `abc`, puis à `700`, puis à `300` avec un bail de 300
+  When le service est construit
+  Then `InvalidConfig` nommant la variable, deux fois, puis `InvalidConfig` nommant `lease_secs`
+
+Scenario: une borne hors limites est refusée
+  Given tour à tour un intervalle de 59, un recul inférieur à l'intervalle, un lot de 0, un maximum d'entrées de 0 et un plafond d'abonnements de 0
+  When le service est construit
+  Then `InvalidConfig` nommant le champ

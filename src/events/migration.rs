@@ -318,7 +318,7 @@ mod tests {
 
     /// Scenario « up pose les deux tables et l'index » :
     /// `#[ignore]` faute de PostgreSQL (`MIRYAD_TEST_PG_URL`) ; rejouer avec
-    /// `MIRYAD_TEST_PG_URL=postgres://… cargo test --no-default-features --features events -- events::migration -- --ignored`.
+    /// `MIRYAD_TEST_PG_URL=postgres://… cargo test --no-default-features --features events -- --ignored events::migration`.
     #[tokio::test]
     #[ignore = "exige PostgreSQL (MIRYAD_TEST_PG_URL)"]
     async fn up_pose_les_deux_tables_et_l_index() {
@@ -464,7 +464,7 @@ mod tests {
 
     /// Scenario « la clé de déduplication est unique mais facultative » :
     /// `#[ignore]` faute de PostgreSQL (`MIRYAD_TEST_PG_URL`) ; rejouer avec
-    /// `MIRYAD_TEST_PG_URL=postgres://… cargo test --no-default-features --features events -- events::migration -- --ignored`.
+    /// `MIRYAD_TEST_PG_URL=postgres://… cargo test --no-default-features --features events -- --ignored events::migration`.
     #[tokio::test]
     #[ignore = "exige PostgreSQL (MIRYAD_TEST_PG_URL)"]
     async fn la_cle_de_deduplication_est_unique_mais_facultative() {

@@ -1,0 +1,61 @@
+Spec: purge — rétention des notifications
+
+Platform: Rust/miryad-core/lib — SeaORM, restate-sdk (via `workflow::periodic`) ; feature `notifications`
+
+Purpose:
+  Borner la table dans le temps (DSD `miryad-core/notifications`, `FR-5`, `DEC-4`) par une tâche périodique Restate. Fichier neuf.
+
+Owns:
+  ./purge.rs
+
+References:
+  /src/workflow/periodic.sdd — `PeriodicJob`, `start_periodic` ; ./entity.sdd — la table ; ../events/dispatch.sdd — précédent de tâche périodique
+
+Exposes:
+  `NotificationsLimits` — `pub struct { read_retention_secs: i64, unread_retention_secs: i64, purge_interval_secs: u64 }`, `Clone`, `Copy`, `Debug`, `PartialEq`, `Eq`, `Default` = `2_592_000` (30 jours), `7_776_000` (90 jours), `3_600`.
+  `NotificationsJob` — `pub struct`, `NotificationsJob::new(db: DatabaseConnection, limits: NotificationsLimits) -> Result<Self, NotificationsError>`, implémente `workflow::periodic::PeriodicJob`.
+  `start_notifications(config: &WorkflowConfig, http: &reqwest::Client) -> Result<(), WorkflowError>` — `start_periodic(config, http, "notifications:purge")`, idempotent.
+  `pub(crate) async fn purge_notifications(db, limits: NotificationsLimits, now: DateTimeUtc) -> Result<u64, sea_orm::DbErr>`.
+
+Must:
+  `new` rend `InvalidRegistration` (`004`) si l'une des trois valeurs est nulle ou négative, ou si `unread_retention_secs < read_retention_secs`.
+  `prefix() = "notifications"` ; `interval("notifications:purge")` = `Ok(Some(purge_interval_secs))`, toute autre clé `Ok(None)`.
+  `purge_notifications` supprime les lues dont `created_at < now - read_retention_secs` et les non lues dont `created_at < now - unread_retention_secs` ; elle rend le nombre de lignes supprimées. Une échéance non calculable ne supprime rien.
+  `tick` appelle la purge à l'instant courant, journalise le nombre (`debug`) ou l'erreur (`error`) et rend toujours `Ok` : le tick suivant réessaie.
+
+Must not:
+  Supprimer une coupure. Replanifier elle-même (c'est `periodic`).
+
+Depends on:
+  /src/workflow/periodic.sdd, /src/workflow/client.sdd, ./entity.sdd, ./error.sdd, @sea_orm, @chrono, @async_trait, @tracing.
+
+Tasks:
+  [ ] Lot 2, case N10 : tests d'abord (SQLite migré, ingress factice pour `start_notifications`), puis ./purge.rs ; déclarer `pub mod purge;` dans ./mod.rs.
+
+Done when:
+  Les `Scenario` sont verts sur `notifications` et `--all-features`. La chaîne réelle sur Restate est couverte par les bancs de /src/workflow/periodic.sdd.
+
+Scenario: des bornes invalides sont refusées
+  Given chaque valeur mise à zéro, une rétention négative, puis une rétention des non lues plus courte que celle des lues
+  When `new` est appelée avec chacune, puis avec les valeurs par défaut
+  Then `004` à chaque fois, puis `Ok`
+
+Scenario: chaque état a sa rétention
+  Given à l'instant `now` une lue et une non lue de 31 jours, une lue et une non lue de 91 jours, une lue de 29 jours
+  When `purge_notifications` est appelée avec les valeurs par défaut
+  Then sont supprimées la lue de 31 jours et les deux de 91 jours, soit 3 ; restent la non lue de 31 jours et la lue de 29 jours
+
+Scenario: la purge est une tâche périodique
+  Given un `NotificationsJob`
+  When `prefix`, `interval("notifications:purge")` et `interval("notifications:autre")` sont lus
+  Then `"notifications"`, `Some(3600 s)`, `None`
+
+Scenario: un tick en panne ne rompt rien
+  Given la table absente
+  When `tick` est appelé
+  Then `Ok` et une trace `error`
+
+Scenario: le démarrage poste sur la chaîne de purge
+  Given un ingress factice
+  When `start_notifications` est appelée
+  Then une requête `POST …/Periodic/notifications:purge/start/send` part

@@ -1,0 +1,43 @@
+Spec: entity — entités des quatre tables `miryad_feeds*`
+
+Platform: Rust/miryad-core/lib — SeaORM ; feature `feeds`
+
+Purpose:
+  Les modèles SeaORM des tables de ./migration.sdd (DSD `miryad-core/feeds`, `FR-2`). Les quatre sont regroupés en un fichier : un seul contrat de mapping, sans comportement. Fichier neuf.
+
+Owns:
+  ./entity.rs
+
+References:
+  ./migration.sdd — le DDL ; ../notifications/entity.sdd — précédent de forme
+
+Exposes:
+  Quatre sous-modules `pub mod feed`, `pub mod subscription`, `pub mod entry`, `pub mod state`, chacun avec `Model` (`DeriveEntityModel`, `Clone`, `Debug`, `PartialEq`, `Eq`), `Entity`, `Column`, `PrimaryKey`, `Relation` (vide), `ActiveModel`, sur les tables
+    `miryad_feeds`, `miryad_feeds_subscriptions`, `miryad_feeds_entries`, `miryad_feeds_entry_states`. Les champs reprennent les colonnes de ./migration.sdd : `id` `i32` sauf `entry::Model::id` et `state::Model::entry_id` en `i64` ; nullable en `Option` ; dates en `DateTimeUtc`.
+  La clé primaire de `state` est (`user_id`, `entry_id`), sans auto-incrément.
+  `Debug` de `feed::Model` est **manuel** : tous les champs sauf `url`, rendu `"<redacted>"`.
+
+Must:
+  Ne contenir que le mapping et ce `Debug`. Une URL de flux peut porter un jeton d'accès : elle ne sort d'aucun `Debug`.
+
+Must not:
+  Poser une relation. Implémenter `MiryadResource` : le module monte ses propres surfaces (DSD `DEC-10`).
+
+Depends on:
+  ./migration.sdd, @sea_orm.
+
+Tasks:
+  [ ] Lot 2, case F4 : tests d'abord (SQLite migré), puis ./entity.rs ; déclarer `pub mod entity;` dans ./mod.rs.
+
+Done when:
+  Les `Scenario` sont verts sur `feeds` et `--all-features`.
+
+Scenario: chaque modèle relit ce que sa table porte
+  Given la base SQLite migrée et une ligne de chaque table, champs nullables renseignés puis absents
+  When elles sont relues
+  Then tous les champs sont rendus à l'identique
+
+Scenario: le Debug d'un flux ne montre pas son URL
+  Given un flux dont l'URL contient `token=secret`
+  When il est formaté par `Debug`
+  Then ni `secret` ni l'hôte de l'URL n'apparaissent

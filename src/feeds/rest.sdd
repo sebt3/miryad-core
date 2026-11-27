@@ -1,0 +1,52 @@
+Spec: rest — routeur REST des flux
+
+Platform: Rust/miryad-core/lib — axum ; feature `feeds`
+
+Purpose:
+  La surface REST du module (DSD `miryad-core/feeds`, `FR-8`, `DEC-10`) : un routeur que l'application fusionne. Aucune logique : résoudre l'utilisateur, appeler ./subscriptions.sdd et ./entries.sdd, traduire l'erreur. Fichier neuf.
+
+Owns:
+  ./rest.rs
+
+References:
+  ../notifications/rest.sdd — précédent de routeur de compte ; /src/rest/error.sdd — `RestError` ; ./subscriptions.sdd, ./entries.sdd ; /src/users/user.sdd — `resolve_user`
+
+Exposes:
+  `pub fn feeds_router<S>(service: FeedsService) -> Router<S>` — `S: Clone + Send + Sync + 'static`, `MiryadAuthState: FromRef<S>`. Routes sous `/api/v1/feeds` :
+    `GET /subscriptions` (`page`, `per_page`) ; `POST /subscriptions` corps `{"url"}` → `201` si créé, `200` sinon, avec la vue ; `DELETE /subscriptions/{feed_id}` → `204` ;
+    `GET /entries` (`feed_id`, `unread`, `liked`, `page`, `per_page`) ; `GET /entries/{id}` ; `PUT /entries/{id}/state` corps `{"read"?, "liked"?}` → `204` ; `POST /entries/read-all` corps `{"up_to", "feed_id"?}` → `{"marked": n}`.
+
+Must:
+  Chaque route exige un principal (session ou Bearer, contrat de `/src/auth/dual.rs`) et agit sur l'utilisateur de `resolve_user`, sur la base du service.
+  `unread` et `liked` absents valent `false` ; la pagination suit `Pagination::from_raw`. Un corps portant un champ inconnu est refusé.
+  Traduire : `001`, `002` et `006` → `RestError::InvalidInput` ; `003` → `RestError::NotFound` ; `004` et `005` → `RestError::Internal` ; un `DbErr` → `RestError::Database`.
+
+Must not:
+  Accepter un identifiant d'utilisateur venu de la requête. Tracer une URL ou un corps. Ajouter une route sous `/src/rest/`. Contribuer au document OpenAPI ou à l'IR.
+
+Raises:
+  `RestError`.
+
+Depends on:
+  ./subscriptions.sdd, ./entries.sdd, ./config.sdd, ./error.sdd, /src/rest/error.sdd, /src/auth/mod.sdd, /src/users/user.sdd, /src/query.sdd, @axum.
+
+Tasks:
+  [ ] Lot 2, case F17 : tests d'abord (routeur monté sur SQLite migré, serveur de flux factice, patron de ../notifications/rest.rs), puis ./rest.rs ; déclarer `pub mod rest;` dans ./mod.rs.
+
+Done when:
+  Les `Scenario` sont verts sur `feeds` et `--all-features`.
+
+Scenario: sans principal, aucune route ne répond
+  Given le routeur et aucune authentification
+  When chacune des sept routes est appelée
+  Then `401`, aucune écriture et aucune requête sortante
+
+Scenario: de l'abonnement au désabonnement
+  Given un flux de deux entrées
+  When `ana` s'abonne deux fois, liste, lit une entrée, la marque lue et aimée, marque tout, puis se désabonne
+  Then `201` puis `200`, les corps portent les champs des services, les filtres suivent chaque marquage, `204`
+
+Scenario: les erreurs prennent leur statut
+  Given `ana` et un flux suivi par `ben` seul
+  When elle s'abonne à `ftp://a/`, à une page HTML, lit l'entrée de `ben` et se désabonne de son flux
+  Then `422`, `422`, `404`, `404`

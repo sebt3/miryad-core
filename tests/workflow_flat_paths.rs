@@ -102,6 +102,9 @@ fn chemins_plats_resolvent_depuis_l_exterieur() {
     // Amendement 2026-11-24 (`periodic`) : la fonction de planification en position de valeur,
     // sans appel (mêmes motifs que `configure_policy` ci-dessus).
     std::hint::black_box(miryad_core::workflow::start_periodic);
+    // Amendement 2026-11-27 (`events#FR-8`, case C2-10) : `trigger_run_named` en position de
+    // valeur, sans appel (mêmes motifs que ci-dessus) — sans jamais nommer `client`.
+    std::hint::black_box(miryad_core::workflow::trigger_run_named);
 }
 
 /// Scenario « les steps croisés n'existent que sous leur croisement de features » : depuis l'extérieur de

@@ -1,0 +1,53 @@
+Spec: migration — tables `miryad_feeds*` (`m20261129_000001_create_feeds`)
+
+Platform: Rust/miryad-core/lib — sea-orm-migration ; feature `feeds`
+
+Purpose:
+  Pose les quatre tables du module (DSD `miryad-core/feeds`, `FR-2`, préfixe `miryad_feeds`) par **une** migration gardée hors de `src/migration/`, même forme que `../notifications/migration.sdd`. Contrat de schéma immuable. Fichier neuf.
+
+Owns:
+  ./migration.rs
+
+References:
+  ../notifications/migration.sdd, ../events/migration.sdd — précédents de forme ; /src/migration/mod.sdd — assemblage ; ./entity.sdd — les entités qui mappent ces colonnes
+
+Exposes:
+  `pub(crate) fn migrations() -> Vec<Box<dyn MigrationTrait>>`.
+
+Must:
+  `migrations()` rend exactement une entrée, `m20261129_000001_create_feeds`.
+  `up` pose, `if_not_exists`, dans cet ordre :
+    `miryad_feeds` : `id` entier `not_null` `auto_increment` clé primaire ; `url_hash` chaîne de 64 `not_null` ; `url` texte `not_null` ; `title` chaîne de 1024 nullable ; `etag` chaîne de 1024 nullable ; `last_modified` chaîne de 128 nullable ;
+      `last_fetched_at`, `last_success_at` `timestamp_with_time_zone` nullables ; `next_fetch_at`, `created_at` `timestamp_with_time_zone` `not_null` ; `failure_count` entier `not_null` ; index **unique** `uq_miryad_feeds_url_hash`, index `ix_miryad_feeds_next_fetch_at`.
+    `miryad_feeds_subscriptions` : `id` entier `not_null` `auto_increment` clé primaire ; `user_id`, `feed_id` entiers `not_null` ; `created_at` `timestamp_with_time_zone` `not_null` ; index **unique** `uq_miryad_feeds_subscriptions` (`user_id`, `feed_id`), index `ix_miryad_feeds_subscriptions_feed` (`feed_id`).
+    `miryad_feeds_entries` : `id` `big_integer` `not_null` `auto_increment` clé primaire ; `feed_id` entier `not_null` ; `identity` chaîne de 64 `not_null` ; `title`, `link`, `summary`, `content` textes nullables ; `author` chaîne de 512 nullable ;
+      `published_at`, `updated_at` `timestamp_with_time_zone` nullables ; `fetched_at` `timestamp_with_time_zone` `not_null` ; index **unique** `uq_miryad_feeds_entries_identity` (`feed_id`, `identity`), index `ix_miryad_feeds_entries_feed` (`feed_id`, `id`).
+    `miryad_feeds_entry_states` : `user_id` entier `not_null` ; `entry_id` `big_integer` `not_null` ; `read_at`, `liked_at` `timestamp_with_time_zone` nullables ; clé primaire (`user_id`, `entry_id`) ; index `ix_miryad_feeds_entry_states_entry` (`entry_id`).
+  Aucun défaut côté serveur. `down` supprime les quatre tables dans l'ordre inverse (`DROP TABLE` sans `IF EXISTS`).
+
+Must not:
+  Poser une clé étrangère. Modifier une autre table.
+
+Depends on:
+  @sea_orm_migration.
+
+Tasks:
+  [ ] Lot 2, case F2 : tests d'abord (un par `Scenario`, SQLite en mémoire par `up`/`down` de la migration seule), puis ./migration.rs ; déclarer `pub(crate) mod migration;` et `pub(crate) use migration::migrations;` dans ./mod.rs.
+
+Done when:
+  Les `Scenario` sont verts sur `feeds` et `--all-features`.
+
+Scenario: le registre rend une entrée nommée
+  Given `migrations()`
+  When ses noms sont lus
+  Then exactement `m20261129_000001_create_feeds`
+
+Scenario: up pose les quatre tables et leurs unicités
+  Given une base SQLite vide
+  When `up` est jouée, puis chaque table reçoit deux lignes en conflit sur son unicité (URL, abonnement, identité d'entrée, état)
+  Then les quatre tables existent avec leurs colonnes et chaque seconde insertion est refusée
+
+Scenario: down défait et up se rejoue
+  Given la migration appliquée
+  When `down` puis `up` sont jouées
+  Then `down` ne laisse aucune des quatre tables et `up` les repose

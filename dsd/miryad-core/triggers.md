@@ -92,6 +92,13 @@ Lancer un run de workflow sur un horaire ou sur un événement, par des liaisons
     - **Consequences:** une boucle qui double accumule un retard jusqu'à la désactivation de la liaison, qui solde les remises en attente. L'attente n'est pas un essai (`miryad-core/events#FR-7`). Les tirs sont tracés dans une table à part, `miryad_trigger_firings`, posée par une migration neuve : aucune exception de migration, et une remise reprise ne consomme pas deux fois la cadence.
     - **Source:** user instruction, 2026-11-26
 
+- **DEC-8 - Le filtre de portée d'une liaison compare par segments** (2026-11-27)
+    - **Context:** la comparaison de chaînes brutes fait couvrir `feeds/12` par `feeds/1`, et `workflow/deploy-prod` par `workflow/deploy`.
+    - **Decision:** un filtre couvre la portée égale et ses sous-chemins, séparés par `/` ; même règle que les coupures de notifications (`miryad-core/notifications#DEC-2`).
+    - **Alternatives:** un séparateur final dans les portées émises ; documenter le préfixe brut.
+    - **Consequences:** plus de filtre sur un début de segment ; amende `SpecDD /src/triggers/consumer.sdd`, avant toute publication (0.5.0).
+    - **Source:** user instruction, 2026-11-27
+
 ## Acceptance Criteria
 
 - **AC-1:** Une liaison `event` ne lance rien pour un événement d'un autre type ; une liaison `schedule` lance un run par échéance.

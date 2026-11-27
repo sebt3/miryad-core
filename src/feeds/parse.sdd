@@ -1,0 +1,71 @@
+Spec: parse — d'un document Atom, RSS ou JSON Feed aux entrées à stocker
+
+Platform: Rust/miryad-core/lib — `feed-rs` 3 (feature `sanitize`) ; feature `feeds`
+
+Purpose:
+  Transformer les octets récupérés en un flux borné, assaini, dont chaque entrée porte une identité **stable** d'une lecture à l'autre (DSD `miryad-core/feeds`, `FR-6`, `DEC-8`). Pur. Fichier neuf.
+
+Owns:
+  ./parse.rs
+
+References:
+  /dsd/miryad-core/feeds.md — `FR-6`, `DEC-8` ; ./error.sdd — `FeedUnavailable` (`002`)
+
+Exposes:
+  `pub(crate) struct ParsedFeed { title: Option<String>, entries: Vec<ParsedEntry> }`.
+  `pub(crate) struct ParsedEntry { identity: String, title: Option<String>, link: Option<String>, author: Option<String>, summary: Option<String>, content: Option<String>, published_at: Option<DateTimeUtc>, updated_at: Option<DateTimeUtc> }` — `Clone`, `Debug`, `PartialEq`.
+  `pub(crate) fn parse_feed(body: &[u8], url: &reqwest::Url, max_entries: usize) -> Result<ParsedFeed, FeedsError>`.
+
+Must:
+  Construire l'analyseur avec l'URL du flux pour base, l'assainissement activé et un **générateur d'identifiant qui rend la chaîne vide** : celui de `feed-rs` par défaut dérive du lien et du titre, ou tire un UUID au hasard, ce qui dupliquerait l'entrée à chaque lecture.
+  Passer les octets bruts (le jeu de caractères vient du prologue XML). Un document non reconnu : `FeedUnavailable`. Un flux sans entrée est valide.
+  Lien d'une entrée : le premier lien sans `rel` ou de `rel="alternate"`, sinon le premier ; gardé seulement s'il est `http` ou `https` et tient en 2048 octets.
+  Identité : SHA-256 en hexadécimal (64 caractères) de `guid:<identifiant>` s'il est non vide, sinon de `link:<lien retenu>`, sinon de `content:` suivi du titre, du résumé, du contenu et de la date de publication, séparés par un octet nul.
+  `title` : texte tel que rendu par l'analyseur, destiné à être **affiché comme texte** ; `author` : nom du premier auteur ; `title` (du flux et d'une entrée) borné à 1024 octets et `author` à 512, coupés sur une frontière de caractère.
+  `summary` et `content` sont du **HTML sûr** ; un texte `text/plain` est échappé (`&`, `<`, `>`, `"`, `'`). Autres types : un résumé est toujours assaini ; un contenu n'est gardé, assaini, que s'il est `text/html` ou `application/xhtml+xml`, sinon il est écarté.
+  Au plus `max_entries` entrées, les premières du document ; une identité répétée ne garde que sa première occurrence. L'ordre du document est conservé.
+
+Must not:
+  Faire une entrée-sortie ou résoudre une entité externe. Dériver une identité d'une horloge, d'un aléa ou de la position. Tracer un contenu.
+
+Raises:
+  `FeedsError::FeedUnavailable`.
+
+Depends on:
+  ./error.sdd, @feed_rs, @sha2, @hex.
+
+Tasks:
+  [ ] Lot 2, case F7 : tests d'abord (documents en littéral), puis ./parse.rs ; déclarer `mod parse;` dans ./mod.rs. Si l'API de `feed-rs` ne permet pas un `Must`, STOP et question.
+
+Done when:
+  Les `Scenario` sont verts sur `feeds` et `--all-features`.
+
+Scenario: les trois formats sont lus
+  Given le même contenu en Atom, RSS 2.0 et JSON Feed
+  When `parse_feed` est appelée
+  Then le titre du flux, les titres, liens et dates des entrées sont rendus
+
+Scenario: une identité est stable
+  Given des entrées avec identifiant, avec lien seul, puis sans identifiant ni lien
+  When le même document est analysé deux fois
+  Then chaque entrée garde son identité, et trois entrées distinctes ont trois identités
+
+Scenario: l'identifiant prime, puis le lien
+  Given une entrée à identifiant dont titre et lien changent, une entrée à lien seul dont le titre change, puis une entrée sans l'un ni l'autre dont le titre change
+  When les deux versions sont analysées
+  Then les deux premières gardent leur identité, la troisième en change
+
+Scenario: le HTML hostile est neutralisé
+  Given un résumé HTML portant `<script>` et `onerror=`, un résumé texte portant `<b>` et un lien `javascript:alert(1)`
+  When le document est analysé
+  Then ni `<script>` ni `onerror` ne subsistent, le texte est échappé et le lien est absent
+
+Scenario: les bornes sont tenues
+  Given cinq entrées dont deux de même identifiant, un titre de 2000 octets multi-octets, et `max_entries` 3
+  When le document est analysé
+  Then au plus trois entrées sans doublon, les premières, et un titre valide d'au plus 1024 octets
+
+Scenario: ce qui n'est pas un flux est refusé
+  Given une page HTML, un JSON quelconque, des octets vides, puis un flux sans entrée
+  When ils sont analysés
+  Then `002` trois fois, puis un flux vide
