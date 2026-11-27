@@ -75,6 +75,13 @@ impl sea_orm_migration::MigratorTrait for Migrator {
             .into_iter()
             .chain(crate::triggers::migrations())
             .collect();
+        // Amendement 2026-11-27 (`notifications`) : fin de liste, après les entrées `events` et,
+        // le cas échéant, `triggers`, jamais avant une entrée existante.
+        #[cfg(feature = "notifications")]
+        let migrations: Vec<Box<dyn sea_orm_migration::MigrationTrait>> = migrations
+            .into_iter()
+            .chain(crate::notifications::migrations())
+            .collect();
         migrations
     }
 
@@ -177,6 +184,8 @@ mod tests {
             "m20261124_000003_create_triggers",
             "m20261127_000001_create_trigger_firings",
         ]);
+        #[cfg(feature = "notifications")]
+        stems.push("m20261128_000001_create_notifications");
         stems
     }
 
@@ -412,8 +421,12 @@ mod tests {
         // migration du module events, ajoutée en fin de liste après `dashboards` (amendement
         // 2026-11-24) ; sous `triggers`, c'est la seconde migration du module triggers — la
         // table des tirs — ajoutée après la sienne en fin de liste (amendements 2026-11-24 et
-        // 2026-11-26). C'est elle que `down(Some(1))` défait.
-        let expected_last = if cfg!(feature = "triggers") {
+        // 2026-11-26) ; sous `notifications`, c'est la migration du module notifications, ajoutée
+        // en fin de liste après `events` et, le cas échéant, `triggers` (amendement 2026-11-27).
+        // C'est elle que `down(Some(1))` défait.
+        let expected_last = if cfg!(feature = "notifications") {
+            "m20261128_000001_create_notifications"
+        } else if cfg!(feature = "triggers") {
             "m20261127_000001_create_trigger_firings"
         } else if cfg!(feature = "events") {
             "m20261124_000002_create_events"
@@ -546,7 +559,11 @@ mod tests {
                 .expect("has_table probe succeeds"),
             "les tables miryad_matrix_* existent après up"
         );
-        let expected_last: &str = if cfg!(feature = "triggers") {
+        let expected_last: &str = if cfg!(feature = "notifications") {
+            // La migration du module notifications est ajoutée en fin de liste après `events`
+            // et, le cas échéant, `triggers` (amendement 2026-11-27) : elle ferme le tracking.
+            "m20261128_000001_create_notifications"
+        } else if cfg!(feature = "triggers") {
             // La seconde migration du module triggers (la table des tirs) est ajoutée après
             // toutes les autres en fin de liste (amendement 2026-11-26, après la sienne du
             // 2026-11-24) : elle ferme le tracking.
@@ -616,10 +633,67 @@ mod tests {
         }
     }
 
+    /// Scenario (amendement 2026-11-27, case N3 du lot 2) : « les notifications s'ajoutent en
+    /// fin de liste et se défont en tête ». `m20261128_000001_create_notifications` est la
+    /// dernière entrée du tracking — après `events` et, le cas échéant, `triggers` (la feature
+    /// les implique via `events`) — ; ses deux tables existent après `up` et disparaissent après
+    /// un `down` d'un seul cran, les tables d'`events` restant en place.
+    #[cfg(feature = "notifications")]
+    #[tokio::test]
+    async fn notifications_tables_are_applied_last_and_removed_first() {
+        let db = fresh_db().await;
+        Migrator::up(&db, None)
+            .await
+            .expect("up applies the historical migrations and the notifications module");
+        let manager = SchemaManager::new(&db);
+        for table in ["miryad_notifications", "miryad_notification_mutes"] {
+            assert!(
+                manager.has_table(table).await.expect("has_table probe succeeds"),
+                "les deux tables du module notifications existent après up : {table}"
+            );
+        }
+        assert!(
+            manager
+                .has_table("miryad_events")
+                .await
+                .expect("has_table probe succeeds"),
+            "la table d'`events` (impliquée par `notifications`) est posée"
+        );
+        assert_eq!(
+            dedicated_versions(&db).await.last().map(String::as_str),
+            Some("m20261128_000001_create_notifications"),
+            "la migration des notifications est la dernière entrée du tracking"
+        );
+        Migrator::down(&db, Some(1))
+            .await
+            .expect("down Some(1) défait la migration des notifications en tête");
+        assert!(
+            !dedicated_versions(&db)
+                .await
+                .iter()
+                .any(|version| version == "m20261128_000001_create_notifications"),
+            "le pas retire l'entrée du module notifications du tracking"
+        );
+        for table in ["miryad_notifications", "miryad_notification_mutes"] {
+            assert!(
+                !manager.has_table(table).await.expect("has_table probe succeeds"),
+                "down retire {table} avant les tables d'`events`"
+            );
+        }
+        assert!(
+            manager
+                .has_table("miryad_events")
+                .await
+                .expect("has_table probe succeeds"),
+            "les tables d'`events` restent en place après le pas"
+        );
+    }
+
     /// Remonte les migrations des modules ajoutés en fin de liste après `lymaille`
-    /// (`dashboards`, `events`, `triggers` — amendements 2026-11-24, dans cet ordre d'ajout),
-    /// une par une en ordre inverse, sans toucher au module lymaille. Func séparée pour la
-    /// limite `too_many_lines` du harnais, même raison que les sondes compactes ci-dessous.
+    /// (`dashboards`, `events`, `triggers` — amendements 2026-11-24, dans cet ordre d'ajout —
+    /// puis `notifications` — amendement 2026-11-27), une par une en ordre inverse, sans toucher
+    /// au module lymaille. Func séparée pour la limite `too_many_lines` du harnais, même raison
+    /// que les sondes compactes ci-dessous.
     #[cfg(all(
         feature = "lymaille",
         any(feature = "dashboards", feature = "events", feature = "triggers")
@@ -634,7 +708,11 @@ mod tests {
                 .await
                 .expect("has_column probe succeeds")
         }
-        let expected_last = if cfg!(feature = "triggers") {
+        let expected_last = if cfg!(feature = "notifications") {
+            // Sous `notifications`, la migration du module ferme le tracking, ajoutée en fin de
+            // liste après `events` et, le cas échéant, `triggers` (amendement 2026-11-27).
+            "m20261128_000001_create_notifications"
+        } else if cfg!(feature = "triggers") {
             // Sous `triggers`, la seconde migration du module (la table des tirs, amendement
             // 2026-11-26) ferme le tracking, ajoutée après la sienne du 2026-11-24.
             "m20261127_000001_create_trigger_firings"
@@ -650,6 +728,8 @@ mod tests {
              liste qui ferme le tracking"
         );
         let queueued: Vec<(&str, &str)> = vec![
+            #[cfg(feature = "notifications")]
+            ("m20261128_000001_create_notifications", "miryad_notifications"),
             #[cfg(feature = "triggers")]
             (
                 "m20261127_000001_create_trigger_firings",
@@ -813,10 +893,14 @@ mod tests {
             Some("m20261124_000001_create_dashboards"),
             "la migration du module dashboards est la dernière entrée du tracking"
         );
+        #[cfg(feature = "notifications")]
+        Migrator::down(&db, Some(1))
+            .await
+            .expect("down Some(1) défait d'abord la migration du module notifications (amendement 2026-11-27, fin de liste après `events`/`triggers`)");
         #[cfg(feature = "triggers")]
         Migrator::down(&db, Some(1))
             .await
-            .expect("down Some(1) défait d'abord la seconde migration du module triggers (la table des tirs, amendement 2026-11-26)");
+            .expect("down Some(1) défait ensuite la seconde migration du module triggers (la table des tirs, amendement 2026-11-26)");
         #[cfg(feature = "triggers")]
         Migrator::down(&db, Some(1))
             .await

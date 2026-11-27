@@ -174,9 +174,11 @@ mod tests {
     /// `Scenario` : « la migration suit l'ordre d'enregistrement attendu » — quatre entrées
     /// après les trois internes ; une de plus sous `workflow` (004), une de plus sous `matrix`
     /// puis cinq sous `lymaille`, une sous `dashboards`, une sous `events` et deux sous
-    /// `triggers` (amendements 2026-10-06, 2026-11-02, lot 2 2026-11-03, du 2026-11-13, du
-    /// 2026-11-14, du 2026-11-22 et du 2026-11-24, et l'amendement 2026-11-26 qui ajoute la
-    /// table des tirs en fin de liste, chacune en dernier).
+    /// `triggers`, une sous `notifications` (amendements 2026-10-06, 2026-11-02, lot 2
+    /// 2026-11-03, du 2026-11-13, du 2026-11-14, du 2026-11-22 et du 2026-11-24, et
+    /// l'amendement 2026-11-26 qui ajoute la table des tirs en fin de liste, puis
+    /// l'amendement 2026-11-27 qui ajoute la migration des notifications en toute fin, chacune
+    /// en dernier).
     #[tokio::test]
     async fn get_migration_files_registers_the_index_migration_after_the_three_internals() {
         let files = Migrator::get_migration_files();
@@ -209,17 +211,20 @@ mod tests {
             "m20261124_000003_create_triggers",
             "m20261127_000001_create_trigger_firings",
         ]);
+        #[cfg(feature = "notifications")]
+        expected.push("m20261128_000001_create_notifications");
 
         assert_eq!(
             names, expected,
             "l'index s'inscrit après les internes et la 004 gatée ; en fin de liste, hors \
-             `lymaille`, `dashboards`, `events` ni `triggers`, la migration matrix est dernière, \
-             sous `lymaille` c'est la dernière migration du module — la provenance des toolsets \
-             (migration lymaille 0.4.0 du 2026-11-22) — sous `dashboards` sans `events` c'est la \
-             migration du module dashboards qui ferme la liste, et sous `events` puis `triggers` \
-             c'est la migration de chacun de ces modules, dans cet ordre d'ajout (amendements \
-             2026-10-06, 2026-11-02, 2026-11-03, du 2026-11-13, du 2026-11-14, du 2026-11-22 et \
-             du 2026-11-24)"
+             `lymaille`, `dashboards`, `events`, `triggers` ni `notifications`, la migration \
+             matrix est dernière, sous `lymaille` c'est la dernière migration du module — la \
+             provenance des toolsets (migration lymaille 0.4.0 du 2026-11-22) — sous `dashboards` \
+             sans `events` c'est la migration du module dashboards qui ferme la liste, sous \
+             `events` puis `triggers` c'est la migration de chacun de ces modules, dans cet ordre \
+             d'ajout, et sous `notifications` c'est la migration du module notifications, ajoutée \
+             après elles toutes (amendements 2026-10-06, 2026-11-02, 2026-11-03, du 2026-11-13, \
+             du 2026-11-14, du 2026-11-22, du 2026-11-24, du 2026-11-26 et du 2026-11-27)"
         );
     }
 }

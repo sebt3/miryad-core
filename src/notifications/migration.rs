@@ -13,8 +13,6 @@ const NAME: &str = "m20261128_000001_create_notifications";
 
 /// Migrations du module à assembler par l'hôte (`/src/migration/mod.sdd`, case N3 du lot 2,
 /// en fin de liste **après** les entrées `triggers`) : une seule entrée.
-// allow autorisé par ./migration.sdd (Tasks) : appelant posé à la case N3 du lot 2
-#[allow(dead_code)]
 #[must_use]
 pub(crate) fn migrations() -> Vec<Box<dyn sea_orm_migration::MigrationTrait>> {
     vec![Box::new(Migration)]

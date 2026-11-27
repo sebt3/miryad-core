@@ -7,6 +7,4 @@ pub mod error;
 /// Migration interne du module (`./migration.sdd`), assemblée par `/src/migration/mod.rs`
 /// à la case N3 du lot 2.
 pub(crate) mod migration;
-// allow autorisé par ./migration.sdd (Tasks) : appelant posé à la case N3 du lot 2
-#[allow(unused_imports)]
 pub(crate) use migration::migrations;
