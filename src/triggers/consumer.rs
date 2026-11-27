@@ -315,7 +315,7 @@ async fn tirer_liaison(
     };
     let vars = event_vars(&liaison.vars, event);
     let cle = event_run_key(liaison.id, event.id);
-    if trigger_run_keyed(
+    match trigger_run_keyed(
         config.workflow(),
         config.http(),
         &definition_lue.steps,
@@ -327,19 +327,22 @@ async fn tirer_liaison(
         workflow_name_or_none(&liaison.workflow_name),
     )
     .await
-    .is_err()
     {
-        // Jamais le `Display` de l'erreur : `RestateRejected` porte le corps de la réponse,
-        // que le `Must` de ./consumer.sdd interdit de journaliser. Code et liaison seulement.
-        tracing::error!(
-            binding = liaison.id,
-            code = TriggersError::RunRejected.code(),
-            "trigger run launch failed"
-        );
-        Tirage::Retentable
-    } else {
         // `Ok` : première émission ou rejeu (`already_accepted`) — dans les deux cas, succès.
-        Tirage::Fait
+        Ok(_) => Tirage::Fait,
+        Err(err) => {
+            // Jamais le `Display` de l'erreur : `RestateRejected` porte le corps de la réponse,
+            // que le `Must` de ./consumer.sdd interdit de journaliser. Code et liaison seulement ;
+            // le code vient de `code_du_tirage` de ./schedule.rs (case N0, arbitré 2026-11-27) :
+            // `009` pour un échec Restate, `012` pour tout autre échec local. Le classement
+            // retentable ne change pas — `Err` à message fixe rend la remise rejouable.
+            tracing::error!(
+                binding = liaison.id,
+                code = super::schedule::code_du_tirage(&err),
+                "trigger run launch failed"
+            );
+            Tirage::Retentable
+        }
     }
 }
 
@@ -1324,6 +1327,58 @@ mod tests {
         assert!(
             uris.first().is_some_and(|uri| uri.contains("trg-e2-42")),
             "la liaison libre a bien tenté son tir, l'échec est réel : {uris:?}"
+        );
+    }
+
+    /// Scenario « un échec local de lancement reste retentable et se journalise 012 » (case N0) :
+    /// une liaison correspondante et un ingress qui répond `202` au corps **illisible** —
+    /// `WorkflowError::Serialization`, échec local sans réponse de refus Restate. Le classement ne
+    /// change pas (arbitré 2026-11-27) : la remise est retentable, `Err` à message fixe ; seule la
+    /// trace change — le code est rendu par `code_du_tirage` de `./schedule.rs` (`012`, `Internal`),
+    /// jamais `009` sur cette branche.
+    #[tokio::test]
+    async fn scenario_un_echec_local_de_lancement_reste_retentable_et_se_journalise_012() {
+        let stub = StubIngress::spawn(vec![ReponseStub {
+            statut: 202,
+            corps: "pas-du-json".to_string(),
+        }]);
+        let db = db_liaison_ana();
+        let (_garde, traces) = capturer_traces();
+        let rendu = lancer_pour_evenement(
+            &db,
+            &config_vers(&stub.url),
+            Some(&config_events_avec_audience("feeds.entry.created", vec![11])),
+            &evenement(42, "feeds.entry.created", "feed/1", json!({})),
+        )
+        .await;
+        assert_eq!(
+            rendu.err().as_deref(),
+            Some(ERREUR_LANCEMENT),
+            "échec local : le classement retentable ne change pas, la remise sera rejouée"
+        );
+        assert_eq!(
+            stub.requetes().len(),
+            1,
+            "une requête est partie avant le décodage : {:?}",
+            stub.requetes()
+        );
+        assert!(
+            traces
+                .lignes()
+                .iter()
+                .any(|(niveau, ligne)| *niveau == tracing::Level::ERROR
+                    && ligne.contains("MRD-TRIGGERS-012")
+                    && ligne.contains("binding=3")),
+            "l'échec local journalise 012 avec la liaison : {:?}",
+            traces.lignes()
+        );
+        assert!(
+            traces
+                .lignes()
+                .iter()
+                .all(|(_, ligne)| !ligne.contains("MRD-TRIGGERS-009")),
+            "jamais 009 sur un échec local de lancement : {:?}",
+            traces.lignes()
         );
     }
 

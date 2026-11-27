@@ -110,7 +110,8 @@ Tasks:
         l'échéance exacte, jamais `Err`. Aucun changement de production. Batterie ciblée verte : tests `triggers` (932) et `--all-features` (1936), clippy `-D warnings` sur
         `triggers` et `--all-features`, `fmt`, `specdd lint`. À valider `validator` avant `[x]`.
     Ratifié 2026-11-27 (développeur principal) : conservé tel quel.
-  [ ] Case N0 (2026-11-27), après la partie ./schedule.sdd : tests d'abord (le `Scenario` « un échec local de lancement reste retentable et se journalise 012 »), puis ./consumer.rs, qui réutilise `code_du_tirage`. Le rendu ne change pas.
+  [x] Case N0 (2026-11-27), après la partie ./schedule.sdd : tests d'abord (le `Scenario` « un échec local de lancement reste retentable et se journalise 012 »), puis ./consumer.rs, qui réutilise `code_du_tirage`. Le rendu ne change pas.
+    Validé 2026-11-27 (synthèse validator PASS : @tirer_liaison réutilise @super::schedule::code_du_tirage — aucune copie — ; @Tirage::Retentable et le rendu @Err(@ERREUR_LANCEMENT) à message fixe intacts, seul l'argument @code change ; @scenario_un_echec_local_de_lancement_reste_retentable_et_se_journalise_012 vert nommément (202 corps illisible = @Serialization prouvé, `binding=3`, absence globale de `009`) ; batterie ciblée verte).
   [ ] Case S1 (2026-11-27), après la partie /src/events/model.sdd : tests d'abord (le `Scenario` « le filtre de portée ne déborde pas sur un nom voisin »), puis ./consumer.rs, qui appelle `scope_covers`, jamais recopiée.
 
 Done when:

@@ -336,8 +336,10 @@ fn rejouer_si_passager(err: &WorkflowError) -> Result<(), JobUnavailable> {
 /// Le code de journal d'un tirage : `009` (`RunRejected`) pour un échec **passager** — ingress
 /// injoignable ou rejet HTTP, seuls cas nommés par le `Must` — `012` (`Internal`) pour tout
 /// **autre** échec de lancement (`InvalidConfig`, `Serialization` : configuration, sérialisation),
-/// jamais `009` sur ces branches (case C2-6, arbitré 2026-11-27).
-fn code_du_tirage(err: &WorkflowError) -> &'static str {
+/// jamais `009` sur ces branches (case C2-6, arbitré 2026-11-27). Partagé avec ./consumer.rs
+/// (case N0, arbitré 2026-11-27) : le classement y est réutilisé, jamais recopié.
+#[must_use]
+pub(crate) fn code_du_tirage(err: &WorkflowError) -> &'static str {
     match err {
         WorkflowError::RestateUnreachable(_) | WorkflowError::RestateRejected { .. } => {
             TriggersError::RunRejected.code()
@@ -434,18 +436,18 @@ async fn purger_tirs_orphelins(db: &DatabaseConnection) -> Result<(), sea_orm::D
         .map(|_| ())
 }
 
-/// Un `start_periodic` avec la trace d'échec du `Must` : la clé et le code `009`, jamais le
-/// corps de la réponse ni une URL.
+/// Un `start_periodic` avec la trace d'échec du `Must` : la clé et le code rendu par
+/// `code_du_tirage` — `009` (`RunRejected`) si `start_periodic` échoue sur une réponse de l'ingress
+/// (`RestateUnreachable`/`RestateRejected`), `012` (`Internal`) pour tout autre échec local, jamais
+/// le corps de la réponse ni une URL (case N0, arbitré 2026-11-27).
 async fn start_periode(config: &TriggersConfig, cle: &str) -> Result<(), ()> {
-    let rendu = start_periodic(config.workflow(), config.http(), cle).await;
-    if rendu.is_err() {
-        tracing::error!(
-            cle,
-            code = TriggersError::RunRejected.code(),
-            "triggers chain start failed"
-        );
+    match start_periodic(config.workflow(), config.http(), cle).await {
+        Ok(()) => Ok(()),
+        Err(err) => {
+            tracing::error!(cle, code = code_du_tirage(&err), "triggers chain start failed");
+            Err(())
+        }
     }
-    rendu.map_err(|_| ())
 }
 
 /// La ligne est-elle une liaison horaire active : source `schedule`, `enabled`, intervalle
@@ -1321,6 +1323,51 @@ mod tests {
                 .iter()
                 .all(|(_, ligne)| !ligne.contains("MRD-TRIGGERS-009")),
             "jamais 009 sur un échec local de lancement : {:?}",
+            traces.lignes()
+        );
+    }
+
+    /// Scenario « un démarrage de chaîne en échec local se journalise 012 » (case N0) : une liaison
+    /// interne et une configuration dont le démarrage de chaîne échoue **sans réponse de Restate** —
+    /// `ingress_url` de schéma invalide, `InvalidConfig` rendu par `start_periodic` avant toute
+    /// requête (`MRD-WORKFLOW-007`). `sync_chains_avec` rend `Ok(0)` (aucune chaîne confirmée) et le
+    /// journal porte `MRD-TRIGGERS-012` (`Internal`) avec la clé et **jamais** `MRD-TRIGGERS-009` :
+    /// la règle de code des tirs (case C2-6) déborde sur le démarrage de chaîne (arbitré 2026-11-27).
+    #[tokio::test]
+    async fn scenario_un_demarrage_de_chaine_en_echec_local_se_journalise_012() {
+        let (_garde, traces) = capturer_traces();
+        // Schéma `ftp` : `WorkflowConfig::validate` refuse avant toute requête — l'échec est local,
+        // il n'y a jamais de réponse Restate à classer.
+        let config = config_interne("ftp://restate-invalid.example/ingress");
+        let db = MockDatabase::new(DbBackend::Postgres)
+            .append_query_results(vec![Vec::<entity::Model>::new()])
+            .append_exec_results([MockExecResult {
+                last_insert_id: 0,
+                rows_affected: 0,
+            }])
+            .into_connection();
+        let rendu = sync_chains_avec(&config, &db).await;
+        assert_eq!(
+            rendu.ok(),
+            Some(0),
+            "aucune chaîne confirmée : le démarrage de l'interne échoue, aucune liaison de données"
+        );
+        assert!(
+            traces
+                .lignes()
+                .iter()
+                .any(|(niveau, ligne)| *niveau == tracing::Level::ERROR
+                    && ligne.contains("MRD-TRIGGERS-012")
+                    && ligne.contains("triggers:internal-feeds-poll")),
+            "le démarrage en échec local journalise 012 avec la clé : {:?}",
+            traces.lignes()
+        );
+        assert!(
+            traces
+                .lignes()
+                .iter()
+                .all(|(_, ligne)| !ligne.contains("MRD-TRIGGERS-009")),
+            "jamais 009 sans réponse de Restate : {:?}",
             traces.lignes()
         );
     }
