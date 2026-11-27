@@ -179,8 +179,8 @@ pub(crate) async fn tick_avec(
 /// Le tir d'une liaison interne : toujours sous `SYSTEM_SUBJECT`, clé `internal_run_key(nom,
 /// créneau de l'échéance)` — deux ticks de la même échéance rendent la même clé, donc
 /// `PreviouslyAccepted`, jamais un second run. Un échec de lancement **passager** (ingress
-/// injoignable, rejet Restate) journalise clé et code `009` et rend `Err(JobUnavailable)` ; les
-/// autres rendent `Ok` après journal (`Must`).
+/// injoignable, rejet Restate) journalise clé et code `009` et rend `Err(JobUnavailable)` ; tout
+/// **autre** échec de lancement journalise `012` (`Internal`) et rend `Ok` (case C2-6, `Must`).
 async fn tick_interne(
     config: &TriggersConfig,
     key: &str,
@@ -209,10 +209,11 @@ async fn tick_interne(
         Ok(_) => Ok(()),
         Err(err) => {
             // Jamais le `Display` de l'erreur : `RestateRejected` porte le corps de la réponse
-            // (`Must` de ./schedule.sdd). Clé et code seulement.
+            // (`Must` de ./schedule.sdd). Clé et code seulement — `009` si le refus vient de
+            // l'ingress, `012` pour tout autre échec local (`case C2-6`).
             tracing::error!(
                 key,
-                code = TriggersError::RunRejected.code(),
+                code = code_du_tirage(&err),
                 "triggers internal tick launch failed"
             );
             rejouer_si_passager(&err)
@@ -308,9 +309,11 @@ async fn tick_donnees(
     {
         Ok(_) => Ok(()),
         Err(err) => {
+            // Clé et code seulement ; `009` réservé au passager ingress, `012` pour tout autre
+            // échec local (`case C2-6`).
             tracing::error!(
                 key,
-                code = TriggersError::RunRejected.code(),
+                code = code_du_tirage(&err),
                 "triggers schedule tick launch failed"
             );
             rejouer_si_passager(&err)
@@ -322,11 +325,24 @@ async fn tick_donnees(
 /// (`001`) ou rejet HTTP (`002`, porté `RunRejected` `009` par la trace de l'appelant) — rend
 /// `Err(JobUnavailable)`, l'horloge rejoue le tick ; les autres (`InvalidConfig`,
 /// `Serialization` : rejets déterministes, hors des deux listes du `Must`) rendent `Ok` après
-/// journal de l'appelant, sans rafale de reprise.
+/// journal `012` (`Internal`) de l'appelant — jamais `009` (case C2-6) —, sans rafale de reprise.
 fn rejouer_si_passager(err: &WorkflowError) -> Result<(), JobUnavailable> {
     match err {
         WorkflowError::RestateUnreachable(_) | WorkflowError::RestateRejected { .. } => Err(JobUnavailable),
         _ => Ok(()),
+    }
+}
+
+/// Le code de journal d'un tirage : `009` (`RunRejected`) pour un échec **passager** — ingress
+/// injoignable ou rejet HTTP, seuls cas nommés par le `Must` — `012` (`Internal`) pour tout
+/// **autre** échec de lancement (`InvalidConfig`, `Serialization` : configuration, sérialisation),
+/// jamais `009` sur ces branches (case C2-6, arbitré 2026-11-27).
+fn code_du_tirage(err: &WorkflowError) -> &'static str {
+    match err {
+        WorkflowError::RestateUnreachable(_) | WorkflowError::RestateRejected { .. } => {
+            TriggersError::RunRejected.code()
+        }
+        _ => TriggersError::Internal.code(),
     }
 }
 
@@ -1226,6 +1242,87 @@ mod tests {
             "aucune chaîne démarrée pour une liaison event"
         );
         assert!(stub.requetes().is_empty(), "aucun démarrage n'est fait pour elle");
+    }
+
+    /// Scenario « un échec local de lancement se journalise 012 » (case C2-6) : une liaison
+    /// interne puis une liaison de données, et un ingress qui répond `202` au corps **illisible**
+    /// — `WorkflowError::Serialization`, hors des deux listes du `Must`. Les deux ticks rendent
+    /// `Ok` (aucune rafale), le journal porte `MRD-TRIGGERS-012` avec la clé et **jamais**
+    /// `MRD-TRIGGERS-009`.
+    #[tokio::test]
+    async fn scenario_un_echec_local_de_lancement_se_journalise_012() {
+        let (_garde, traces) = capturer_traces();
+        let corps_illisible = ReponseStub {
+            statut: 202,
+            corps: "pas-du-json".to_string(),
+        };
+        // 1) Liaison interne : la requête part, le corps 202 ne se décode pas → Serialization.
+        let stub = StubIngress::spawn(vec![corps_illisible.clone()]);
+        let rendu = tick_avec(
+            Some(&config_interne(&stub.url)),
+            &db_vierge(),
+            "triggers:internal-feeds-poll",
+            DUE_FIXE_MS,
+        )
+        .await;
+        assert_eq!(
+            rendu,
+            Ok(()),
+            "échec local au tir interne : Ok, pas de rafale de reprise"
+        );
+        assert_eq!(
+            stub.requetes().len(),
+            1,
+            "une requête est partie avant le décodage"
+        );
+        assert!(
+            traces
+                .lignes()
+                .iter()
+                .any(|(niveau, ligne)| *niveau == tracing::Level::ERROR
+                    && ligne.contains("MRD-TRIGGERS-012")
+                    && ligne.contains("triggers:internal-feeds-poll")),
+            "le tir interne journalise 012 avec la clé : {:?}",
+            traces.lignes()
+        );
+        // 2) Liaison de données : les trois lectures sont saines, le tir se heurte au même
+        //    202 illisible.
+        let stub = StubIngress::spawn(vec![corps_illisible]);
+        let rendu = tick_avec(
+            Some(&config_seche(&stub.url)),
+            &db_liaison_7(),
+            "triggers:7",
+            DUE_FIXE_MS,
+        )
+        .await;
+        assert_eq!(
+            rendu,
+            Ok(()),
+            "échec local au tir de données : Ok, pas de rafale de reprise"
+        );
+        assert_eq!(
+            stub.requetes().len(),
+            1,
+            "une requête est partie avant le décodage"
+        );
+        assert!(
+            traces
+                .lignes()
+                .iter()
+                .any(|(niveau, ligne)| *niveau == tracing::Level::ERROR
+                    && ligne.contains("MRD-TRIGGERS-012")
+                    && ligne.contains("triggers:7")),
+            "le tir de données journalise 012 avec la clé : {:?}",
+            traces.lignes()
+        );
+        assert!(
+            traces
+                .lignes()
+                .iter()
+                .all(|(_, ligne)| !ligne.contains("MRD-TRIGGERS-009")),
+            "jamais 009 sur un échec local de lancement : {:?}",
+            traces.lignes()
+        );
     }
 
     /// `Exposes` « `start_triggers` » : arme `triggers:sync` — `POST /Periodic/triggers:sync/start`.
