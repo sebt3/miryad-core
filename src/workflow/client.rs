@@ -219,14 +219,12 @@ pub async fn trigger_run(
 }
 
 /// Grammaire d'un nom de workflow (./client.sdd `Exposes`, amendement 2026-11-26, DSD
-/// `events#FR-8`) : 1 à 128 octets, sans caractère de contrôle ASCII ni `/` — vérifiée avant
-/// toute requête.
+/// `events#FR-8`) : 1 à 128 octets, sans caractère de contrôle **au sens Unicode**
+/// (`char::is_control` — la règle de portée de ../events/model.rs, arbitré 2026-11-27, lot
+/// correctif C2 case 4 : C1 U+0080–U+009F inclus, au-delà du seul ASCII 0x00–0x1F + 0x7F)
+/// ni `/` — vérifiée avant toute requête.
 fn nom_workflow_valide(nom: &str) -> bool {
-    !nom.is_empty()
-        && nom.len() <= 128
-        && nom
-            .bytes()
-            .all(|octet| !octet.is_ascii_control() && octet != b'/')
+    !nom.is_empty() && nom.len() <= 128 && nom.chars().all(|c| !c.is_control() && c != '/')
 }
 
 /// [`trigger_run`] dont le corps `RunInput` porte le **nom de la définition** lancée (./client.sdd
@@ -1763,10 +1761,15 @@ mod tests {
         );
     }
 
-    /// Scenario « un nom de workflow invalide est refusé avant requête » : vide, `a/b`, un
-    /// caractère de contrôle et 129 octets rendent `InvalidConfig` (`MRD-WORKFLOW-007`) sans
+    /// Scenario « un nom de workflow invalide est refusé avant requête » (amendé 2026-11-27,
+    /// lot correctif C2 case 4 : U+0085 et U+009F) : vide, `a/b`, un caractère de contrôle ASCII,
+    /// U+0085 (NEL), U+009F (APC) et 129 octets rendent `InvalidConfig` (`MRD-WORKFLOW-007`) sans
     /// octet envoyé — preuve par le serveur témoin : le listener vivant n'a capté **aucune**
-    /// requête (un appel réseau partiel eût été `001`/`002`, jamais `007`).
+    /// requête (un appel réseau partiel eût été `001`/`002`, jamais `007`). Les contrôles
+    /// s'entendent **au sens Unicode** (`char::is_control`, règle alignée sur ../events/model.rs,
+    /// arbitré 2026-11-27) : U+0085 et U+009F, encodés en UTF-8 sur deux octets hors de la plage
+    /// ASCII 0x00–0x1F + 0x7F, sont refusés eux aussi. Volet positif : un nom non ASCII sans
+    /// caractère de contrôle, `déploiement`, reste accepté et part à l'ingress.
     #[tokio::test]
     async fn trigger_run_named_nom_invalide_refuse_avant_requete() {
         let stub = StubServer::spawn(202, SEND_ACCEPTED_BODY.to_string());
@@ -1774,7 +1777,7 @@ mod tests {
         let http = test_http();
         let dag = dag_fixture_un_step();
         let trop_long = "a".repeat(129);
-        let noms_incorrects = ["", "a/b", "a\u{7}b", &trop_long];
+        let noms_incorrects = ["", "a/b", "a\u{7}b", "a\u{85}b", "a\u{9F}b", &trop_long];
         for nom in noms_incorrects {
             let resultat =
                 super::trigger_run_named(&config, &http, &dag, &serde_json::Map::new(), None, nom).await;
@@ -1787,6 +1790,16 @@ mod tests {
         assert!(
             stub.requests().is_empty(),
             "aucune requête ne doit avoir atteint l'ingress pour un nom invalide"
+        );
+        // Volet positif (C2-4) : non ASCII sans contrôle n'est pas un critère de refus —
+        // `déploiement` (é = U+00E9, lettre, pas un contrôle) passe et part à l'ingress.
+        super::trigger_run_named(&config, &http, &dag, &serde_json::Map::new(), None, "déploiement")
+            .await
+            .expect("`déploiement`, non ASCII sans caractère de contrôle, doit être accepté");
+        assert_eq!(
+            stub.requests().len(),
+            1,
+            "le nom non ASCII valide a bien atteint l'ingress"
         );
     }
 
@@ -1811,6 +1824,23 @@ mod tests {
             super::workflow_name_or_none("a\u{7}b"),
             None,
             "un caractère de contrôle rend le nom invalide"
+        );
+        // Amendé 2026-11-27 (lot correctif C2 case 4) : contrôles au sens Unicode
+        // (`char::is_control`, ../events/model.rs) — C1 U+0085 et U+009F refusés.
+        assert_eq!(
+            super::workflow_name_or_none("a\u{85}b"),
+            None,
+            "U+0085 (NEL) est un contrôle Unicode, il rend le nom invalide"
+        );
+        assert_eq!(
+            super::workflow_name_or_none("a\u{9F}b"),
+            None,
+            "U+009F (APC) est un contrôle Unicode, il rend le nom invalide"
+        );
+        assert_eq!(
+            super::workflow_name_or_none("déploiement"),
+            Some("déploiement"),
+            "non ASCII sans caractère de contrôle : accepté (la borne est en octets, 11 ici)"
         );
         let trop_long = "a".repeat(129);
         assert_eq!(
