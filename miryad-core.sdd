@@ -325,7 +325,8 @@ Tasks:
     3. **Intégrations** : ./src/lymaille/interactive/assemble.sdd, ./src/workflow/subagent_step.sdd, ./src/lymaille/mod.sdd (dans cet ordre).
     4. **Preuve de sortie** : batterie complète à vingt combinaisons (tests + clippy) + fmt + les `cargo tree` ; `CHANGELOG.md` (Ajouts, Limites connues : pas de revalidation par appel, scripts sans modules amont, `OI-16`).
     Hors lot, acté le 2026-11-23 : `embedder` (voir `dsd/miryad-core/memoire-semantique.md`, conception à faire) et le montage de modules amont dans `ScriptRunner`. L'ancienne tâche L2 (`lymaille-embedder` et `lymaille-feeds`) est **retirée** : `feeds` est dans L1, `embedder` sort du plan.
-  [ ] Lot correctif C1 (2026-11-26, revue du lot 1) — trente cases, **une à la fois, dans cet ordre exact**, chacune dans sa spec (`Tasks`, case non cochée), un commit par case vérifiée ; batterie ciblée avant chaque commit, batterie complète de
+  [x] Lot correctif C1 (2026-11-26, revue du lot 1) — trente cases, **une à la fois, dans cet ordre exact**, chacune dans sa spec (`Tasks`, case non cochée), un commit par case vérifiée ; batterie ciblée avant chaque commit, batterie complète de
+    Clos le 2026-11-27 (arbitrage du développeur principal) : les trente cases sont cochées et le lot est mergé ; la batterie complète rejouée à la clôture du lot C2 couvre ce code.
     `./tooling.sdd` et `validator` à la clôture. Une case qui change une signature adapte au minimum les appelants qu'elle nomme. Les bancs PostgreSQL et Restate se jouent avant la livraison : leurs scénarios restent `#[ignore]` et leurs cases le disent.
     Cocher ci-dessous au fil du lot (c'est la mémoire de l'orchestrateur après une compaction).
       1 [x] ./src/workflow/periodic.sdd · 2 [x] ./src/resource.sdd · 3 [x] ./src/rest/error.sdd · 4 [x] ./src/rest/core.sdd · 5 [x] ./src/triggers/entity.sdd
@@ -343,6 +344,7 @@ Tasks:
       Tests seuls : 7 [x] ./src/triggers/consumer.sdd · 8 [x] ./src/triggers/schedule.sdd · 9 [x] ./src/dashboards/scripted/cache.sdd
       10 [x] ./src/workflow/mod.sdd (ré-export `trigger_run_named`, commentaires)
   [ ] Lot 2, `notifications` (arbitré le 2026-11-27, DSD `miryad-core/notifications`) — après le lot correctif C2, une case à la fois, dans cet ordre, mêmes règles de vérification ; dernière case : `CHANGELOG.md` et README.
+      N0 ./src/triggers/schedule.sdd puis ./src/triggers/consumer.sdd (codes de journal `009`/`012`, arbitré 2026-11-27)
       N1 ./src/notifications/error.sdd · N2 ./src/notifications/migration.sdd · N3 ./src/migration/mod.sdd · N4 ./src/notifications/entity.sdd · N5 ./src/notifications/mute.sdd · N6 ./src/notifications/consumer.sdd
       N7, N8 ./src/notifications/inbox.sdd · N9 ./src/notifications/preferences.sdd · N10 ./src/notifications/purge.sdd · N11 ./src/notifications/rest.sdd · N12 ./src/notifications/mcp.sdd · N13 ./src/notifications/mod.sdd
       N14 `CHANGELOG.md` : l'entrée 0.5.0 gagne la Solution `notifications` (préfixe `/api/v1/notifications` réservé quand le routeur est fusionné) ; README : la feature et son câblage.

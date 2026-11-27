@@ -24,11 +24,13 @@ Exposes:
   `sync_chains(db: &DatabaseConnection) -> Result<u32, TriggersFailure>` — `start_periodic` pour chaque liaison interne et chaque liaison de données `schedule` `enabled` ; rend le nombre de chaînes démarrées (ou confirmées). Un échec de démarrage d'une chaîne est journalisé et **n'interrompt pas** les autres.
   `start_triggers(config: &WorkflowConfig, http: &reqwest::Client) -> Result<(), WorkflowError>` — `start_periodic(config, http, "triggers:sync")`, idempotent, à appeler au démarrage de chaque réplique ; la synchronisation démarre le reste.
   Coutures `pub(crate)` `interval_avec`, `tick_avec` (configuration `Option<&TriggersConfig>`) et `sync_chains_avec` : les surfaces publiques lisent `current()` puis les appellent.
+  `pub(crate) fn code_du_tirage(err: &WorkflowError) -> &'static str` — le code de journal d'un lancement ou d'un démarrage en échec, partagé avec ./consumer.sdd, jamais recopié.
 
 Must:
   Un échec **passager** (`DbErr` de connexion ou de requête, ingress injoignable ou rejet `RunRejected` `009`) est journalisé (`tracing::error!`, clé et code seulement) et rend `Err(JobUnavailable)` : l'horloge rejoue ce tick, la ligne étant
     relue à chaque reprise (une liaison désactivée entre-temps rend `Ok`). Un échec **définitif** (`UnknownOwner` `011`, `DefinitionUnavailable` `010` : définition absente, ou illisible — `DbErr::Json`, `DbErr::Type`, `DbErr::TryIntoErr`) est journalisé et rend `Ok`.
     Tout **autre** échec de lancement (ni `RestateUnreachable` ni `RestateRejected` : configuration, sérialisation…) est journalisé `012` (`Internal`), jamais `009`, et rend `Ok` (arbitré 2026-11-27).
+    Le démarrage d'une chaîne par `sync_chains` suit la même règle de code : `009` si `start_periodic` rend `RestateUnreachable` ou `RestateRejected`, `012` sinon (arbitré 2026-11-27).
     Le tick `triggers:sync` rend toujours `Ok` (le cycle suivant réessaie).
   Ne lancer qu'**un** run par créneau et par liaison : la clé est déterministe ; aucune rafale de rattrapage après un arrêt (`OI-4`).
   Une liaison **interne** lance toujours sous `SYSTEM_SUBJECT` ; une liaison de **données** sous le `subject` de son propriétaire, jamais `SYSTEM_SUBJECT`.
@@ -97,9 +99,13 @@ Tasks:
   [x] Lot correctif C2, case 6 (2026-11-27) : après la case 2. Tests d'abord (le `Scenario` « un échec local de lancement se journalise 012 »), puis ./schedule.rs, aux deux sites de tir.
     Validé 2026-11-27 (synthèse validator PASS : @code_du_tirage (009 passager / @012 @Internal sinon) branché aux deux sites @tick_interne et @tick_donnees, @rejouer_si_passager inchangé au rendu ; @010/@011 non régressés ; test neuf assertant @Ok, @012 avec la clé et absence globale de @009 ; les trois tests @009 des passagers verts sans dénaturation ; batterie ciblée triggers/défaut/--all-features + clippy @-D warnings + fmt + specdd lint verts).
       [?] Le validator : le `Must` ligne 31 (« jamais `009` ») ne borne textuellement que les sites de tir ; @start_periode (démarrage de chaîne dans @sync_chains) journalise @009 aussi sur un échec local (`Serialization`, `InvalidConfig`) — ratifié 2026-11-26 avec l'option `012` citée. Trancher si la ligne 31 doit déborder sur @sync_chains. Choix provisoire : `009` conservé dans @sync_chains, rien débordé.
+      Arbitré 2026-11-27 (développeur principal) : la règle de code s'étend au démarrage de chaîne et au consommateur, voir la case N0 ; la ratification du 2026-11-26 sur le `009` de `sync_chains` est révisée.
       [?] Le validator : course de port préexistante du harnais (@closed_port bind puis libère ; un autre test peut ré-emparer le port — observé une fois sur @classify_never_returns_rejected sous charge, vert 5/5 en isolé et 1935/0 en repasse). Dette de test hors périmètre — à tracer (DSD ou ./../../tooling.sdd) si ces flakys se répètent, décision du développeur principal. Choix provisoire : rien tracé pour l'instant.
+      Arbitré 2026-11-27 (développeur principal) : tracée seulement, dans ./../../tooling.sdd.
   [x] Lot correctif C2, case 8 (2026-11-27) : tests seuls (le `Scenario` « les échecs définitifs d'un tir rendent Ok »), dans ./schedule.rs `mod tests`. Verrou d'un comportement existant : vert d'emblée attendu ; un rouge arrête la case et pose la question.
     Validé 2026-11-27 (synthèse validator PASS : @scenario_les_echecs_definitifs_dun_tir_rendent_ok (absente + @010 illisible sur les trois variantes, classification prouvée par variante par le rendu @Ok) et @temoin_echecs_definitifs_proprietaire_et_sync_rendent_ok (@011 avec preuve réelle de non-lecture de la définition, sync en panne de base rend @Ok sans chaîne) ; diff limité à @mod tests, production intacte ; batterie ciblée triggers/défaut/--all-features + clippy @-D warnings + fmt + specdd lint verts).
+  [ ] Case N0 (2026-11-27), en tête du lot 2, avec ./consumer.sdd : codes de journal alignés. Tests d'abord (le `Scenario` « un démarrage de chaîne en échec local se journalise 012 »), puis ./schedule.rs : `code_du_tirage` rendue `pub(crate)`
+    et employée par `start_periode`. Les tests `009` des échecs Restate restent verts sans changement.
 
 Done when:
   Les `Scenario` sont verts sur `triggers` et `--all-features` ; la spec est relue et approuvée avant ./schedule.rs.
@@ -153,6 +159,11 @@ Scenario: un échec local de lancement se journalise 012
   Given une liaison interne puis une liaison de données, et un ingress qui répond `202` au corps illisible
   When `tick` est appelé pour chacune
   Then `Ok`, le journal porte `MRD-TRIGGERS-012` avec la clé et jamais `MRD-TRIGGERS-009`
+
+Scenario: un démarrage de chaîne en échec local se journalise 012
+  Given une liaison interne et une configuration dont le démarrage de chaîne échoue sans réponse de Restate (configuration invalide)
+  When `sync_chains_avec` est appelée
+  Then `Ok(0)`, le journal porte `MRD-TRIGGERS-012` avec la clé et jamais `MRD-TRIGGERS-009`
 
 Scenario: les échecs définitifs d'un tir rendent Ok
   Given tour à tour : une définition absente, une définition illisible, un propriétaire sans compte, puis un `triggers:sync` dont la base est en erreur

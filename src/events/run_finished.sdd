@@ -50,6 +50,7 @@ Tasks:
     cette case, ainsi que /src/events/emit.sdd pour son suivi) et ./run_finished.rs. `emit_once` garde son comportement observable : ses tests ne changent pas. La case 15 ci-dessus passe `[x]` avec celle-ci.
     Validé 2026-11-27 (synthèse validator PASS : reproduction SQL retirée de la couture qui appelle @emit_once_avec ; validations 003/004/004 absorbées avec warn clé+code sans charge utile, @Db rendu ; @emit_once = @current() + appel, corps identique, tests intacts ; une seule écriture dédupliquée du journal ; batterie ciblée events/défaut/--all-features + clippy `-D warnings` + fmt + specdd lint verts).
       [?] Le validator : le test du `Scenario` « une panne de base est rendue » était **vert d'emblée**, avant toute implémentation — la couture actuelle rendait déjà `EventsFailure::Db` sur `DbErr` nu ; seule la voie d'écriture change (l'énoncé reproduit cède la place à `emit_once_avec`). Le test est donc un verrou de non-régression du refactor, pas un rouge. Le `Scenario` « un rejet de validation ne bloque pas le run » était bien rouge (écriture sans validation : le `MockDatabase` rend `query_results buffer is empty` sur l'`INSERT` indu). Confirmé : le rouge du premier test échouait au cas (a), les cas (b) et (c) derrière lui n'avaient pas été atteints avant implémentation.
+      Ratifié 2026-11-27 (développeur principal) : verrou de non-régression conservé tel quel.
 
 Done when:
   Les `Scenario` sont verts sur `events` et `--all-features` ; la spec est relue et approuvée avant ./run_finished.rs.

@@ -22,7 +22,7 @@ Exposes:
     3. pour **chacune** : résoudre le `subject` du propriétaire (`UnknownOwner` `011` si le compte a disparu), lire la définition `(owner_id, workflow_name)` (`DefinitionUnavailable` `010` si absente ou illisible), construire `event_vars` et `event_run_key(binding.id, event.id)`,
         appeler `trigger_run_keyed(…, Some(subject), run_key)` ; une réponse `already_accepted` est un **succès** (rejeu) ;
     4. rendre, par ordre de priorité : `Ok(Delivery::Deferred { until })` si au moins une liaison est reportée (`until` = la plus proche ; les échecs retentables seront rejoués avec elle, sans essai compté) ; sinon `Err(<message fixe>)` si au moins une liaison a échoué
-        **de façon retentable** (Restate injoignable ou rejeté `009`, `DbErr` autre que de décodage) ; sinon `Ok(Delivery::Done)`. Un échec **permanent** (`010` — définition absente ou illisible : `DbErr::Json`, `DbErr::Type`, `DbErr::TryIntoErr` — et `011`) est journalisé
+        **de façon retentable** (Restate injoignable ou rejeté `009`, tout autre échec de lancement `012` — code rendu par `code_du_tirage` de ./schedule.sdd, arbitré 2026-11-27 —, `DbErr` autre que de décodage) ; sinon `Ok(Delivery::Done)`. Un échec **permanent** (`010` — définition absente ou illisible : `DbErr::Json`, `DbErr::Type`, `DbErr::TryIntoErr` — et `011`) est journalisé
         et ne fait pas échouer la remise.
     5. **Cadence** (DSD `FR-8`), pour les événements de type `workflow.run.finished` seulement, avant l'étape 3 de chaque liaison : une ligne ./firing.sdd (liaison, événement) existe → liaison déjà servie, ignorée ; sinon, dernier `fired_at` de la liaison tel que `fired_at + CADENCE_SECS`
         (`pub(crate) const i64 = 10`) soit **strictement postérieur** à l'instant courant → liaison reportée à cette échéance ; la comparaison porte sur les instants complets, jamais sur des secondes entières (arbitré 2026-11-27). Sinon tirer, et au succès (accepté ou rejoué) insérer la ligne. Les autres types ne lisent ni n'écrivent cette table.
@@ -74,6 +74,7 @@ Tasks:
             invalides, inatteignable par construction des clés de ./model.sdd) est traité comme
             retentable et journalisé sous `009` ; la spec ne tranche pas. Option : le traiter en
             permanent (classe `012`). Recommandation : garder retentable, plus conservateur.
+        Révisé 2026-11-27 (développeur principal), pour le code seulement : journalisé `012` (case N0) ; le classement retentable reste.
         Ratifié 2026-11-26 (développeur principal) : wording des deux messages fixes rendus par `handle` : `"triggers not configured"`
             (citation exacte de la spec) et `"trigger run dispatch failed"` (choix provisoire,
             la spec dit seulement « message fixe »).
@@ -92,12 +93,14 @@ Tasks:
     Validé 2026-11-27 (synthèse validator PASS : @definition_illisible rendue @pub(crate) dans ./schedule.rs, visibilité seule, un seul appelant neuf et aucune copie ; illisible → @Tirage::Casse + @010 journalisé sans @DbErr dans le message, la seconde liaison tire et @handle rend @Ok(Done) ; panne de rendu → message fixe sans run ; priorité @Deferred > @Err > @Done non régressée ; batterie ciblée triggers/défaut/--all-features + clippy @-D warnings + fmt + specdd lint verts).
     [?] Constat implementer 2026-11-27 : le test du second `Scenario` (« une panne à la lecture de la définition fait réessayer ») est vert d'emblée — le code existait déjà
         « autre `DbErr` → `Retentable` » ; il verrouille ce comportement (la case C2-2 ne le change pas), seul le premier `Scenario` était réellement rouge (`Err` au lieu de `Ok(Done)`). A ratifier ou écarter.
+    Ratifié 2026-11-27 (développeur principal) : conservé tel quel.
   [x] Lot correctif C2, case 3 (2026-11-27) : cadence. Après la case 2. Tests d'abord (le `Scenario` « la cadence compare des instants »), puis `echeance_cadence` dans ./consumer.rs ; le `Scenario` « la fin de run est cadencée sans rien perdre » reste vert.
     Validé 2026-11-27 (synthèse validator PASS : @echeance_cadence pure (@checked_add_signed + filtre strictement postérieur), calcul inline en secondes tronquées retiré de @servir_liaison — zéro @timestamp() restant dans ./consumer.rs ; gate @RUN_FINISHED_KIND inchangé ; Scenario bout-en-bout vert sans dénaturation ; batterie ciblée triggers/défaut/--all-features + clippy @-D warnings + fmt + specdd lint verts).
     [?] Constat implementer 2026-11-27 : le montage fixture du `Scenario` « la fin de run est cadencée sans rien perdre » décale `fired_at` de secondes entières depuis l'horloge courante (−3 s,
         puis −11 s) ; avec des millisecondes horaire quelconques, secondes tronquées et instants complets y rendent le même verdict (aux premiers millisecondes près entre deux appels) — le
         test existant ne peut pas discriminer la correction. Laissé tel quel, non dénaturé ; la discrimination est portée par le test unitaire du `Scenario` « la cadence compare des instants »
         (tir à `t.999` : `Some(t+10.999)` à `t+10.000`, `None` à `t+10.999`). À ratifier ou exiger un fixture à millisecondes sur le `Scenario` de bout en bout.
+    Ratifié 2026-11-27 (développeur principal) : conservé tel quel.
 
   [x] Lot correctif C2, case 7 (2026-11-27) : après la case 3. Tests seuls (le `Scenario` « un report prime sur un échec retentable »), dans ./consumer.rs `mod tests`. Verrou d'un comportement existant : vert d'emblée attendu ; un rouge arrête la case et pose la question.
     Validé 2026-11-27 (synthèse validator PASS : test discriminant — @Ok(Deferred) à l'échéance exacte recomposée, @is_ok explicite, une requête @trg-e2-42 au journal prouvant l'échec retentable réel ; diff limité à @mod tests, production intacte ; batterie ciblée triggers/défaut/--all-features + clippy @-D warnings + fmt + specdd lint verts).
@@ -106,6 +109,8 @@ Tasks:
         `fired_at + CADENCE_SECS`), liaison libre 2 rejetée 500 par le stub (échec retentable réel, sa requête `trg-e2-42` est au journal) ; rendu asserté `Ok(Deferred)` à
         l'échéance exacte, jamais `Err`. Aucun changement de production. Batterie ciblée verte : tests `triggers` (932) et `--all-features` (1936), clippy `-D warnings` sur
         `triggers` et `--all-features`, `fmt`, `specdd lint`. À valider `validator` avant `[x]`.
+    Ratifié 2026-11-27 (développeur principal) : conservé tel quel.
+  [ ] Case N0 (2026-11-27), après la partie ./schedule.sdd : tests d'abord (le `Scenario` « un échec local de lancement reste retentable et se journalise 012 »), puis ./consumer.rs, qui réutilise `code_du_tirage`. Le rendu ne change pas.
 
 Done when:
   Les `Scenario` sont verts sur `triggers` et `--all-features` ; la spec est relue et approuvée avant ./consumer.rs.
@@ -144,6 +149,11 @@ Scenario: Restate injoignable fait réessayer la remise
   Given un ingress injoignable
   When `handle` est appelé
   Then il rend `Err` à message fixe sans corps Restate, pour que le dispatcher retente
+
+Scenario: un échec local de lancement reste retentable et se journalise 012
+  Given une liaison correspondante et un ingress qui répond `202` au corps illisible
+  When l'événement est consommé
+  Then `Err` à message fixe, le journal porte `MRD-TRIGGERS-012` avec la liaison et jamais `MRD-TRIGGERS-009`
 
 Scenario: la charge utile ne fuit pas
   Given un événement dont la charge utile contient `secret` et un échec de lancement
