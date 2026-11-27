@@ -1,0 +1,52 @@
+Spec: audience — l'événement « nouvelle entrée » et ses destinataires
+
+Platform: Rust/miryad-core/lib — SeaORM ; feature `feeds`
+
+Purpose:
+  Le type d'événement émis par les flux, sa portée et sa règle d'audience (DSD `miryad-core/feeds`, `FR-3`, `FR-9` ; `miryad-core/events`, `FR-6`). Fichier neuf.
+
+Owns:
+  ./audience.rs
+
+References:
+  ../events/audience.sdd — `Audience` ; ../events/config.sdd — `EventKinds::register_with_audience` ; ./poll.sdd — émetteur
+
+Exposes:
+  `pub const FEED_ENTRY_CREATED: &str = "feeds.entry.created";`
+  `pub fn feed_scope(feed_id: i32) -> String` — `feeds/{feed_id}`.
+  `pub struct FeedAudience;` (`Clone`, `Copy`, `Debug`, `Default`) — `impl Audience`.
+  `pub fn register_feed_events(kinds: &mut EventKinds) -> Result<(), EventsError>` — déclare `FEED_ENTRY_CREATED`, description `"New entry in a subscribed feed"`, avec `FeedAudience`.
+
+Must:
+  `members` rend les `user_id` des abonnés du flux nommé par la portée, sous les abonnements **courants**.
+  La portée doit être exactement `feeds/<entier strictement positif sans signe ni zéro de tête>` ; toute autre forme rend une liste vide sans requête.
+
+Must not:
+  Ajouter un administrateur ou le système. Lire la charge utile.
+
+Raises:
+  Tout `DbErr` de la lecture ; les refus de `register_with_audience`.
+
+Depends on:
+  ../events/audience.sdd, ../events/config.sdd, ./entity.sdd, @sea_orm, @async_trait.
+
+Tasks:
+  [ ] Lot 2, case F9 : tests d'abord (SQLite migré), puis ./audience.rs ; déclarer `pub mod audience;` dans ./mod.rs.
+
+Done when:
+  Les `Scenario` sont verts sur `feeds` et `--all-features`.
+
+Scenario: les abonnés du flux, et eux seuls
+  Given `ana` et `ben` abonnés au flux 1, `cam` au flux 2
+  When `members` reçoit un événement de portée `feeds/1`, puis `ben` se désabonne
+  Then `ana` et `ben`, puis `ana` seule
+
+Scenario: une portée étrangère n'a personne
+  Given une connexion sans réponse programmée
+  When `members` reçoit `feeds`, `feeds/`, `feeds/0`, `feeds/01`, `feeds/+1`, `feeds/1/x` et `workflow/1`
+  Then listes vides sans requête
+
+Scenario: le type se déclare une fois avec son audience
+  Given un registre neuf
+  When `register_feed_events` est appelée deux fois
+  Then la première réussit et le type porte une audience, la seconde rend `007`

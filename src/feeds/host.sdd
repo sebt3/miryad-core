@@ -1,0 +1,49 @@
+Spec: host — module d'hôte Rhai de lecture des entrées stockées
+
+Platform: Rust/miryad-core/lib — features `feeds` et `lymaille`
+
+Purpose:
+  Donner aux sessions et aux scripts la lecture des flux de **l'appelant** (DSD `miryad-core/feeds`, `FR-11`, `DEC-7` ; `miryad-core/scripts-hote`, `FR-1`, `FR-2`), sans URL libre ni écriture. Fichier neuf.
+
+Owns:
+  ./host.rs
+
+References:
+  /src/lymaille/host_module.sdd — `HostModule`, `HostFunction` ; /src/lymaille/identity.sdd — `caller_of` ; /src/lymaille/resource_module.sdd — pont `block_on` et conversion JSON ↔ Rhai ; ./subscriptions.sdd, ./entries.sdd
+
+Exposes:
+  `FeedsHostModule` — `pub struct`, champ privé, `FeedsHostModule::new(service: FeedsService) -> Self`, `impl HostModule` : `name()` = `"feed_reader"` (`feeds` est le module amont, DSD `DEC-7`), `access()` = `HostAccess::Authenticated`.
+  Fonctions Rhai : `feed_reader::subscriptions(options)`, `feed_reader::entries(options)`, `feed_reader::entry(id)`.
+
+Must:
+  `subscriptions` accepte une table `{page?, per_page?}` ; `entries` une table `{feed_id?, unread?, liked?, page?, per_page?}` ; une clé inconnue ou un type faux : erreur à message fixe `invalid arguments`.
+  Agir pour l'utilisateur de `caller_of(db, subject)` et rendre la même donnée que les services, convertie comme le fait `resource_module` (`json_to_dynamic`, rendue `pub(crate)`).
+  Entrée absente ou étrangère : `not found` ; autre échec : `internal error` (détail en `tracing::warn!`, sans contenu).
+  L'application l'enregistre elle-même dans `HostModules` : rien n'est monté d'office.
+
+Must not:
+  Écrire, récupérer une URL ou accepter un identifiant d'utilisateur. Recopier le contrôle d'accès central de `host_module`.
+
+Depends on:
+  ./subscriptions.sdd, ./entries.sdd, ./config.sdd, /src/lymaille/host_module.sdd, /src/lymaille/identity.sdd, /src/lymaille/resource_module.sdd, @rhai, @vynil_core.
+
+Tasks:
+  [ ] Lot 2, case F19 : tests d'abord (module monté par `mount_host_modules` sur SQLite migré, script Rhai), puis ./host.rs ; déclarer `#[cfg(feature = "lymaille")] pub mod host;` dans ./mod.rs ; /src/lymaille/resource_module.rs est modifiable pour la seule visibilité de `json_to_dynamic`.
+
+Done when:
+  Les `Scenario` sont verts sur `--features feeds,lymaille` et `--all-features`.
+
+Scenario: un script lit les flux de son appelant
+  Given `ana` et `ben` abonnés à des flux différents
+  When un script exécuté pour `ana` appelle les trois fonctions
+  Then seuls les abonnements et entrées d'`ana`, avec le contenu pour `entry`
+
+Scenario: une entrée étrangère et des arguments faux sont refusés
+  Given une entrée de `ben`
+  When le script d'`ana` la demande, puis appelle `entries` avec `#{user_id: 2}` et `#{page: "a"}`
+  Then `not found`, puis `invalid arguments` deux fois
+
+Scenario: le module ne porte aucune écriture
+  Given le module monté
+  When ses fonctions sont énumérées
+  Then exactement `subscriptions`, `entries` et `entry`, sous le nom `feed_reader`

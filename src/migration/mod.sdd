@@ -131,6 +131,8 @@ Must:
 
   **Amendement 2026-11-27 (`notifications`)** : sous `#[cfg(feature = "notifications")]`, @migrations ajoute `crate::notifications::migrations()` (`../notifications/migration.sdd` : `m20261128_000001_create_notifications`) en fin de liste, après les
     entrées `events` et, le cas échéant, `triggers`. Même table de suivi ; `down` la défait en tête. Aucune exception de modification en place.
+  **Amendement 2026-11-27 (`feeds`)** : sous `#[cfg(feature = "feeds")]`, @migrations ajoute `crate::feeds::migrations()` (`../feeds/migration.sdd` : `m20261129_000001_create_feeds`) en **toute fin de liste**, après les entrées
+    `events`, `triggers` et, le cas échéant, `notifications`. Même table de suivi ; `down` la défait en tête. Aucune exception de modification en place.
 
 Must not:
   Réordonner, retirer ou renommer un enregistrement de @migrations ou son fichier fille :
@@ -356,6 +358,8 @@ Tasks:
     cette spec fille — c'est l'attente qui tient cette case `[ ]`.
   [ ] Lot 2, case N3 (2026-11-27) : après la case N2. Tests d'abord (le Scenario neuf ci-dessous), puis ./mod.rs ; retirer l'`allow(dead_code)` et l'`allow(unused_imports)` éventuels de /src/notifications/ liés à `migrations()` ; aligner les verrous
     d'énumération des tests de ./mod.rs et de ./m20260930_000001_index_api_tokens_subject.rs (tests seuls, ratifié dans `/AGENTS.md`). Ces fichiers sont modifiables pour cette case.
+  [ ] Lot 2, case F3 (2026-11-27) : après la case F2. Tests d'abord (le Scenario neuf ci-dessous), puis ./mod.rs ; retirer les `allow` de /src/feeds/ liés à `migrations()` ; aligner les verrous
+    d'énumération des tests de ./mod.rs et de ./m20260930_000001_index_api_tokens_subject.rs (tests seuls, ratifié dans `/AGENTS.md`). Ces fichiers sont modifiables pour cette case.
 
 Done when:
   Les dix `Scenario` (neuf originaux, un pour l'amendement 2026-09-23) sont chacun vérifiés par au
@@ -464,3 +468,8 @@ Scenario: les notifications s'ajoutent en fin de liste et se défont en tête
   Given la feature `notifications` et une base SQLite vide
   When @Migrator::up puis un `down` d'un seul cran sont joués
   Then `m20261128_000001_create_notifications` est la dernière entrée, ses deux tables existent après `up` et disparaissent après le `down`, les tables d'`events` restant en place
+
+Scenario: la migration des flux ferme la liste
+  Given les graphes `feeds` seul et `--all-features`
+  When les noms de @migrations sont lus et la chaîne complète montée sur SQLite
+  Then `m20261129_000001_create_feeds` est le dernier nom et les quatre tables `miryad_feeds*` existent

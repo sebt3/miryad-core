@@ -98,6 +98,9 @@ Must:
     Le profil `vanyline` suit les features que cet hôte active ou doit activer ; le changer est un amendement de ce fichier.
     **Pendant un lot** : à la clôture d'une case, `cargo fmt --check`, tests et clippy sur `complet`, `defaut` et tout autre profil que les fichiers touchés font compiler différemment, plus `cargo clippy --no-default-features --features <f> -- -D warnings` sur chaque feature touchée.
     La batterie complète (quatre profils, passe `cargo hack`, `cargo tree`, `specdd lint`) est exigée à la clôture d'un lot par `validator`, avant la tâche R de `./miryad-core.sdd`, et par la CI.
+  **Amendement 2026-11-27 (`feeds`, DSD `miryad-core/feeds`)** : la chaîne devient `feeds = ["triggers", "dep:feed-rs", "dep:ipnet", "tokio/net"]` (livrée par la case F1 de ./src/feeds/error.sdd). Deux contrôles de graphe de plus, applicables dès cette case
+    (convention stdout vide) : `cargo tree --no-default-features -e normal -i feed-rs` rend une sortie **vide** ; la même commande avec `--features feeds` imprime une ligne. La case F1 les inscrit dans `./AGENTS.md`, `./.github/workflows/ci.yml` et
+    `./.opencode/agents/validator.md` (accord explicite du développeur principal requis, donné par l'approbation de cet amendement).
 
 Must not:
   Accepter un `#[allow(...)]` d'un lint du harnais dans du code de production sans commentaire

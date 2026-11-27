@@ -1,0 +1,43 @@
+Spec: mod — agrégation du module `feeds`, gating
+
+Platform: Rust/miryad-core/lib — feature `feeds` (implique `triggers`, donc `events`, `workflow` et `db`)
+
+Purpose:
+  Contrat d'agrégation de `src/feeds/` (DSD `miryad-core/feeds`) : déclarations, gating et ré-exports plats ; tout le comportement est chez les enfants. Fichier neuf.
+
+Owns:
+  ./mod.rs
+
+References:
+  /dsd/miryad-core/feeds.md ; /src/lib.sdd — gating racine ; /src/migration/mod.sdd — assemble `migrations()`
+  ./error.sdd ./migration.sdd ./entity.sdd ./policy.sdd ./fetch.sdd ./parse.sdd ./config.sdd ./audience.sdd ./ingest.sdd ./subscriptions.sdd ./entries.sdd ./poll.sdd ./step.sdd ./rest.sdd ./mcp.sdd ./host.sdd — enfants
+
+Exposes:
+  Déclarations, ordre alphabétique : `pub mod audience; pub mod config; pub mod entity; pub mod entries; pub mod error; pub mod policy; pub mod poll; pub mod rest; pub mod step; pub mod subscriptions;`, `mod fetch; mod ingest; mod parse;`,
+    `#[cfg(feature = "mcp")] pub mod mcp;`, `#[cfg(feature = "lymaille")] pub mod host;` et `pub(crate) mod migration;`.
+  Ré-exports plats : `FeedsError`, `FeedsFailure` ; `FeedsNetPolicy`, `IpNet` ; `FeedsLimits`, `FeedsService` ; `FEED_ENTRY_CREATED`, `FeedAudience`, `feed_scope`, `register_feed_events` ; `SubscriptionView`, `subscribe`, `unsubscribe`, `list_subscriptions` ;
+    `EntryItem`, `EntryDetail`, `EntryFilter`, `EntryStateChange`, `list_entries`, `get_entry`, `set_entry_state`, `mark_all_read` ; `PollReport`, `poll_due` ; `FeedsPollStep`, `feeds_poll_binding` ; `feeds_router` ; sous `mcp`, `register_feed_tools` ; sous `lymaille`, `FeedsHostModule`.
+  `pub(crate) fn migrations()` ré-exporté de `migration`.
+  La doc de module dit le câblage de l'hôte : `register_feed_events` dans `EventKinds` ; construire `FeedsService` (variables `MIRYAD_FEEDS_*`) ; enregistrer `FeedsPollStep` et `feeds_poll_binding` ; fusionner `feeds_router` ; appeler `register_feed_tools` ; enregistrer `FeedsHostModule`.
+    Elle dit aussi : les entrées ne sont jamais purgées dans cette version ; `title` s'affiche comme texte, `summary` et `content` sont du HTML assaini.
+
+Must:
+  Ne contenir aucune logique. Exposer exactement les noms listés ; ne jamais rendre `pub` les modules `fetch`, `ingest`, `parse` et `migration`.
+  Pendant les cases F2 à F19, un `allow(dead_code)` ou `allow(unused_imports)` commenté citant la case consommatrice est admis sur ce qui n'a pas encore d'appelant ; la case F20 les retire tous.
+
+Must not:
+  Se compiler sans la feature `feeds`.
+
+Depends on:
+  les enfants listés en `References`.
+
+Tasks:
+  [ ] Lot 2, case F20 : tests d'abord (témoin de compilation nommant chaque ré-export plat, et surface de la racine décrite à /src/lib.sdd), puis ./mod.rs, la doc de crate et les tests de surface de /src/lib.rs (modifiable pour cette case).
+
+Done when:
+  Le témoin compile sous `feeds`, `--features feeds,mcp`, `--features feeds,lymaille` et `--all-features`, sans `allow` provisoire.
+
+Scenario: la surface plate existe sous feeds
+  Given les profils `vanyline` et `complet` et la seule feature `feeds`
+  When le témoin nomme chaque ré-export plat disponible
+  Then il compile

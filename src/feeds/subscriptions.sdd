@@ -1,0 +1,97 @@
+Spec: subscriptions — s'abonner, se désabonner, lister
+
+Platform: Rust/miryad-core/lib — SeaORM ; feature `feeds`
+
+Purpose:
+  La vie des abonnements et, par elle, celle des flux (DSD `miryad-core/feeds`, `FR-1`, `FR-3`, `FR-4`, `FR-9`, `FR-12`, `DEC-1`, `DEC-4`, `DEC-13`, `DEC-14`) : les fonctions que ./rest.sdd, ./mcp.sdd et ./host.sdd exposent. Fichier neuf.
+
+Owns:
+  ./subscriptions.rs
+
+References:
+  ./config.sdd — `FeedsService` ; ./policy.sdd — `normalize_url` ; ./fetch.sdd, ./parse.sdd, ./ingest.sdd ; /src/query.sdd — `Pagination`, `PagedResult`
+
+Exposes:
+  `SubscriptionView` — `pub struct { feed_id: i32, url: String, title: Option<String>, subscribed_at: DateTimeUtc, last_success_at: Option<DateTimeUtc>, failure_count: i32, unread: u64 }`, `Clone`, `Debug` **manuel** (`url` masquée), `PartialEq`, `serde::Serialize`.
+  `pub async fn subscribe(service: &FeedsService, user_id: i32, url: &str) -> Result<(SubscriptionView, bool), FeedsFailure>` — le booléen dit que l'abonnement vient d'être créé.
+  `pub async fn unsubscribe(service, user_id, feed_id: i32) -> Result<(), FeedsFailure>`.
+  `pub async fn list_subscriptions(service, user_id, pagination: Pagination) -> Result<PagedResult<SubscriptionView>, FeedsFailure>`.
+
+Must:
+  `subscribe` : normaliser l'URL ; le flux est identifié par le SHA-256 hexadécimal de sa forme normalisée.
+    Plafond (`FR-12`) : un utilisateur qui a déjà `max_subscriptions_per_user` abonnements et n'a pas celui-ci reçoit `SubscriptionLimit` (`006`), vérifié **avant toute requête réseau**. Il est revérifié dans la transaction d'insertion, après avoir verrouillé
+    la ligne `miryad_users` de l'utilisateur (`lock_exclusive`, **avant** celle du flux) : des abonnements simultanés ne le dépassent pas. Un refus à ce stade n'écrit rien, flux compris.
+    Flux connu : sous transaction, verrouiller sa ligne (`lock_exclusive`), insérer l'abonnement s'il manque, **sans aucune requête réseau**. Ligne disparue entre-temps : poursuivre comme pour un flux inconnu.
+    Flux inconnu : récupérer et analyser **hors de toute transaction** (`FR-1` : tout échec rend `002` et rien n'est écrit) ; puis, sous transaction, insérer le flux `ON CONFLICT (url_hash) DO NOTHING`, verrouiller sa ligne, et, **seulement si ce même appel l'a créé**, écrire ses entrées par `store_entries` ; insérer l'abonnement.
+  Un flux créé porte le titre, les validateurs, `last_fetched_at` et `last_success_at` à l'instant courant, `failure_count` 0 et `next_fetch_at` à l'instant courant plus `fetch_interval_secs`.
+  La création n'émet **aucun** événement (`FR-9`, `DEC-4`).
+  S'abonner deux fois réussit, rend le même abonnement et `false`.
+  `unsubscribe` : sous une transaction qui verrouille la ligne du flux, supprimer l'abonnement de l'utilisateur ; absent, ou flux absent : `NotFound` (`003`), sans distinction. Plus aucun abonné : supprimer les états des entrées du flux, ses entrées puis le flux (`FR-4`).
+    Il reste des abonnés : les états de l'utilisateur sont **conservés** et resservent s'il se réabonne.
+  `list_subscriptions` : les seuls abonnements de l'utilisateur, par `feed_id` croissant, paginés selon /src/query.sdd ; `unread` compte les entrées du flux sans état lu de cet utilisateur, en base, sans charger les entrées.
+
+Must not:
+  Tracer ou mettre dans une erreur une URL. Atteindre l'abonnement d'un autre utilisateur. Tenir un verrou pendant une requête réseau.
+
+Raises:
+  `FeedsFailure` : `Invalid` (`001`, `002`, `003`, `006`), `Db`.
+
+Depends on:
+  ./config.sdd, ./policy.sdd, ./fetch.sdd, ./parse.sdd, ./ingest.sdd, ./entity.sdd, ./error.sdd, /src/query.sdd, @sea_orm, @sha2, @chrono, @serde.
+
+Tasks:
+  [ ] Lot 2, case F11 : tests d'abord (SQLite migré, serveur factice, `with_lookup`), puis ./subscriptions.rs ; déclarer `pub mod subscriptions;` dans ./mod.rs. Les deux `Scenario` PostgreSQL (concurrence) l'exigent (`MIRYAD_TEST_PG_URL`) : `#[ignore]`, joué au banc avant livraison.
+
+Done when:
+  Les `Scenario` sont verts sur `feeds` et `--all-features` ; les `Scenario` PostgreSQL sont écrits et restent à jouer.
+
+Scenario: deux abonnés partagent un flux
+  Given un serveur rendant un flux de deux entrées
+  When `ana` puis `ben` s'abonnent à la même URL écrite différemment (casse de l'hôte, fragment)
+  Then un seul flux, deux entrées, deux abonnements, une seule requête au serveur
+
+Scenario: ce qui n'est pas un flux ne crée rien
+  Given un serveur rendant une page HTML, puis une URL refusée par la garde, puis `ftp://a/`
+  When `ana` s'abonne
+  Then `002`, `002`, `001`, et les quatre tables restent vides
+
+Scenario: la création est silencieuse
+  Given aucune configuration d'`events`
+  When `ana` s'abonne à un flux neuf
+  Then l'abonnement réussit, les entrées sont non lues et aucun événement n'est écrit
+
+Scenario: s'abonner deux fois ne double rien
+  Given `ana` abonnée
+  When elle s'abonne de nouveau
+  Then la même vue et `false`, une seule ligne d'abonnement
+
+Scenario: le dernier désabonnement emporte le flux
+  Given `ana` et `ben` abonnés, des états pour chacun
+  When `ana` se désabonne, puis `ben`
+  Then après le premier tout reste, états d'`ana` compris ; après le second les quatre tables sont vides
+
+Scenario: personne ne touche l'abonnement d'autrui
+  Given `ben` seul abonné
+  When `ana` liste, puis se désabonne de ce flux et d'un flux absent
+  Then liste vide, `003` deux fois, l'abonnement de `ben` reste
+
+Scenario: la liste compte les non lues de chacun
+  Given deux flux et des entrées lues par `ana` seulement
+  When `ana` puis `ben` listent, page 1 puis page 2 de taille 1
+  Then `unread` propre à chacun, ordre par `feed_id`, `total_items` 2
+
+Scenario: le plafond refuse sans requête et ne gêne pas l'existant
+  Given un plafond de 2, `ana` abonnée à deux flux
+  When elle s'abonne à un troisième, puis de nouveau au premier, puis se désabonne d'un et reprend le troisième ; `ben` s'abonne au troisième entre-temps
+  Then `006` sans requête ni écriture, puis un succès à `false`, puis un succès ; `ben` n'est pas concerné
+
+Scenario: un abonnement concurrent garde son flux (PostgreSQL)
+  Given `ana` seule abonnée
+  When elle se désabonne pendant que `ben` s'abonne à la même URL, répété
+  Then à chaque tour `ben` a un abonnement vers un flux existant, sans ligne orpheline
+
+Scenario: le plafond tient sous des abonnements simultanés (PostgreSQL)
+  Given un plafond de 2 et `ana` abonnée à un flux
+  When elle s'abonne en même temps à trois flux neufs différents
+  Then un seul réussit, les autres rendent `006`, et aucun flux sans abonné ne subsiste
+

@@ -114,6 +114,8 @@ Must:
   **Amendement 2026-11-27 (profils supportés, `../../tooling.sdd` amendement 2026-11-27)** — prévaut sur toute liste de combinaisons ci-dessus : les matrices de test et de clippy de `./ci.yml` portent les **quatre** profils
     `socle`, `defaut`, `vanyline` et `complet`, tous bloquants ; un job bloquant lance `cargo hack --each-feature clippy -- -D warnings` (chaque feature seule, bibliothèque seule). Les contrôles de graphe sont inchangés.
 
+  **Amendement 2026-11-27 (`feeds`, `../../tooling.sdd` amendement `feeds`)** : le job de preuve de graphe gagne les deux contrôles `feed-rs` (sortie vide sans feature, une ligne avec `--features feeds`).
+
 Must not:
   Publier alors que les tests ou le harnais ont échoué.
   Dockeriser, déployer, appliquer un chart ou brancher un secret PostgreSQL dans cette CI :

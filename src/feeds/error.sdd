@@ -1,0 +1,49 @@
+Spec: error — erreurs `MRD-FEEDS-*`
+
+Platform: Rust/miryad-core/lib — feature `feeds` (implique `triggers`, donc `events`, `workflow` et `db`)
+
+Purpose:
+  L'unique énumération d'erreurs de `src/feeds/` (DSD `miryad-core/feeds`) : un code par cas, un message fixe, et l'enveloppe qui laisse traverser un `DbErr`. Même forme que `../notifications/error.sdd`. Fichier neuf.
+
+Owns:
+  ./error.rs
+
+References:
+  /dsd/miryad-core/feeds.md — `FR-5`, `DEC-9` ; ../notifications/error.sdd — précédent de forme
+
+Exposes:
+  `FeedsError` — enum `pub`, `#[derive(Clone, Debug, PartialEq, Eq)]`, `#[non_exhaustive]`, `Error` et `Display` (`"MRD-FEEDS-NNN: <message fixe>"`) : `001 InvalidUrl` (URL refusée avant toute requête : syntaxe, schéma, identifiants, longueur) ·
+    `002 FeedUnavailable` (toute récupération ou analyse en échec, adresse refusée comprise) · `003 NotFound` · `004 InvalidConfig` (garde réseau, bornes ou variable d'environnement invalides) · `005 NotConfigured` (journal d'événements absent ou type de flux non déclaré) ·
+    `006 SubscriptionLimit` (plafond d'abonnements de l'utilisateur atteint).
+  `FeedsError::code(&self) -> &'static str` et `message(&self) -> String` (borné à 200 octets).
+  `InvalidConfig(&'static str)` porte le **nom** de la règle ou de la variable fautive, jamais sa valeur.
+  `FeedsFailure` — enum `pub`, `#[non_exhaustive]`, `Debug` : `Invalid(FeedsError)` et `Db(sea_orm::DbErr)` ; `From` des deux ; `Display` (délègue), `Error`.
+
+Must:
+  Les variantes `001`, `002`, `003`, `005` et `006` sont sans donnée. Un message n'embarque jamais d'URL, d'adresse, de statut HTTP, de corps ni de valeur d'appelant. Un code n'est attribué qu'une fois.
+
+Must not:
+  Distinguer dans le type, le code ou le message une adresse refusée d'une panne réseau, d'un statut ou d'un contenu qui n'est pas un flux. Porter un `DbErr` dans `FeedsError`. Convertir vers `HookError`.
+
+Depends on:
+  @sea_orm.
+
+Tasks:
+  [ ] Lot 2, case F1 : tests d'abord (un par `Scenario`), puis ./error.rs ; créer ./mod.rs réduit à `pub mod error;` et déclarer `#[cfg(feature = "feeds")] pub mod feeds;` dans /src/lib.rs (la doc de crate et les tests de surface relèvent de la case F20).
+    Dans /Cargo.toml : `feeds = ["triggers", "dep:feed-rs", "dep:ipnet", "tokio/net"]` ; dépendances optionnelles `feed-rs = { version = "3.0", default-features = false, features = ["sanitize"], optional = true }` et `ipnet = { version = "2", optional = true }`.
+    Delta de `Cargo.lock` attendu : `feed-rs`, `ammonia` et leurs dépendances ; tout paquet sans lien avec eux : STOP et question. Jouer les deux contrôles `cargo tree` `feed-rs` de /tooling.sdd.
+    Inscrire ces deux contrôles dans /AGENTS.md, /.github/workflows/ci.yml et /.opencode/agents/validator.md (amendement `feeds` de /tooling.sdd).
+    Sont modifiables pour cette case : /Cargo.toml, /Cargo.lock, /src/lib.rs, ./mod.rs et ces trois fichiers.
+
+Done when:
+  Les `Scenario` sont verts sur `feeds` et `--all-features`.
+
+Scenario: chaque variante porte son code et un message fixe
+  Given une instance de chaque variante
+  When `code()` et `Display` sont lus
+  Then les six codes valent `MRD-FEEDS-001` à `006`, deux à deux distincts, le `Display` commence par son code et `message()` tient en 200 octets
+
+Scenario: un DbErr traverse nu
+  Given un `DbErr`
+  When il est converti en `FeedsFailure`
+  Then la variante est `Db` et porte l'erreur d'origine

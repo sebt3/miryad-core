@@ -6,7 +6,7 @@ Permettre à des utilisateurs de s'abonner à des flux Atom ou RSS (releases amo
 
 ## Scope and Non-goals
 
-- **Ouverte le 2026-11-24** (user instruction), arbitrages du 2026-11-27 inscrits ; **rien n'est spécifié ni implémenté**. Besoin de l'application `vanyline` : instrumenter les événements de release des composants amont.
+- **Ouverte le 2026-11-24** (user instruction), arbitrages du 2026-11-27 inscrits, specs rédigées le même jour (`SpecDD Realization`) ; **rien n'est implémenté**. Besoin de l'application `vanyline` : instrumenter les événements de release des composants amont.
 - Couvre : le modèle de données (flux global, abonnements, entrées, état par utilisateur), la récupération sous garde-fous réseau, l'interrogation périodique, l'exposition REST/MCP, la rétention.
 - **Non-goal :** les modules amont `prometheus` et `loki` ; le module Rhai de lecture par URL de `lymaille` (`miryad-core/lymaille#DEC-34`), qui reste distinct (`DEC-7`) ; la livraison d'un événement « nouvelle entrée » à un consommateur, qui relève de `miryad-core/events`, `miryad-core/triggers` et `miryad-core/notifications` ; l'émission est portée ici (`FR-9`).
 
@@ -46,7 +46,7 @@ Permettre à des utilisateurs de s'abonner à des flux Atom ou RSS (releases amo
     - **Source:** user instruction, 2026-11-24 ; **ASSUMPTION** sur l'ordre des clés d'identité (pratique de `feed-rs`)
     - **Verified by:** `AC-6`
 
-- **FR-7 - MUST:** L'interrogation des flux dus est un step de workflow (kind fourni par la crate) lancé par un déclencheur temporel (`miryad-core/triggers`), idempotent : il sélectionne les flux dont `next_fetch_at` est échu par `FOR UPDATE SKIP LOCKED`. Deux exécutions concurrentes ne traitent jamais le même flux.
+- **FR-7 - MUST:** L'interrogation des flux dus est un step de workflow (kind fourni par la crate) lancé par un déclencheur temporel (`miryad-core/triggers`), idempotent : chaque flux échu est réservé de façon atomique avant sa lecture (`DEC-12`). Deux exécutions concurrentes ne traitent jamais le même flux.
     - **Source:** user instruction, 2026-11-24 (workflow comme chemin principal)
     - **Verified by:** `AC-7`
 
@@ -65,6 +65,10 @@ Permettre à des utilisateurs de s'abonner à des flux Atom ou RSS (releases amo
 - **FR-11 - MUST:** Sous les features `feeds` et `lymaille`, la crate fournit un module d'hôte (`miryad-core/scripts-hote#FR-1`) qui lit les abonnements et les entrées **stockées** de l'appelant, sous la règle de `FR-3`, sans écriture ni récupération réseau.
     - **Source:** user instruction, 2026-11-27 (`DEC-7`)
     - **Verified by:** `AC-10`
+
+- **FR-12 - MUST:** Un utilisateur a un nombre d'abonnements borné, 200 par défaut, réglable par l'hôte ; le plafond tient sous des abonnements simultanés.
+    - **Source:** user instruction, 2026-11-27 (`DEC-13`)
+    - **Verified by:** `AC-11`
 
 ## Design Decisions
 
@@ -114,6 +118,49 @@ Permettre à des utilisateurs de s'abonner à des flux Atom ou RSS (releases amo
     - **Consequences:** un croisement de features `feeds` et `lymaille` ; le nom du module ne doit pas être `feeds`, pris par le module amont.
     - **Source:** user instruction, 2026-11-27
 
+- **DEC-8 - Identité d'entrée calculée par la crate, HTML assaini** (2026-11-27)
+    - **Context:** `feed-rs` 3.0 remplit un identifiant absent par un condensé du lien et du titre, ou par un UUID aléatoire ; une entrée serait réinsérée à chaque lecture. Le contenu d'un flux est du HTML tiers.
+    - **Decision:** générateur d'identifiant neutralisé, identité de `FR-6` calculée par la crate ; résumé et contenu stockés sous forme de HTML sûr (feature `sanitize`).
+    - **Consequences:** dépendance `ammonia` ; un titre se rend comme texte.
+    - **Source:** user instruction, 2026-11-27 (approbation des specs) ; Observed in: `feed-rs` 3.0.0 `src/parser/mod.rs`, `generate_id`
+
+- **DEC-9 - Un seul code pour toute récupération en échec** (2026-11-27)
+    - **Decision:** adresse refusée, panne, statut, dépassement et document qui n'est pas un flux rendent la même erreur ; seule une URL mal formée a la sienne.
+    - **Consequences:** applique `DEC-2` ; l'utilisateur ne sait pas pourquoi son flux est refusé.
+    - **Source:** user instruction, 2026-11-27
+
+- **DEC-10 - La crate monte ses surfaces** (2026-11-27)
+    - **Decision:** routeur sous `/api/v1/feeds` et outils MCP fournis par la crate, comme `miryad-core/notifications#DEC-3` ; aucune des quatre tables n'est une `MiryadResource`.
+    - **Consequences:** le champ vectorisable de `FR-8` devra être raccordé hors du CRUD générique (`miryad-core/embedding`).
+    - **Source:** user instruction, 2026-11-27 (approbation des specs)
+
+- **DEC-11 - Un service explicite, des variables fixées** (2026-11-27, solde `OI-4`)
+    - **Decision:** l'hôte construit un service passé aux surfaces, sans cellule globale ; la construction applique toujours `MIRYAD_FEEDS_{ALLOWED_CIDRS,ALLOWED_HOSTS,DENIED_CIDRS,MAX_BYTES,TIMEOUT_SECS,MAX_REDIRECTS}`, chacune remplaçant la valeur de montage.
+    - **Consequences:** une interdiction l'emporte sur toute autorisation.
+    - **Source:** `DEC-6` ; user instruction, 2026-11-27 (approbation des specs)
+
+- **DEC-12 - Réservation par mise à jour conditionnelle** (2026-11-27)
+    - **Context:** `FOR UPDATE SKIP LOCKED` garde un verrou pendant la requête réseau, ou exige une réservation à part, et SQLite ne l'offre pas.
+    - **Decision:** l'échéance du flux est repoussée d'un bail par une mise à jour conditionnée à son échéance.
+    - **Consequences:** un flux en cours lors d'une panne redevient dû à la fin du bail.
+    - **Source:** user instruction, 2026-11-27
+
+- **DEC-13 - Plafond d'abonnements par utilisateur** (2026-11-27, solde `OI-7`)
+    - **Context:** chaque flux neuf ouvre des requêtes sortantes récurrentes et ses entrées ne sont pas purgées (`DEC-5`).
+    - **Decision:** `FR-12`.
+    - **Alternatives:** aucun plafond, entre utilisateurs de confiance.
+    - **Source:** user instruction, 2026-11-27
+
+- **DEC-14 - Les états survivent au désabonnement** (2026-11-27)
+    - **Decision:** tant que le flux existe, les marques lu et aimé d'un désabonné sont conservées, invisibles, et resservent au réabonnement ; elles disparaissent avec le flux (`FR-4`).
+    - **Alternatives:** les effacer au désabonnement.
+    - **Source:** user instruction, 2026-11-27
+
+## SpecDD Realization
+
+- `SpecDD /src/feeds/mod.sdd` et ses enfants : le module.
+- `SpecDD /src/migration/mod.sdd`, `SpecDD /src/lib.sdd`, `SpecDD /tooling.sdd` : assemblage et dépendances.
+
 ## Acceptance Criteria
 
 - **AC-1:** Deux utilisateurs abonnés à la même URL partagent un seul flux ; une URL qui n'est pas un flux est refusée sans création.
@@ -128,9 +175,10 @@ Permettre à des utilisateurs de s'abonner à des flux Atom ou RSS (releases amo
 - **AC-9:** Une variable posée remplace la valeur de montage ; une variable illisible empêche le démarrage.
 - **AC-10:** Le module d'hôte ne rend rien d'un flux auquel l'appelant n'est pas abonné.
 
+- **AC-11:** Au plafond, un nouvel abonnement est refusé sans requête sortante ; un abonnement existant reste accepté.
+
 ## Open Issues
 
 - **OI-2:** **Chemin sans `workflow`** (boucle `tokio` partageant le corps idempotent du step) : retiré de la 0.5.0 par l'arbitrage du 2026-11-24. **TBD :** à construire, ou à ne jamais construire si aucun hôte sans `workflow` n'apparaît.
-- **OI-4:** **Configuration par l'environnement :** noms des variables et valeurs par défaut (priorité tranchée : `DEC-6`). **TBD.**
 - **OI-5:** **Rétention et volumétrie** (F6) : reportée après la 0.5.0 (`DEC-5`). **TBD :** règle sans réinsertion, plafond par flux, intervalle de récupération par flux.
 - **OI-6:** **Entrées sans vecteur utile :** longueur du contenu à vectoriser (résumé ou texte complet), voir `miryad-core/embedding#OI-1`. **TBD.**

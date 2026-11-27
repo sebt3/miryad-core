@@ -1,0 +1,84 @@
+Spec: fetch — récupération HTTP sous garde réseau
+
+Platform: Rust/miryad-core/lib — reqwest, `tokio::net` ; feature `feeds`
+
+Purpose:
+  La seule sortie réseau du module (DSD `miryad-core/feeds`, `FR-5`, `FR-6`, `DEC-2`) : résoudre, vérifier chaque adresse, épingler, suivre les redirections une à une, borner la durée et la taille, honorer les requêtes conditionnelles. Fichier neuf.
+
+Owns:
+  ./fetch.rs
+
+References:
+  /dsd/miryad-core/feeds.md — `FR-5`, `FR-6`, `DEC-9`, `AC-5` ; ./policy.sdd — les règles ; ./error.sdd — `FeedUnavailable` (`002`)
+
+Exposes:
+  `pub(crate) trait Resolver: Send + Sync` — `async fn resolve(&self, host: &str, port: u16) -> std::io::Result<Vec<IpAddr>>` ; `pub(crate) struct SystemResolver` (`tokio::net::lookup_host`).
+  `pub(crate) struct Fetcher` — `new(policy: FeedsNetPolicy, resolver: Arc<dyn Resolver>) -> Self`, `Clone`.
+  `pub(crate) struct Validators { etag: Option<String>, last_modified: Option<String> }` (`Default`).
+  `pub(crate) enum FetchOutcome { NotModified, Fetched { body: Vec<u8>, validators: Validators } }`.
+  `Fetcher::fetch(&self, url: &reqwest::Url, validators: &Validators) -> Result<FetchOutcome, FeedsError>`.
+
+Must:
+  Une seule échéance de `timeout_secs` couvre tout l'appel : résolutions, redirections et lecture du corps.
+  À **chaque** saut, URL d'origine comprise : repasser l'URL par `normalize_url` ; hôte littéral IP : le juger directement, sans résolution ; nom : résoudre, puis exiger au moins une adresse et que **toutes** passent `address_allowed`, sinon refuser.
+  Se connecter aux seules adresses jugées : un client par saut, `resolve_to_addrs` sur ces adresses, `no_proxy()` (un mandataire résoudrait à notre place), redirections automatiques désactivées.
+  Envoyer `User-Agent: miryad-core/<version>`, `Accept` des types de flux (`application/atom+xml, application/rss+xml, application/feed+json, application/xml, text/xml;q=0.9, */*;q=0.1`), et `If-None-Match` / `If-Modified-Since` quand les validateurs les portent.
+    Un validateur illisible comme en-tête est ignoré.
+  `301`, `302`, `303`, `307`, `308` : `Location` (relative résolue contre l'URL courante), au plus `max_redirects` redirections suivies.
+  `304` : `NotModified`. `200` : refuser si la longueur annoncée dépasse `max_bytes`, puis lire par morceaux et refuser dès que le cumul **reçu** la dépasse ; rendre le corps brut et les en-têtes `ETag` (1024 octets au plus) et `Last-Modified` (128 au plus), absents s'ils débordent.
+  Tout autre statut, toute erreur et tout refus rendent `FeedUnavailable`. Tracer en `tracing::debug!` une **catégorie** fixe (`address`, `resolve`, `redirect`, `status`, `size`, `timeout`, `transport`, `url`).
+
+Must not:
+  Tracer ou rendre une URL, un hôte, une adresse, un en-tête, un statut ou un corps. Envoyer un cookie, un `Authorization` ou un `Referer`. Réutiliser un client d'un saut à l'autre. Lire un corps d'erreur.
+
+Raises:
+  `FeedsError::FeedUnavailable`.
+
+Depends on:
+  ./policy.sdd, ./error.sdd, @reqwest, @tokio, @tracing, @async_trait.
+
+Tasks:
+  [ ] Lot 2, case F6 : tests d'abord (serveur HTTP factice sur `127.0.0.1`, politique de test autorisant `127.0.0.1/32`, résolveur factice), puis ./fetch.rs ; déclarer `mod fetch;` dans ./mod.rs.
+
+Done when:
+  Les `Scenario` sont verts sur `feeds` et `--all-features`, sans accès réseau hors de la machine et sans attente de plus de deux secondes.
+
+Scenario: une adresse refusée n'est jamais contactée
+  Given la politique par défaut et le serveur factice
+  When `fetch` vise son adresse littérale, puis un nom que le résolveur rend vers elle
+  Then `002` deux fois et le serveur n'a reçu aucune requête
+
+Scenario: une seule mauvaise adresse suffit à refuser
+  Given un nom que le résolveur rend vers `127.0.0.1` autorisée et `10.0.0.1` refusée
+  When `fetch` est appelée
+  Then `002` sans aucune requête
+
+Scenario: la connexion vise les adresses résolues
+  Given un nom inexistant en DNS que le résolveur factice rend vers le serveur autorisé
+  When `fetch` est appelée
+  Then le corps du serveur est rendu et la requête porte ce nom en `Host`
+
+Scenario: chaque redirection est revérifiée
+  Given une redirection vers `http://169.254.169.254/`, une vers `file:///etc/passwd`, puis une chaîne de quatre redirections autorisées
+  When `fetch` est appelée avec `max_redirects` 3
+  Then `002` à chaque fois ; une chaîne de trois redirections relatives réussit
+
+Scenario: la taille est bornée, annoncée ou non
+  Given `max_bytes` 10, un corps annoncé de 11, un corps de 11 sans longueur, puis un corps de 10
+  When `fetch` est appelée
+  Then `002`, `002`, puis le corps
+
+Scenario: la durée est bornée
+  Given `timeout_secs` 1 et un serveur qui ne finit pas sa réponse
+  When `fetch` est appelée
+  Then `002` en moins de deux secondes
+
+Scenario: une récupération conditionnelle honore 304
+  Given des validateurs et un serveur qui rend `304` quand il les reçoit
+  When `fetch` est appelée
+  Then la requête porte `If-None-Match` et `If-Modified-Since` et le rendu est `NotModified`
+
+Scenario: les échecs ne se distinguent pas et ne fuient pas
+  Given une URL portant `token=secret` vers un serveur qui rend `500` avec un corps `secret-body`
+  When `fetch` est appelée
+  Then `002`, et ni l'erreur ni le journal ne contiennent `secret`, l'hôte ou le statut

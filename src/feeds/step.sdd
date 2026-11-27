@@ -1,0 +1,58 @@
+Spec: step — le step de workflow `feeds_poll` et sa liaison interne
+
+Platform: Rust/miryad-core/lib — feature `feeds`
+
+Purpose:
+  Faire de l'interrogation un step planifié (DSD `miryad-core/feeds`, `FR-7`, `DEC-3` ; `miryad-core/triggers`, `DEC-3`). Fichier neuf.
+
+Owns:
+  ./step.rs
+
+References:
+  /src/workflow/step.sdd — `MiryadWorkflowStep`, `RunInfo`, `StepError` ; ../triggers/config.sdd — `InternalBinding` ; ./poll.sdd — `poll_due`
+
+Exposes:
+  `FeedsPollStep` — `pub struct`, champ privé, `FeedsPollStep::new(service: FeedsService) -> Self`, `impl MiryadWorkflowStep`, `kind()` = `"feeds_poll"`.
+  `pub fn feeds_poll_binding(interval_secs: i64) -> Result<InternalBinding, TriggersError>` — liaison interne nommée `feeds-poll`, DAG d'un step d'`id` `poll`, de kind `feeds_poll`, sans dépendance, `config` objet vide, sans condition.
+  `pub(crate) async fn run_avec(service, events: Option<&EventsConfig>, run: &RunInfo) -> Result<serde_json::Value, StepError>`.
+
+Must:
+  Refuser tout run dont `trigger` n'est pas `Some(SYSTEM_SUBJECT)` : `StepError` `retryable: false`, message `"feeds_poll is reserved to internal bindings"`, sans lecture ni requête.
+  Sinon rendre le `PollReport` sérialisé de `poll_due`. `config` et `inputs` sont ignorés.
+  `Db` : `retryable: true`, message `"feeds poll database error"` (détail en `tracing::warn!`). `Invalid` : `retryable: false`, message = `Display` de l'erreur.
+  Documenter pour l'hôte : enregistrer le step dans `StepRegistry`, la liaison par `TriggersConfig::with_internal`, et que la durée d'un run peut atteindre `poll_batch × timeout_secs`.
+
+Must not:
+  Boucler, dormir ou se replanifier : l'horloge est la liaison.
+
+Raises:
+  `StepError` ; `TriggersError::InvalidRegistration` par `feeds_poll_binding`.
+
+Depends on:
+  ./poll.sdd, ./config.sdd, /src/workflow/step.sdd, ../triggers/config.sdd, /src/users/user.sdd, @async_trait, @serde_json.
+
+Tasks:
+  [ ] Lot 2, case F16 : tests d'abord (un par `Scenario`), puis ./step.rs ; déclarer `pub mod step;` dans ./mod.rs. Si la case `on_failure` de /src/workflow/definition.sdd est déjà livrée, le littéral `StepDefinition` prend `OnFailure::default()`.
+
+Done when:
+  Les `Scenario` sont verts sur `feeds` et `--all-features`.
+
+Scenario: un run d'utilisateur est refusé
+  Given des runs de `trigger` absent puis `ana`
+  When le step s'exécute
+  Then erreur non retentable à message fixe, aucune requête
+
+Scenario: la liaison interne interroge
+  Given un flux échu et un run de `trigger` `SYSTEM_SUBJECT`
+  When le step s'exécute
+  Then le résultat JSON porte les compteurs du rapport
+
+Scenario: les erreurs disent si l'on réessaie
+  Given une base en panne, puis aucune configuration d'`events`
+  When le step s'exécute pour le système
+  Then retentable sans détail de base, puis non retentable portant `MRD-FEEDS-005`
+
+Scenario: la liaison se construit et se valide
+  Given un intervalle de 300, puis de 5
+  When `feeds_poll_binding` est appelée
+  Then la liaison `feeds-poll` au DAG décrit, puis `InvalidRegistration`

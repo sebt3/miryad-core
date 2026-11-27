@@ -1,0 +1,60 @@
+Spec: mcp — outils MCP des flux
+
+Platform: Rust/miryad-core/lib — features `feeds` et `mcp`
+
+Purpose:
+  La surface MCP du module, à parité avec ./rest.sdd (DSD `miryad-core/feeds`, `FR-8`, `DEC-10`). Aucune logique propre. Fichier neuf.
+
+Owns:
+  ./mcp.rs
+
+Can modify:
+  /tests/feeds_mcp.rs
+
+References:
+  ../notifications/mcp.sdd — précédent ; /src/mcp/registry.sdd — `register_tool` ; /src/mcp/error.sdd ; ./rest.sdd — la surface jumelle
+
+Exposes:
+  `pub fn register_feed_tools(registry: &mut McpToolRegistry, service: FeedsService) -> &mut McpToolRegistry` — enregistre, en `AccessPolicy::Public`, les sept outils :
+    `feeds_subscriptions_list` (`page`?, `per_page`?), `feeds_subscribe` (`url`), `feeds_unsubscribe` (`feed_id`), `feeds_entries_list` (`feed_id`?, `unread`?, `liked`?, `page`?, `per_page`?), `feeds_entry_get` (`id`),
+    `feeds_entry_set_state` (`id`, `read`?, `liked`?), `feeds_entries_mark_all_read` (`up_to`, `feed_id`?).
+
+Must:
+  Chaque outil a un schéma d'entrée objet, `additionalProperties: false`, qui déclare ses paramètres et ses requis, et agit sur l'utilisateur de `resolve_user`.
+  Rendre la même donnée JSON que la route REST jumelle ; les opérations sans corps rendent `{"ok": true}`.
+  Traduire : `001`, `002` et `006` → `McpError::InvalidParams` ; `003` → `McpError::NotFound` ; `004` et `005` → `McpError::Internal` ; un `DbErr` → `McpError::Database`.
+
+Must not:
+  Accepter un identifiant d'utilisateur en argument. Réimplémenter une règle des services.
+
+Raises:
+  `McpError`.
+
+Depends on:
+  ./subscriptions.sdd, ./entries.sdd, ./config.sdd, ./error.sdd, /src/mcp/mod.sdd, /src/users/user.sdd, @serde_json.
+
+Tasks:
+  [ ] Lot 2, case F18 : tests d'abord dans /tests/feeds_mcp.rs (`mcp_router` et `feeds_router` sur la même base SQLite migrée, `#![cfg(all(feature = "feeds", feature = "mcp"))]` ; le serveur de flux factice n'écoute que sur `127.0.0.1`, autorisé par la politique de montage), puis ./mcp.rs ; déclarer `#[cfg(feature = "mcp")] pub mod mcp;` dans ./mod.rs.
+
+Done when:
+  Les `Scenario` sont verts sur `--features feeds,mcp` et `--all-features`.
+
+Scenario: les sept outils sont enregistrés
+  Given un registre neuf
+  When `register_feed_tools` est appelée et les outils listés
+  Then les sept noms, chacun avec un schéma d'entrée fermé
+
+Scenario: les deux surfaces rendent la même chose
+  Given les mêmes abonnements, entrées et états d'`ana`
+  When chaque lecture est faite par l'outil et par la route jumelle
+  Then les données JSON sont égales
+
+Scenario: écrire par un outil se voit en REST
+  Given un flux factice
+  When les outils d'abonnement, d'état, de marquage et de désabonnement sont appelés
+  Then les lectures REST reflètent chaque écriture
+
+Scenario: les erreurs prennent leur code MCP
+  Given `ana` et une entrée d'un flux suivi par `ben` seul
+  When elle la lit, puis s'abonne à `ftp://a/`
+  Then `MRD-MCP-002` puis `MRD-MCP-005`

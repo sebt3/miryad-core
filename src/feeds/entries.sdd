@@ -1,0 +1,80 @@
+Spec: entries — lire les entrées et son état personnel
+
+Platform: Rust/miryad-core/lib — SeaORM ; feature `feeds`
+
+Purpose:
+  Ce qu'un abonné fait des entrées (DSD `miryad-core/feeds`, `FR-2`, `FR-3`, `FR-8`) : les fonctions que ./rest.sdd, ./mcp.sdd et ./host.sdd exposent. L'appartenance à un abonnement est la **seule** règle d'accès. Fichier neuf.
+
+Owns:
+  ./entries.rs
+
+References:
+  ./entity.sdd ; ./config.sdd ; /src/query.sdd
+
+Exposes:
+  `EntryItem` — `pub struct { id: i64, feed_id: i32, title: Option<String>, link: Option<String>, author: Option<String>, summary: Option<String>, published_at: Option<DateTimeUtc>, updated_at: Option<DateTimeUtc>, fetched_at: DateTimeUtc, read_at: Option<DateTimeUtc>, liked_at: Option<DateTimeUtc> }`.
+  `EntryDetail` — `pub struct { entry: EntryItem (aplati à la sérialisation), content: Option<String> }`.
+  `EntryFilter` — `pub struct { feed_id: Option<i32>, unread_only: bool, liked_only: bool }`, `Default`. Les trois : `Clone`, `Debug`, `PartialEq` ; les deux premiers `serde::Serialize`.
+  `EntryStateChange` — `pub struct { read: Option<bool>, liked: Option<bool> }`, `Clone`, `Copy`, `Debug`, `Default`.
+  `pub async fn list_entries(service: &FeedsService, user_id: i32, filter: &EntryFilter, pagination: Pagination) -> Result<PagedResult<EntryItem>, FeedsFailure>`.
+  `pub async fn get_entry(service, user_id, entry_id: i64) -> Result<EntryDetail, FeedsFailure>`.
+  `pub async fn set_entry_state(service, user_id, entry_id: i64, change: EntryStateChange) -> Result<(), FeedsFailure>`.
+  `pub async fn mark_all_read(service, user_id, feed_id: Option<i32>, up_to: i64) -> Result<u64, FeedsFailure>` — nombre d'entrées marquées.
+
+Must:
+  Toute lecture et toute écriture se limitent aux entrées des flux auxquels `user_id` est abonné (`FR-3`) ; l'état lu ou écrit est le sien.
+  `list_entries` : par `id` décroissant ; `feed_id` restreint à ce flux (non abonné : page vide) ; `unread_only` aux entrées sans `read_at` ; `liked_only` à celles avec `liked_at` ; les filtres se cumulent et la pagination se fait en base.
+  `get_entry` et `set_entry_state` : entrée absente ou d'un flux non suivi : `NotFound` (`003`), sans distinction.
+  `set_entry_state` : `Some(true)` pose la date si absente et ne la réécrit pas ; `Some(false)` l'efface ; `None` ne touche pas à cette colonne. Deux écritures concurrentes sur des colonnes différentes se conservent (insertion `ON CONFLICT DO NOTHING`, puis mise à jour de la seule colonne visée).
+  `mark_all_read` : marque les entrées non lues d'`id <= up_to`, du flux donné ou de tous les flux suivis ; une entrée plus récente reste non lue ; traitement par lots de 500 au plus. Un `feed_id` non suivi marque zéro entrée.
+
+Must not:
+  Réécrire une entrée. Charger toutes les entrées d'un utilisateur en mémoire. Rendre `content` dans une liste.
+
+Raises:
+  `FeedsFailure` : `Invalid(NotFound)`, `Db`.
+
+Depends on:
+  ./entity.sdd, ./config.sdd, ./error.sdd, /src/query.sdd, @sea_orm, @chrono, @serde.
+
+Tasks:
+  [ ] Lot 2, case F12 : lecture — tests d'abord (`Scenario` de liste, de détail et d'accès), puis `list_entries` et `get_entry` ; déclarer `pub mod entries;` dans ./mod.rs.
+  [ ] Lot 2, case F13 : état — tests d'abord (`Scenario` de marquage), puis `set_entry_state` et `mark_all_read`.
+
+Done when:
+  Les `Scenario` sont verts sur `feeds` et `--all-features`.
+
+Scenario: la liste suit les abonnements et les filtres
+  Given deux flux suivis par `ana`, un troisième par `ben`, des entrées lues et aimées
+  When `ana` liste sans filtre, par flux, non lues, aimées, puis le flux de `ben`
+  Then seules ses entrées, par `id` décroissant et selon chaque filtre, sans `content`, puis une page vide
+
+Scenario: la pagination se fait sur la sélection
+  Given cinq entrées non lues et deux lues
+  When la page 2 de taille 2 des non lues est demandée
+  Then les troisième et quatrième, `total_items` 5
+
+Scenario: une entrée étrangère n'existe pas
+  Given une entrée d'un flux suivi par `ben` seul
+  When `ana` appelle `get_entry` et `set_entry_state` sur elle et sur un identifiant absent
+  Then `003` à chaque fois et aucune ligne d'état
+
+Scenario: le détail porte le contenu et l'état de l'appelant
+  Given une entrée lue par `ben`, aimée par `ana`
+  When `ana` la lit
+  Then son contenu, `liked_at` posé et `read_at` absent
+
+Scenario: chaque drapeau vit sa vie
+  Given une entrée sans état
+  When `ana` la marque lue deux fois, puis aimée, puis non lue, avec un changement vide
+  Then `read_at` inchangé au second appel, `liked_at` conservé après le retrait de la lecture, le changement vide ne modifie rien
+
+Scenario: tout marquer respecte la borne et les abonnements
+  Given des entrées vues jusqu'à N dans deux flux, une plus récente et une entrée du flux de `ben`
+  When `ana` marque tout jusqu'à N, puis un flux non suivi
+  Then seules ses anciennes sont lues, le nombre rendu est le leur, puis zéro
+
+Scenario: un grand retard se marque en entier
+  Given 1 201 entrées non lues
+  When `mark_all_read` est appelée
+  Then 1 201 marquées

@@ -1,0 +1,62 @@
+Spec: ingest — écriture dédupliquée des entrées d'un flux
+
+Platform: Rust/miryad-core/lib — SeaORM ; feature `feeds`
+
+Purpose:
+  L'unique écriture des entrées (DSD `miryad-core/feeds`, `FR-6`) : à la création d'un flux (./subscriptions.sdd) comme à chaque lecture (./poll.sdd). Fichier neuf.
+
+Owns:
+  ./ingest.rs
+
+References:
+  ./parse.sdd — `ParsedEntry` ; ./entity.sdd — la table des entrées
+
+Exposes:
+  `pub(crate) async fn store_entries<C: ConnectionTrait>(db: &C, feed_id: i32, entries: &[ParsedEntry], fetched_at: DateTimeUtc) -> Result<Vec<i64>, DbErr>` — identifiants des entrées **ajoutées**, croissants.
+
+Must:
+  Une entrée d'identité absente pour ce flux est insérée ; les insertions suivent l'ordre **inverse** de la liste reçue, de sorte qu'un identifiant plus grand désigne une entrée plus haute dans le document.
+  Une entrée d'identité connue dont un des champs `title`, `link`, `author`, `summary`, `content`, `published_at` ou `updated_at` diffère est mise à jour, `fetched_at` compris ; identique, elle n'est pas écrite.
+  Les dates se comparent à la microseconde (précision du stockage) : une relecture du même document n'écrit rien.
+  Charger les existantes de ce flux par lots d'identités (500 au plus par requête) ; insérer avec `ON CONFLICT (feed_id, identity) DO NOTHING`, un `RecordNotInserted` n'étant pas une erreur et son entrée pas une ajoutée.
+  Écrire sur la connexion reçue : la transaction et le verrou du flux appartiennent à l'appelant.
+
+Must not:
+  Supprimer une entrée. Émettre un événement. Ouvrir une transaction. Toucher aux états.
+
+Raises:
+  Tout `DbErr`.
+
+Depends on:
+  ./parse.sdd, ./entity.sdd, @sea_orm.
+
+Tasks:
+  [ ] Lot 2, case F10 : tests d'abord (SQLite migré), puis ./ingest.rs ; déclarer `mod ingest;` dans ./mod.rs.
+
+Done when:
+  Les `Scenario` sont verts sur `feeds` et `--all-features`.
+
+Scenario: les entrées neuves sont ajoutées dans l'ordre inverse
+  Given trois entrées listées de la plus récente à la plus ancienne
+  When `store_entries` est appelée
+  Then trois identifiants croissants, le plus grand pour la première de la liste
+
+Scenario: rejouer n'écrit rien
+  Given les mêmes entrées, dates à la nanoseconde comprises, déjà stockées
+  When `store_entries` est rappelée avec une date de lecture plus tardive
+  Then aucune ajoutée et aucune ligne modifiée
+
+Scenario: une entrée changée est mise à jour sans être ajoutée
+  Given une entrée stockée dont le titre change
+  When `store_entries` est appelée
+  Then aucune ajoutée, même identifiant, nouveau titre et nouvelle date de lecture
+
+Scenario: une même identité vit dans deux flux
+  Given la même entrée pour les flux 1 et 2
+  When `store_entries` est appelée pour chacun
+  Then chacun l'ajoute
+
+Scenario: un grand document est traité en entier
+  Given 1 201 entrées
+  When `store_entries` est appelée deux fois
+  Then 1 201 ajoutées, puis aucune
