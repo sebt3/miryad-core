@@ -1325,6 +1325,147 @@ mod tests {
         );
     }
 
+    /// Scenario « les échecs définitifs d'un tir rendent Ok » (case C2-8, verrou d'un comportement
+    /// existant), première branche : définition absente, puis définition illisible (`DbErr::Json`/
+    /// `Type`/`TryIntoErr`, la parenthèse du `Must` — `definition_illisible`). Les deux rendent
+    /// `Ok` sans lancement — contrairement aux passagers, aucune rafale : rejouer ne lirait rien
+    /// de mieux — et journalisent `010` avec la clé. Aucune requête ne part pour la liaison
+    /// cassée. La branche « propriétaire sans compte » et le tick `sync` suivent dans
+    /// `temoin_echecs_definitifs_proprietaire_et_sync_rendent_ok`.
+    #[tokio::test]
+    async fn scenario_les_echecs_definitifs_dun_tir_rendent_ok() {
+        let (_garde, traces) = capturer_traces();
+        // 1) Définition absente : les liaisons et le propriétaire sont lus, la définition rend une
+        //    page vide → 010 « unavailable », Ok, rien lancé.
+        let stub = StubIngress::spawn(vec![accepted()]);
+        let db = MockDatabase::new(DbBackend::Postgres)
+            .append_query_results(vec![vec![liaison_schedule(7, 60)]])
+            .append_query_results(vec![vec![utilisateur(11, "s-ana")]])
+            .append_query_results(vec![Vec::<definition::Model>::new()])
+            .into_connection();
+        let rendu = tick_avec(Some(&config_seche(&stub.url)), &db, "triggers:7", DUE_FIXE_MS).await;
+        assert_eq!(rendu, Ok(()), "définition absente : Ok, aucune rafale de reprise");
+        assert!(
+            stub.requetes().is_empty(),
+            "aucune requête ne part sur définition absente"
+        );
+        assert!(
+            traces
+                .lignes()
+                .iter()
+                .any(|(niveau, ligne)| *niveau == tracing::Level::ERROR
+                    && ligne.contains("MRD-TRIGGERS-010")
+                    && ligne.contains("unavailable")
+                    && ligne.contains("triggers:7")),
+            "la définition absente est journalisée 010 avec la clé : {:?}",
+            traces.lignes()
+        );
+        // 2) Définition illisible : les trois formes nommées par le `Must` (la parenthèse `010` ne
+        //    porte que sur la lecture de la définition) → 010 « unreadable », Ok, rien lancé.
+        let illisibles = [
+            DbErr::Json("definition illisible (json simulé)".to_string()),
+            DbErr::Type("definition illisible (type simulé)".to_string()),
+            DbErr::TryIntoErr {
+                from: "serde_json::Value",
+                into: "DagSteps",
+                source: Arc::new(std::io::Error::other("conversion simulée")),
+            },
+        ];
+        for err in illisibles {
+            let stub = StubIngress::spawn(vec![accepted()]);
+            let db = MockDatabase::new(DbBackend::Postgres)
+                .append_query_results(vec![vec![liaison_schedule(7, 60)]])
+                .append_query_results(vec![vec![utilisateur(11, "s-ana")]])
+                .append_query_errors([err])
+                .into_connection();
+            let rendu = tick_avec(Some(&config_seche(&stub.url)), &db, "triggers:7", DUE_FIXE_MS).await;
+            assert_eq!(
+                rendu,
+                Ok(()),
+                "définition illisible : Ok, aucune rafale de reprise"
+            );
+            assert!(
+                stub.requetes().is_empty(),
+                "aucune requête ne part sur définition illisible"
+            );
+            assert!(
+                traces
+                    .lignes()
+                    .iter()
+                    .any(|(niveau, ligne)| *niveau == tracing::Level::ERROR
+                        && ligne.contains("MRD-TRIGGERS-010")
+                        && ligne.contains("unreadable")
+                        && ligne.contains("triggers:7")),
+                "la définition illisible est journalisée 010 avec la clé : {:?}",
+                traces.lignes()
+            );
+        }
+    }
+
+    /// Scenario « les échecs définitifs d'un tir rendent Ok » (case C2-8), deuxième branche :
+    /// « un propriétaire sans compte » — la liaison est lue, la page des utilisateurs est vide →
+    /// `011`, `Ok`, rien lancé, et la définition n'est pas même lue : le tampon mock n'a que deux
+    /// jeux, une troisième lecture, rendue en erreur par le tampon vide, ferait rougir le rendu
+    /// `Ok` — la non-requête pour la liaison cassée est ainsi prouvée — ; puis « un `triggers:sync`
+    /// dont la base est en erreur » — le tick sync rend **toujours** `Ok` (`Must`), la panne est
+    /// journalisée par le dispatch, le cycle suivant réessaie, aucune chaîne n'est démarrée : la
+    /// sélection des liaisons échoue avant tout `start_periodic`.
+    #[tokio::test]
+    async fn temoin_echecs_definitifs_proprietaire_et_sync_rendent_ok() {
+        let (_garde, traces) = capturer_traces();
+        // Propriétaire sans compte : 011, Ok, rien lancé.
+        let stub = StubIngress::spawn(vec![accepted()]);
+        let db = MockDatabase::new(DbBackend::Postgres)
+            .append_query_results(vec![vec![liaison_schedule(7, 60)]])
+            .append_query_results(vec![Vec::<user::Model>::new()])
+            .into_connection();
+        let rendu = tick_avec(Some(&config_seche(&stub.url)), &db, "triggers:7", DUE_FIXE_MS).await;
+        assert_eq!(
+            rendu,
+            Ok(()),
+            "propriétaire sans compte : Ok, aucune rafale de reprise"
+        );
+        assert!(
+            stub.requetes().is_empty(),
+            "aucune requête ne part sur propriétaire sans compte"
+        );
+        assert!(
+            traces
+                .lignes()
+                .iter()
+                .any(|(niveau, ligne)| *niveau == tracing::Level::ERROR
+                    && ligne.contains("MRD-TRIGGERS-011")
+                    && ligne.contains("triggers:7")),
+            "le propriétaire sans compte est journalisé 011 avec la clé : {:?}",
+            traces.lignes()
+        );
+        // `triggers:sync` sur base en erreur : le tick sync rend **toujours** `Ok` (`Must`) — la
+        // panne est journalisée par le dispatch, le cycle suivant réessaie, rien n'est démarré :
+        // la sélection des liaisons échoue avant tout `start_periodic`.
+        let stub = StubIngress::spawn(vec![accepted()]);
+        let db = MockDatabase::new(DbBackend::Postgres)
+            .append_query_errors([panne_base()])
+            .into_connection();
+        let rendu = tick_avec(Some(&config_seche(&stub.url)), &db, CLE_SYNC, DUE_FIXE_MS).await;
+        assert_eq!(
+            rendu,
+            Ok(()),
+            "tick sync sur base en erreur : Ok, le cycle suivant réessaie"
+        );
+        assert!(
+            stub.requetes().is_empty(),
+            "aucune chaîne n'est démarrée sur base en erreur"
+        );
+        assert!(
+            traces
+                .lignes()
+                .iter()
+                .all(|(_, ligne)| !ligne.contains("MRD-TRIGGERS-009") && !ligne.contains("MRD-TRIGGERS-012")),
+            "aucun code de tir sur un tick sync : {:?}",
+            traces.lignes()
+        );
+    }
+
     /// `Exposes` « `start_triggers` » : arme `triggers:sync` — `POST /Periodic/triggers:sync/start`.
     #[tokio::test]
     async fn start_triggers_arme_la_chaine_de_synchronisation() {
