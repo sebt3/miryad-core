@@ -17,6 +17,7 @@ Exposes:
   `validate_kind_name(name: &str) -> Result<(), EventsError>` — `InvalidKindName` (`002`) sauf si le nom a 2 à 4 segments séparés par `.`, chacun `[a-z0-9_]+`, le nom entier faisant 128 octets au plus (`feeds.entry.created`, `workflow.run.finished`).
   `validate_scope(scope: &str) -> Result<(), EventsError>` — `InvalidScope` (`004`) si la portée est vide, dépasse 255 octets ou contient un caractère de contrôle.
   `validate_payload(payload: &serde_json::Value, max_bytes: usize) -> Result<(), EventsError>` — `PayloadInvalid` (`003`) si la valeur n'est pas un objet JSON ou si sa forme sérialisée dépasse `max_bytes`.
+  `pub(crate) fn scope_covers(filter: &str, scope: &str) -> bool` — la **seule** règle de filtre de portée de la crate (arbitrée le 2026-11-27, DSD `triggers#DEC-8`) : vrai si `filter` est vide, égal à `scope`, ou si `scope` commence par `filter` suivi de `/`. Comparaison littérale, sans normalisation : `feeds/` ne couvre pas `feeds/1`.
 
 Must:
   Ne rendre que des erreurs à message fixe. Ne jamais corriger ni tronquer une valeur. Ne jamais paniquer.
@@ -38,6 +39,7 @@ Tasks:
           n'est listé à `Exposes`) ; choix provisoire : pas de `Serialize`/`Deserialize` ici.
           Options : les dériver maintenant, ou attendre `./emit.sdd` qui décide de la mise en
           base. Recommandation : attendre, `NewEvent` n'est pas la forme stockée.
+  [ ] Case S1 (2026-11-27), après la case N0, avec /src/triggers/consumer.sdd : tests d'abord (le `Scenario` « un filtre de portée compare par segments »), puis `scope_covers` dans ./model.rs ; un `allow(dead_code)` commenté est admis sous les graphes sans `triggers` ni `notifications`.
 
 Done when:
   Les `Scenario` sont verts sur `events` et `--all-features` ; la spec est relue et approuvée avant ./model.rs.
@@ -56,3 +58,8 @@ Scenario: la charge utile est un objet borné
   Given `{}`, `[1]`, `"x"`, `null` et un objet de plus de `max_bytes` sérialisé
   When `validate_payload` est appelée avec `max_bytes = 1024`
   Then seul `{}` passe, les quatre autres rendent `PayloadInvalid`
+
+Scenario: un filtre de portée compare par segments
+  Given le filtre `feeds/1`, puis un filtre vide, puis `feeds/`
+  When `scope_covers` est appelée pour `feeds/1`, `feeds/1/entry/9`, `feeds/12` et `feeds`
+  Then vrai, vrai, faux, faux ; puis quatre fois vrai ; puis quatre fois faux

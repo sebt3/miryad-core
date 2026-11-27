@@ -6,9 +6,9 @@ Permettre à des utilisateurs de s'abonner à des flux Atom ou RSS (releases amo
 
 ## Scope and Non-goals
 
-- **Ouverte le 2026-11-24** (user instruction), conception en cours ; **rien n'est spécifié ni implémenté**. Besoin de l'application `vanyline` : instrumenter les événements de release des composants amont.
+- **Ouverte le 2026-11-24** (user instruction), arbitrages du 2026-11-27 inscrits ; **rien n'est spécifié ni implémenté**. Besoin de l'application `vanyline` : instrumenter les événements de release des composants amont.
 - Couvre : le modèle de données (flux global, abonnements, entrées, état par utilisateur), la récupération sous garde-fous réseau, l'interrogation périodique, l'exposition REST/MCP, la rétention.
-- **Non-goal :** les modules amont `prometheus` et `loki` ; le module Rhai de lecture par URL de `lymaille` (`miryad-core/lymaille#DEC-34`), qui reste distinct (`OI-3`) ; la livraison d'un événement « nouvelle entrée » à un consommateur, qui relève de `miryad-core/events`, `miryad-core/triggers` et `miryad-core/notifications` (`OI-1`).
+- **Non-goal :** les modules amont `prometheus` et `loki` ; le module Rhai de lecture par URL de `lymaille` (`miryad-core/lymaille#DEC-34`), qui reste distinct (`DEC-7`) ; la livraison d'un événement « nouvelle entrée » à un consommateur, qui relève de `miryad-core/events`, `miryad-core/triggers` et `miryad-core/notifications` ; l'émission est portée ici (`FR-9`).
 
 ## Applicable Domain Requirements
 
@@ -54,6 +54,18 @@ Permettre à des utilisateurs de s'abonner à des flux Atom ou RSS (releases amo
     - **Source:** `miryad-core#FR-1` ; user instruction, 2026-11-24 (embedding attaché aux flux)
     - **Verified by:** `AC-3`
 
+- **FR-9 - MUST:** Chaque entrée ajoutée à un flux déjà lu une fois émet un événement `feeds.entry.created` dans la transaction d'insertion : portée propre au flux (filtrée par segments, `miryad-core/triggers#DEC-8`), charge utile d'identifiants, audience = abonnés du flux. La première lecture d'un flux stocke ses entrées sans émettre.
+    - **Source:** `miryad-core/events#FR-1` ; user instruction, 2026-11-27 (`DEC-4`)
+    - **Verified by:** `AC-8`
+
+- **FR-10 - MUST:** Une règle de la garde réseau posée par variable d'environnement `MIRYAD_FEEDS_*` l'emporte sur la configuration de montage ; une variable illisible fait échouer le démarrage.
+    - **Source:** user instruction, 2026-11-27 (`DEC-6`)
+    - **Verified by:** `AC-9`
+
+- **FR-11 - MUST:** Sous les features `feeds` et `lymaille`, la crate fournit un module d'hôte (`miryad-core/scripts-hote#FR-1`) qui lit les abonnements et les entrées **stockées** de l'appelant, sous la règle de `FR-3`, sans écriture ni récupération réseau.
+    - **Source:** user instruction, 2026-11-27 (`DEC-7`)
+    - **Verified by:** `AC-10`
+
 ## Design Decisions
 
 - **DEC-1 - Flux global dédoublonné, abonnements par utilisateur** (2026-11-24)
@@ -74,6 +86,34 @@ Permettre à des utilisateurs de s'abonner à des flux Atom ou RSS (releases amo
     - **Consequences:** `miryad-core/triggers` (déclencheur temporel) est un prérequis de `feeds` ; l'ordre de réalisation en découle.
     - **Source:** user instruction, 2026-11-24
 
+- **DEC-4 - La première lecture d'un flux est silencieuse** (2026-11-27)
+    - **Context:** à la première récupération, toutes les entrées sont nouvelles (souvent des dizaines) et seules les fins de run sont cadencées (`miryad-core/triggers#FR-8`).
+    - **Decision:** `FR-9`.
+    - **Alternatives:** émettre pour la plus récente seule, ou pour toutes.
+    - **Consequences:** une chaîne neuve ne s'observe qu'à l'entrée suivante.
+    - **Source:** user instruction, 2026-11-27
+
+- **DEC-5 - Pas de purge des entrées en 0.5.0** (2026-11-27)
+    - **Context:** une entrée purgée que le flux amont liste encore serait réinsérée comme neuve, avec notification et run.
+    - **Decision:** aucune purge par âge ni par nombre ; seul le dernier désabonnement supprime des entrées (`FR-4`).
+    - **Alternatives:** purger après 90 jours les seules entrées sorties du flux, en gardant ou non les aimées.
+    - **Consequences:** la table des entrées croît sans borne ; la rétention reste ouverte (`OI-5`).
+    - **Source:** user instruction, 2026-11-27
+
+- **DEC-6 - L'environnement l'emporte sur la configuration de montage** (2026-11-27)
+    - **Context:** l'installeur doit reconfigurer la garde sans recompiler (split-horizon).
+    - **Decision:** `FR-10`.
+    - **Alternatives:** un verrou de la configuration par l'hôte ; priorité au code.
+    - **Consequences:** une application ne peut pas imposer un durcissement à son installeur.
+    - **Source:** user instruction, 2026-11-27
+
+- **DEC-7 - Les scripts lisent les entrées stockées par un module d'hôte** (2026-11-27, solde `OI-3`)
+    - **Context:** le module `feeds` amont récupère une URL libre (`miryad-core/lymaille#DEC-34`).
+    - **Decision:** `FR-11` ; le relais amont et sa politique ne changent pas, son report non plus.
+    - **Alternatives:** n'offrir aux agents que les outils MCP.
+    - **Consequences:** un croisement de features `feeds` et `lymaille` ; le nom du module ne doit pas être `feeds`, pris par le module amont.
+    - **Source:** user instruction, 2026-11-27
+
 ## Acceptance Criteria
 
 - **AC-1:** Deux utilisateurs abonnés à la même URL partagent un seul flux ; une URL qui n'est pas un flux est refusée sans création.
@@ -84,11 +124,13 @@ Permettre à des utilisateurs de s'abonner à des flux Atom ou RSS (releases amo
 - **AC-6:** Une seconde récupération identique n'ajoute aucune entrée et honore `304` ; un échec espace la tentative suivante.
 - **AC-7:** Deux exécutions simultanées du step n'interrogent jamais le même flux.
 
+- **AC-8:** La création d'un flux n'émet aucun événement ; une entrée apparue à la lecture suivante en émet un seul, même si la lecture est rejouée.
+- **AC-9:** Une variable posée remplace la valeur de montage ; une variable illisible empêche le démarrage.
+- **AC-10:** Le module d'hôte ne rend rien d'un flux auquel l'appelant n'est pas abonné.
+
 ## Open Issues
 
-- **OI-1:** **Livraison d'une nouvelle entrée** (workflow, Matrix) : relève de `miryad-core/events` (type `feeds.entry.created`, émis dans la transaction d'insertion, charge utile = identifiants), consommé par `triggers` et `notifications` (un flux se coupe par la portée de ses événements, `miryad-core/notifications#DEC-2`). **TBD :** filtre d'une liaison sur un flux précis ou sur tous.
 - **OI-2:** **Chemin sans `workflow`** (boucle `tokio` partageant le corps idempotent du step) : retiré de la 0.5.0 par l'arbitrage du 2026-11-24. **TBD :** à construire, ou à ne jamais construire si aucun hôte sans `workflow` n'apparaît.
-- **OI-3:** **Rapport avec le module `feeds` de `lymaille`** (`miryad-core/lymaille#DEC-34`) : récupération directe d'une URL par un script, `AdminOnly`, sans stockage. **TBD :** garder tel quel, ou ajouter un module de lecture des entrées **stockées** (sous la politique d'accès de `FR-3`), plus sûr pour les agents.
-- **OI-4:** **Configuration par l'environnement :** noms des variables, valeurs par défaut et priorité sur la configuration de montage. **TBD.**
-- **OI-5:** **Rétention et volumétrie** (F6) : purge des entrées anciennes, plafond par flux (modèle de `SpecDD /src/store/purge.sdd`), intervalle de récupération par flux. **TBD.**
+- **OI-4:** **Configuration par l'environnement :** noms des variables et valeurs par défaut (priorité tranchée : `DEC-6`). **TBD.**
+- **OI-5:** **Rétention et volumétrie** (F6) : reportée après la 0.5.0 (`DEC-5`). **TBD :** règle sans réinsertion, plafond par flux, intervalle de récupération par flux.
 - **OI-6:** **Entrées sans vecteur utile :** longueur du contenu à vectoriser (résumé ou texte complet), voir `miryad-core/embedding#OI-1`. **TBD.**

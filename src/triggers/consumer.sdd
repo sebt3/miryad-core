@@ -18,7 +18,7 @@ Exposes:
   `TriggersConsumer` — `pub struct`, `TriggersConsumer::new() -> Self`, implémente `events::EventConsumer` : `name() = "triggers"` ; `handle(db, event)` :
     1. configuration posée, sinon `Err("triggers not configured")` (la remise sera retentée) ;
     1b. (amendement 2026-11-26, DSD `FR-5`) calculer **une fois** l'audience de l'événement (`events::audience`, règle de son type) ; `DbErr` → `Err` à message fixe ; seules les liaisons dont `owner_id` est dans l'audience sont candidates (audience vide : `Ok(Done)`, sans lecture de liaison) ;
-    2. lire les liaisons `source_kind = 'event'`, `enabled`, `event_kind = event.kind` et dont `scope_prefix` est absent ou préfixe de `event.scope`, `ORDER BY id` ;
+    2. lire les liaisons `source_kind = 'event'`, `enabled`, `event_kind = event.kind` et dont `scope_prefix` est absent ou couvre `event.scope` au sens de `scope_covers` de ../events/model.sdd (par segments, arbitré 2026-11-27), `ORDER BY id` ;
     3. pour **chacune** : résoudre le `subject` du propriétaire (`UnknownOwner` `011` si le compte a disparu), lire la définition `(owner_id, workflow_name)` (`DefinitionUnavailable` `010` si absente ou illisible), construire `event_vars` et `event_run_key(binding.id, event.id)`,
         appeler `trigger_run_keyed(…, Some(subject), run_key)` ; une réponse `already_accepted` est un **succès** (rejeu) ;
     4. rendre, par ordre de priorité : `Ok(Delivery::Deferred { until })` si au moins une liaison est reportée (`until` = la plus proche ; les échecs retentables seront rejoués avec elle, sans essai compté) ; sinon `Err(<message fixe>)` si au moins une liaison a échoué
@@ -111,6 +111,7 @@ Tasks:
         `triggers` et `--all-features`, `fmt`, `specdd lint`. À valider `validator` avant `[x]`.
     Ratifié 2026-11-27 (développeur principal) : conservé tel quel.
   [ ] Case N0 (2026-11-27), après la partie ./schedule.sdd : tests d'abord (le `Scenario` « un échec local de lancement reste retentable et se journalise 012 »), puis ./consumer.rs, qui réutilise `code_du_tirage`. Le rendu ne change pas.
+  [ ] Case S1 (2026-11-27), après la partie /src/events/model.sdd : tests d'abord (le `Scenario` « le filtre de portée ne déborde pas sur un nom voisin »), puis ./consumer.rs, qui appelle `scope_covers`, jamais recopiée.
 
 Done when:
   Les `Scenario` sont verts sur `triggers` et `--all-features` ; la spec est relue et approuvée avant ./consumer.rs.
@@ -129,6 +130,11 @@ Scenario: seules les liaisons correspondantes tirent
   Given des liaisons : de type différent, désactivée, de `scope_prefix` non préfixe, et une qui correspond
   When `handle` est appelé
   Then une seule requête part
+
+Scenario: le filtre de portée ne déborde pas sur un nom voisin
+  Given une liaison de `scope_prefix` `feeds/1`
+  When des événements de portée `feeds/12`, puis `feeds/1`, sont consommés
+  Then aucune requête pour le premier, une pour le second
 
 Scenario: une liaison cassée ne bloque pas les autres
   Given deux liaisons correspondantes dont la première vise une définition disparue

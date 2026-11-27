@@ -111,6 +111,9 @@ Must:
     traversés sans changement par l'amendement. `../../AGENTS.md`, `./.github/workflows/workflows.sdd` (le présent fichier) et l'agent `validator`
     amendés le même jour avec l'accord explicite du développeur principal.
 
+  **Amendement 2026-11-27 (profils supportés, `../../tooling.sdd` amendement 2026-11-27)** — prévaut sur toute liste de combinaisons ci-dessus : les matrices de test et de clippy de `./ci.yml` portent les **quatre** profils
+    `socle`, `defaut`, `vanyline` et `complet`, tous bloquants ; un job bloquant lance `cargo hack --each-feature clippy -- -D warnings` (chaque feature seule, bibliothèque seule). Les contrôles de graphe sont inchangés.
+
 Must not:
   Publier alors que les tests ou le harnais ont échoué.
   Dockeriser, déployer, appliquer un chart ou brancher un secret PostgreSQL dans cette CI :
@@ -124,10 +127,10 @@ Depends on:
   ../../miryad-core.sdd
 
 Scenario: régression sur une feature isolée
-  Given un changement qui ne compile qu'avec les features par défaut
-  When le job de tests ou le job clippy atteint la combinaison `mcp`
-  Then cette combinaison échoue et bloque le merge
-  And les autres combinaisons continuent de s'exécuter, pour que chaque écart soit visible
+  Given un changement qui ne compile pas avec la seule feature `mcp`
+  When la CI tourne
+  Then le job d'isolation échoue et bloque le merge
+  And les autres jobs continuent de s'exécuter, pour que chaque écart soit visible
 
 Scenario: clippy sur toutes les features
   Given la suppression de `src/graphql/**` (2026-10-19), plus aucun site clippy gelé
