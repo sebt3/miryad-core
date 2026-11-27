@@ -29,6 +29,7 @@ Exposes:
 
 Must:
   Ne poser aucun défaut implicite avant `configure` : une émission ou un dispatch avant configuration est une erreur typée. Un registre de types vide est légal (aucune émission ne passera).
+  La `description` d'un type est validée (200 octets au plus) et **non conservée** : aucun lecteur n'est contracté (arbitré 2026-11-27).
   Rendre `names()` triés et sans doublon. `with_limits` ne valide rien ; `configure` rend `InvalidRegistration` si `batch_size <= 0`, `retention_secs <= 0`, `tick_secs == 0`, `max_payload_bytes == 0`, `max_attempts <= 0`, `retry_base_secs <= 0` ou `retry_max_secs < retry_base_secs`.
 
 Must not:
@@ -60,6 +61,9 @@ Tasks:
   [x] Lot correctif C1, case 13 (2026-11-26) : après la case 12. Tests d'abord, puis ./config.rs et `audience_of` avec ses deux `Scenario` dans /src/events/audience.rs ; `with_run_events` et `run_db` sont hors de cette case (case 15). Adapter les littéraux `EventLimits` des tests. /src/events/audience.rs et /tests/events_dispatch.rs modifiables pour cette case.
     Validé 2026-11-26 (synthèse validator PASS après un FAIL — un @#[allow(dead_code)] superflu retiré : bornes `max_attempts`/`retry_base_secs`/`retry_max_secs` au @Default et au refus de `configure`, @register_with_audience et @audience conformes, @Debug manuel noms seulement, @audience_of vide sans requête et @DbErr nu, les deux `Scenario` d'./audience.sdd assertés, @with_run_events absent comme prescrit ; fmt + tests + clippy `-D warnings` verts sur `events`, défaut, `--all-features`).
       [?] Le validator : le champ `description` d'@EntreeType est consigné mais lu par aucun code et contracté par aucune spec (son @#[allow(dead_code)] cite un appelant que ./dispatch.sdd ne prévoit pas). Options : (a) le conserver en attente d'une destination contractuelle (retenu) ; (b) retirer le champ, `register` ne faisant que valider. Choix provisoire : (a), le commentaire de l'allow dit « lecteur à venir ».
+      Arbitré 2026-11-27 (développeur principal) : option (b), le champ est retiré, voir la case C2-5.
+  [ ] Lot correctif C2, case 5 (2026-11-27) : retirer le champ `description` d'@EntreeType et son `allow(dead_code)` dans ./config.rs. Signatures publiques inchangées, refus au-delà de 200 octets inchangé. Aucun test nouveau : les tests existants,
+    inchangés, prouvent le comportement ; clippy `-D warnings` sur `events`, `triggers`, défaut et `--all-features` prouve qu'aucun `allow` ne manque.
 
 Done when:
   Les `Scenario` sont verts sur `events` et `--all-features` ; la spec est relue et approuvée avant ./config.rs.

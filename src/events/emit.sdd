@@ -17,6 +17,8 @@ Exposes:
   `emit<C: ConnectionTrait>(db: &C, event: NewEvent) -> Result<i64, EventsFailure>` — rend l'identifiant de l'événement inséré ; `dedup_key` nulle.
   `emit_once<C: ConnectionTrait>(db: &C, event: NewEvent, dedup_key: &str) -> Result<bool, EventsFailure>` (amendement 2026-11-26, DSD `FR-8`) — mêmes validations ; insère avec `ON CONFLICT (dedup_key) DO NOTHING` : `true` si la ligne est écrite, `false` si la clé existait
     (`DbErr::RecordNotInserted` vaut `false`). `dedup_key` vide ou de plus de 255 octets : `InvalidScope` (`004`) avant écriture. La transaction de l'appelant reste utilisable après un conflit.
+  `pub(crate) async fn emit_once_avec<C: ConnectionTrait>(config: &EventsConfig, db: &C, event: NewEvent, dedup_key: &str) -> Result<bool, EventsFailure>` (arbitré 2026-11-27) — le corps d'`emit_once`, configuration en paramètre :
+    mêmes validations (2) à (4), même écriture, même trace. `emit_once` est la lecture de `current()` suivie de cet appel : il n'existe qu'**une** écriture dédupliquée dans la crate (./run_finished.sdd est son second appelant).
 
 Must:
   Valider dans l'ordre, un seul code rendu : (1) configuration posée (`NotConfigured` `005`) ; (2) `kind` déclaré dans `EventKinds` (`UnknownKind` `001`) ; (3) `validate_scope` (`004`) ; (4) `validate_payload(payload, max_payload_bytes)` (`003`) ;

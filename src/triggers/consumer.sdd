@@ -24,8 +24,9 @@ Exposes:
     4. rendre, par ordre de priorité : `Ok(Delivery::Deferred { until })` si au moins une liaison est reportée (`until` = la plus proche ; les échecs retentables seront rejoués avec elle, sans essai compté) ; sinon `Err(<message fixe>)` si au moins une liaison a échoué
         **de façon retentable** (Restate injoignable ou rejeté `009`, `DbErr` autre que de décodage) ; sinon `Ok(Delivery::Done)`. Un échec **permanent** (`010` — définition absente ou illisible : `DbErr::Json`, `DbErr::Type`, `DbErr::TryIntoErr` — et `011`) est journalisé
         et ne fait pas échouer la remise.
-    5. **Cadence** (DSD `FR-8`), pour les événements de type `workflow.run.finished` seulement, avant l'étape 3 de chaque liaison : une ligne ./firing.sdd (liaison, événement) existe → liaison déjà servie, ignorée ; sinon, dernier `fired_at` de la liaison plus récent que
-        `CADENCE_SECS` (`pub(crate) const i64 = 10`) → liaison reportée à `fired_at + 10 s` ; sinon tirer, et au succès (accepté ou rejoué) insérer la ligne. Les autres types ne lisent ni n'écrivent cette table.
+    5. **Cadence** (DSD `FR-8`), pour les événements de type `workflow.run.finished` seulement, avant l'étape 3 de chaque liaison : une ligne ./firing.sdd (liaison, événement) existe → liaison déjà servie, ignorée ; sinon, dernier `fired_at` de la liaison tel que `fired_at + CADENCE_SECS`
+        (`pub(crate) const i64 = 10`) soit **strictement postérieur** à l'instant courant → liaison reportée à cette échéance ; la comparaison porte sur les instants complets, jamais sur des secondes entières (arbitré 2026-11-27). Sinon tirer, et au succès (accepté ou rejoué) insérer la ligne. Les autres types ne lisent ni n'écrivent cette table.
+  `pub(crate) fn echeance_cadence(fired_at: DateTimeUtc, now: DateTimeUtc) -> Option<DateTimeUtc>` — la décision de cadence, pure : `Some(fired_at + CADENCE_SECS)` si cette échéance est strictement postérieure à `now`, `None` sinon.
   Couture `pub(crate) lancer_pour_evenement(db, config, event)` : `handle` est la lecture de `current()` suivie de cet appel.
 
 Must:
@@ -83,7 +84,14 @@ Tasks:
       [?] Ratifié en cycle (destination déjà arbitrée) : l'allow inconditionnel d'@audience_of devient @cfg_attr(not(feature = "triggers"), allow(dead_code)) — prescription littérale de la « Retouche du lot 1 » de ./../events/mod.sdd, appliquée par anticipation puisque cette case ouvre le fichier ; la chaîne @EventKinds::audience/@EntreeType reste tenue sans extension (constat validator : @events seul vert). La tâche `[ ]` de retouche de ./../events/mod.sdd reste ouverte pour ses autres items.
       [?] Le validator : wording @ERREUR_AUDIENCE « trigger audience query failed » — la spec dit seulement « message fixe » ; ratification à porter au dossier comme pour les deux messages antérieurs. Choix provisoire : conserver.
       [?] Le validator (non bloquant) : la priorité @Deferred > @Err retentable (mélange cadence + échec Restate sur deux liaisons) est conforme au code mais sans `Scenario` ni test. À inscrire aux `Scenario` à la prochaine ouverture de la spec par le développeur principal.
+      Arbitré 2026-11-27 (développeur principal) : inscrit, voir la case C2-7.
       [?] Le validator : le filtre d'audience joue en mémoire (patron du re-filtre @scope_prefix ratifié) — le `WHERE` contractuel du point 2 ne nomme pas l'audience ; note de perf seulement (toutes les liaisons correspondantes sont chargées avant filtrage). Choix provisoire : conserver.
+
+  [ ] Lot correctif C2, case 2 (2026-11-27) : définition illisible. Tests d'abord (les `Scenario` « une définition illisible est une liaison cassée » et « une panne à la lecture de la définition fait réessayer »), puis ./consumer.rs. La classification est celle
+    de ./schedule.rs (`definition_illisible`), rendue `pub(crate)` et réutilisée, jamais recopiée ; ./schedule.rs est modifiable pour ce seul changement de visibilité.
+  [ ] Lot correctif C2, case 3 (2026-11-27) : cadence. Après la case 2. Tests d'abord (le `Scenario` « la cadence compare des instants »), puis `echeance_cadence` dans ./consumer.rs ; le `Scenario` « la fin de run est cadencée sans rien perdre » reste vert.
+
+  [ ] Lot correctif C2, case 7 (2026-11-27) : après la case 3. Tests seuls (le `Scenario` « un report prime sur un échec retentable »), dans ./consumer.rs `mod tests`. Verrou d'un comportement existant : vert d'emblée attendu ; un rouge arrête la case et pose la question.
 
 Done when:
   Les `Scenario` sont verts sur `triggers` et `--all-features` ; la spec est relue et approuvée avant ./consumer.rs.
@@ -107,6 +115,16 @@ Scenario: une liaison cassée ne bloque pas les autres
   Given deux liaisons correspondantes dont la première vise une définition disparue
   When `handle` est appelé
   Then la seconde est lancée, la première est journalisée (`010`) et `handle` rend `Ok`
+
+Scenario: une définition illisible est une liaison cassée
+  Given deux liaisons correspondantes, la lecture de la définition de la première rendant `DbErr::Type`, puis `DbErr::Json`, puis `DbErr::TryIntoErr`
+  When `handle` est appelé dans chaque cas
+  Then la seconde est lancée, la première est journalisée (`010`) et `handle` rend `Ok(Done)`
+
+Scenario: une panne à la lecture de la définition fait réessayer
+  Given une liaison correspondante dont la lecture de définition rend un `DbErr` de connexion
+  When `handle` est appelé
+  Then il rend `Err` à message fixe et aucun run n'est lancé
 
 Scenario: Restate injoignable fait réessayer la remise
   Given un ingress injoignable
@@ -137,3 +155,13 @@ Scenario: une remise reprise ne consomme pas deux fois la cadence
   Given deux liaisons correspondantes dont une a déjà sa ligne de tir pour cet événement
   When `handle` est appelé
   Then seule l'autre est tirée
+
+Scenario: la cadence compare des instants
+  Given un tir à 12:00:00.999
+  When `echeance_cadence` est appelée à 12:00:10.000, puis à 12:00:10.999
+  Then `Some(12:00:10.999)`, puis `None`
+
+Scenario: un report prime sur un échec retentable
+  Given un événement `workflow.run.finished`, une liaison cadencée (tir il y a 3 s) et une liaison libre dont le lancement échoue
+  When `handle` est appelé
+  Then il rend `Ok(Deferred)` à l'échéance de la liaison cadencée, jamais `Err`

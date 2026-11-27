@@ -75,6 +75,8 @@ Tasks:
       [?] Implementer et validator : servabilité retenue = âge < min(`ttl_secs` de l'appel, `ttl_secs` de l'entrée) — conjonction conservatrice des deux lectures du `Must` d'origine et de l'amendement ; aucun `Scenario` n'exerce l'écart. Figer un mot dans le `Must` de service si le développeur principal veut lever l'ambiguïté. Choix provisoire : `min(…)`.
       [?] Le validator : la purge ne jouant qu'à l'insertion (lettre de l'amendement), un `ttl_secs == 0` qui ne calcule aucune entrée ne purge rien — conforme à « chaque insertion », mais des expirées peuvent persister entre deux insertions. Choix provisoire : conserver la lettre.
       [?] Le validator (préexistant hors case) : le partage d'exécution « y compris `refresh` vrai » est prouvable par inspection mais n'a pas de test dédié. Un `Scenario` de verrouillage est à décider par le développeur principal, hors cette case.
+      Arbitré 2026-11-27 (développeur principal) : `Scenario` ajouté, voir la case C2-9.
+  [ ] Lot correctif C2, case 9 (2026-11-27) : tests seuls (le `Scenario` « refresh rejoint une exécution en cours »), dans ./cache.rs `mod tests`. Verrou d'un comportement existant : vert d'emblée attendu ; un rouge arrête la case et pose la question.
 
 Done when:
   Les `Scenario` sont verts sur `dashboards,lymaille` et `--all-features`, sans attente réelle ; la spec est relue et approuvée avant ./cache.rs.
@@ -103,6 +105,11 @@ Scenario: des demandes concurrentes partagent une exécution
   Given dix appels simultanés sur la même clé sans entrée
   When ils attendent tous
   Then `compute` est appelé une seule fois et les dix reçoivent le même résultat, `cached` faux
+
+Scenario: refresh rejoint une exécution en cours
+  Given une exécution en cours pour une clé
+  When un second appel de même clé arrive avec `refresh` vrai, puis l'exécution s'achève
+  Then `compute` a été appelé une seule fois et les deux appels reçoivent le même résultat
 
 Scenario: l'abandon de tous les demandeurs ne laisse pas d'entrée
   Given une exécution lente et son unique demandeur qui abandonne son attente

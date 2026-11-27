@@ -169,7 +169,7 @@ Exposes:
   Amendement du 2026-11-13 (issue #80, administration Restate) : @InvocationStatus, @InvocationFilter, @JournalEntry — structs `pub` ; @client::invocation_statuses, @client::list_invocations, @client::cancel_invocation,
     @client::invocation_journal — voir `Must`.
   **Amendement 2026-11-26 (DSD `miryad-core/events#FR-8`)** : `pub async fn trigger_run_named(config, http, dag, vars, trigger, workflow: &str) -> Result<RunHandle, WorkflowError>` — `trigger_run` dont le corps porte `RunInput.workflow` ; nom valide : 1 à 128 octets,
-    sans caractère de contrôle ni `/`, sinon `InvalidConfig` (`007`) avant toute requête. `pub(crate) fn workflow_name_or_none(name: &str) -> Option<&str>` (le nom s'il est valide). `trigger_run` est inchangée (`workflow` absent). `trigger_run_keyed` prend en dernier
+    sans caractère de contrôle (au sens Unicode, `char::is_control` — la règle de portée de ./../events/model.sdd, arbitré 2026-11-27) ni `/`, sinon `InvalidConfig` (`007`) avant toute requête. `pub(crate) fn workflow_name_or_none(name: &str) -> Option<&str>` (le nom s'il est valide). `trigger_run` est inchangée (`workflow` absent). `trigger_run_keyed` prend en dernier
     paramètre `workflow: Option<&str>`, écrit dans `RunInput`. Les liaisons de données passent `workflow_name_or_none` de leur définition, les liaisons internes `None`.
   **Amendement 2026-11-24 (DSD `miryad-core/triggers#DEC-4`)** : `pub(crate) async fn trigger_run_keyed(config: &WorkflowConfig, http: &reqwest::Client, dag: &DagSteps, vars: &serde_json::Map<String, serde_json::Value>, trigger: Option<&str>, run_key: &str) -> Result<KeyedRun, WorkflowError>` —
     même requête que `trigger_run` (`POST {ingress_url}/DagInterpreter/{run_key}/run/send`, même corps `RunInput`) avec la clé **fournie** (validée : `[A-Za-z0-9_-]`, 1 à 128 octets, sinon `InvalidConfig` `007` avant toute requête) au lieu d'un UUID neuf ;
@@ -341,6 +341,9 @@ Tasks:
     Validé 2026-11-26 (synthèse validator PASS : @trigger_run_named et @workflow_name_or_none partagent une seule source de validation du nom, refus `007` avant toute requête prouvé par stub témoin sans requête ; @trigger_run inchangée, clé absente au corps ; @trigger_run_keyed avec `workflow` en dernier paramètre écrit dans @RunInput ; données nommées / interne @None aux trois sites ; fmt + tests + clippy `-D warnings` verts sur `workflow`, `triggers`, défaut, `--all-features`).
       [?] Le validator : le libellé dit « les DEUX appels de ./../triggers/consumer.rs » — la réalité est UN site dans ./../triggers/consumer.rs et DEUX dans ./../triggers/schedule.rs (@tick_interne, @tick_donnees), tous les trois adaptés selon le contrat. Correction de libellé à poser par le développeur principal hors cycle. Choix provisoire : code conforme à la sémantique, libellé laissé.
       [?] Le validator : « sans caractère de contrôle » est implémenté en contrôles ASCII (@is_ascii_control, 0x00–0x1F + 0x7F) — les contrôles Unicode U+0080–U+009F passeraient. Les quatre formes du `Scenario` sont couvertes telles quelles. Faut-il tendre vers @is_control (Unicode) ? Choix provisoire : ASCII, grammaire des noms de workflow alignée sur l'ASCII dominant de la crate.
+      Arbitré 2026-11-27 (développeur principal) : règle Unicode, voir la case C2-4.
+  [ ] Lot correctif C2, case 4 (2026-11-27) : tests d'abord (le `Scenario` « un nom de workflow invalide est refusé avant requête » gagne U+0085 et U+009F, rouges d'abord ; un nom non ASCII sans contrôle, `déploiement`, reste accepté), puis ./client.rs.
+    La grammaire d'une `run_key` ne change pas.
       [?] L'implementer : @trigger_run_named est publique mais ./mod.rs (hors périmètre) ne la ré-exporte pas — précédent « Issue #26 — ré-exports ». Quelque tâche de ./../workflow/mod.sdd (hors des retouches 23–29 de ce lot) doit l'inscrire à sa surface plate. Choix provisoire : import par chemin `workflow::client::trigger_run_named` en attendant.
 
 Done when:
@@ -469,6 +472,6 @@ Scenario: un run nommé porte son nom
   Then le premier corps porte `"workflow":"deploy"`, le second n'a pas la clé
 
 Scenario: un nom de workflow invalide est refusé avant requête
-  Given les noms vide, `a/b`, un caractère de contrôle et 129 octets
+  Given les noms vide, `a/b`, un caractère de contrôle ASCII, U+0085, U+009F et 129 octets
   When `trigger_run_named` est appelée avec chacun
   Then `007` et aucune requête
