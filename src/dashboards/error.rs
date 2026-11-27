@@ -266,7 +266,6 @@ impl std::error::Error for DashboardsFailure {
 /// Conversion pour les hooks exposés aux applications consommatrices : `HookError` ne porte
 /// jamais de code `MRD-*` (`/.specdd/bootstrap.project.md`) — le `code` est la constante
 /// applicative `"dashboard_invalid"`, le `message` porte le `Display` avec son identifiant.
-#[allow(dead_code)] // ./error.sdd Exposes : conversion déclarée avec le fichier ; appelants à venir (./resolve.sdd, ./scripted/service.sdd).
 pub(crate) fn to_hook_error(err: &DashboardsError) -> HookError {
     HookError::with_code("dashboard_invalid", err.to_string())
 }

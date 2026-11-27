@@ -10,11 +10,8 @@ use sea_orm_migration::prelude::*;
 const NAME: &str = "m20261124_000001_create_dashboards";
 
 /// Migrations du module à assembler par l'hôte (`src/migration/mod.sdd`, amendement
-/// `dashboards`, en fin de liste) : une seule entrée.
-///
-/// `#[allow(dead_code)]` : la chaîne est morte jusqu'à la tâche `[ ]` d'assemblage de
-/// `/src/migration/mod.sdd` (amendement 2026-11-24), hors du périmètre de `./migration.sdd`.
-#[allow(dead_code)]
+/// `dashboards`, en fin de liste) : une seule entrée. Consommée hors `cfg(test)` par
+/// `/src/migration/mod.rs` (assemblage clos, amendement 2026-11-24).
 #[must_use]
 pub(crate) fn migrations() -> Vec<Box<dyn sea_orm_migration::MigrationTrait>> {
     vec![Box::new(Migration)]

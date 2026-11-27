@@ -426,7 +426,7 @@ fn une_serie_temporelle_conforme_passe_une_non_conforme_est_refusee() {
             "thresholds": [{"value": 0.9, "label": "seuil"}]
         }
     });
-    assert_output_invalid(trop_de_series, &["cpu"]);
+    assert_output_invalid(trop_de_series, &["s0"]);
 }
 
 /// Scenario « un type d'hôte scriptable est accepté sans modifier la crate » (`./output.sdd`) :
@@ -553,7 +553,9 @@ fn set_str(value: &ActiveValue<String>) -> &str {
 /// valides, corps valide, sous la configuration posée par ce processus — `before_create` rend
 /// `Ok`, `created_at` et `updated_at` sont posés à l'instant courant, `owner_id` n'est pas touché
 /// (l'injection de la crate le pose après les hooks), et le `kind`/le titre/le corps traversent
-/// intacts — le hook ne corrige rien.
+/// intacts — le hook ne corrige rien. Un titre de 200 octets, frontière haute du contrôle titre
+/// (`028`), s'écrit de bout en bout sous configuration posée : `Ok`, titre intact (arbitrage
+/// 2026-11-26 de `./entity.sdd`, la preuve unitaire ne s'arrêtait qu'au `012`).
 fn une_definition_valide_secrit() {
     let rendu = block(Entity::before_create(
         &hook_db(),
@@ -595,6 +597,21 @@ fn une_definition_valide_secrit() {
         *set_body(&rendu.body),
         body_valide(),
         "le corps traverse sans correction ni troncature"
+    );
+    // Frontière haute du contrôle titre (`028` de ./entity.sdd) : un titre de 200 octets passe
+    // `before_create` de bout en bout — création refusée nulle part, titre rendu intact, sous la
+    // configuration posée plus haut dans ce processus.
+    let titre_200 = "a".repeat(200);
+    let rendu_frontiere = block(Entity::before_create(
+        &hook_db(),
+        active_ligne("custom", "home", &titre_200, body_valide(), 7),
+        &principal(),
+    ))
+    .expect("un titre de 200 octets s'écrit de bout en bout sous configuration posée");
+    assert_eq!(
+        set_str(&rendu_frontiere.title),
+        titre_200.as_str(),
+        "le titre de 200 octets traverse sans troncature"
     );
 }
 

@@ -66,19 +66,16 @@ impl DashboardsConfig {
     }
 
     /// Le registre de widgets configuré.
-    #[allow(dead_code)] // ./config.sdd Exposes : accesseurs déclarés avec le fichier, appelants à venir (./validate.sdd, ./resolve.sdd).
     pub(crate) fn registry(&self) -> &WidgetRegistry {
         &self.registry
     }
 
     /// La source des tableaux par défaut.
-    #[allow(dead_code)] // ./config.sdd Exposes : accesseurs déclarés avec le fichier, appelants à venir (./resolve.sdd).
     pub(crate) fn defaults(&self) -> &Arc<dyn DashboardDefaults> {
         &self.defaults
     }
 
     /// Les bornes effectives d'une définition.
-    #[allow(dead_code)] // ./config.sdd Exposes : accesseurs déclarés avec le fichier, appelants à venir (./validate.sdd).
     pub(crate) fn bounds(&self) -> DashboardBounds {
         self.bounds
     }
@@ -114,7 +111,6 @@ pub fn configure(config: DashboardsConfig) -> Result<(), DashboardsError> {
 
 /// La configuration posée ; [`DashboardsError::NotConfigured`] (`MRD-DASHBOARDS-012`) avant
 /// `configure`, jamais un défaut implicite. Sans allocation ni verrou autre que `OnceLock`.
-#[allow(dead_code)] // ./config.sdd Exposes : current déclaré avec le fichier, appelants à venir (./validate.sdd, ./output.sdd, ./resolve.sdd).
 pub(crate) fn current() -> Result<&'static DashboardsConfig, DashboardsError> {
     CONFIG.get().ok_or(DashboardsError::NotConfigured)
 }

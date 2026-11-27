@@ -305,8 +305,8 @@ mod tests {
 
     /// Scenario « les configs hors grammaire sont refusées » : `bar` refuse `{data: 3}`,
     /// `{data: [{label: "a", value: "b"}]}`, `{data: [], extra: 1}` et `{}` ; `markdown` refuse
-    /// `{text: 1}` ; `scripted` refuse `{script: ""}` et `{script: "1", ttl_secs: -1}` — aucun
-    /// refus ne cite la valeur.
+    /// `{text: 1}` ; `scripted` refuse `{script: ""}` et `{script: "1", ttl_secs: -1}` — chaque
+    /// refus est rendu sans citer la valeur.
     #[test]
     fn scenario_les_configs_hors_grammaire_sont_refusees() {
         let registry = WidgetRegistry::with_generic_types(TimeseriesLimits::default());
