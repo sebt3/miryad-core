@@ -3,9 +3,10 @@
 Format inspiré de [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). L'API reste
 instable avant `1.0` : un changement de version mineure peut être cassant.
 
-## [0.5.0] — 2026-11-23
+## [0.5.0] — 2026-11-27
 
-Migration sur `lymaille` 0.4.0 et `vynil-core` 0.10.0 (DSD `miryad-core/lymaille#DEC-32`), plus le fil Matrix vérifié.
+Migration sur `lymaille` 0.4.0 et `vynil-core` 0.10.0 (DSD `miryad-core/lymaille#DEC-32`), le fil Matrix vérifié, et les trois
+Solutions neuves `dashboards`, `events` et `triggers` (lot 1), corrigées par le lot correctif C1.
 
 ### Ruptures
 
@@ -20,23 +21,58 @@ Migration sur `lymaille` 0.4.0 et `vynil-core` 0.10.0 (DSD `miryad-core/lymaille
 - **Migrations `miryad_lymaille_*`** : une cinquième migration, `m20261122_000001_lymaille_toolset_provenance` (colonnes `managed_by`,
   `managed_version`, `managed_digest` sur `catalog_toolsets`), est ajoutée en fin de liste (`lymaille` : de quatre à onze entrées selon les features).
 - **Matrix `send` en fil** : une racine de fil introuvable rend `EventNotFound` avant l'envoi (au lieu d'un envoi sans vérification).
+- **`HookError`** (`resource`) : non constructible par littéral hors de la crate — le champ qui conserve la panne de base d'origine est
+  privé, les constructeurs sont `HookError::new` et `HookError::with_code` ; `From<sea_orm::DbErr>` porte la panne nue et la conversion
+  REST branche sur `into_database_error` (rupture assumée de la 0.5.0).
+- **`workflow`** : `RunInput` (item `pub(crate)` du handler `run`, jamais exposé aux appelants) gagne le champ `workflow`
+  (`Option<String>`, absent du corps JSON quand il est `None`) ; `client::trigger_run_named` est neuve, `trigger_run_keyed`
+  (interne, née non publiée) reçoit `workflow` en 7ᵉ paramètre — sans impact pour un appelant venant de 0.4.x.
+- **`workflow`** (`PeriodicJob`, neuf de la 0.5.0, sans impact pour un appelant venant de 0.4.x) : `interval` rend
+  `Result<Option<Duration>, JobUnavailable>` et `tick` prend `due_ms` (`i64`) et rend `Result<(), JobUnavailable>` — signatures
+  amendées en cycle de développement non publié.
+- **`events`** (module neuf de la 0.5.0, sans impact pour un appelant venant de 0.4.x) : `EventConsumer::handle` rend
+  `Result<Delivery, String>` (`Delivery::Done`, `Delivery::Deferred { until }`) ; le message d'erreur est journalisé par le dispatcher,
+  jamais rendu ailleurs.
+- **Migrations** : quatre entrées ajoutées en fin de liste selon les features — `m20261124_000001_create_dashboards`
+  (`miryad_dashboards`), `m20261124_000002_create_events` (`miryad_events`, `miryad_event_deliveries`),
+  `m20261124_000003_create_triggers` (`miryad_workflow_triggers`) et `m20261127_000001_create_trigger_firings`
+  (`miryad_trigger_firings`). `m20261124_000002` est modifiée en place (exception actée le 2026-11-26 dans `AGENTS.md` : suivi des
+  essais sur les remises, colonne `dedup_key` unique du journal).
 
 ### Ajouts
 
 - **`lymaille`** : `ensure_toolset` — publication par l'hôte des toolsets du catalogue (création, rejeu sans effet, mise à jour sur version
   supérieure, lignes modifiées ou non gérées préservées), sur le modèle de `ensure_agent`.
 - Sous-agents du workflow (`subagent_step`) assemblés sur `Capabilities` et `Presentation`.
+- **Feature `dashboards`** (hors défaut, implique `db`, tire `jsonschema` et `ts-rs`) : backend de tableaux de bord — définitions
+  datées par écran, registre de types de widget à schémas JSON fermés (six types génériques), widget `scripted` exécutant un script
+  Rhai sous `lymaille` avec cache anti-stampede, ressource `MiryadResource` portée par un utilisateur et gardée par ses hooks,
+  résolution du tableau effectif par écran, export TypeScript des définitions. Backend seul : aucune route, aucun rendu (à l'hôte).
+- **Feature `events`** (hors défaut, implique `workflow`) : journal d'événements `miryad_events` à émission transactionnelle
+  (`NewEvent`) et déduplication par clé `dedup_key` unique ; dispatcher de remises par consommateur (`miryad_event_deliveries`)
+  en remise au moins une fois, retry exponentiel, abandon au plafond et purge ; audience par type d'événement ; événement de fin
+  de run (`run_finished`) émis par l'interpréteur de workflow à l'issue terminale des runs de profondeur 0. Erreurs `MRD-EVENTS-*`.
+- **Feature `triggers`** (hors défaut, implique `events`) : liaisons de déclenchement de workflows par source d'événement
+  (consommateur du journal) ou horaire (`PeriodicJob` sur l'horloge Restate commune), cadence bornée (`MIN_INTERVAL_SECS` à
+  `MAX_INTERVAL_SECS`) ; liaisons persistées dans `miryad_workflow_triggers`, suivi des tirs dans `miryad_trigger_firings` et
+  purge des tirs orphelins. Erreurs `MRD-TRIGGERS-*`.
 
 ### Corrections
 
 - **`lymaille`** : le contrôle des droits lit la clé `dependencies` d'un toolset ; un préfixe de mauvaise casse (`g_…`/`h_…`) rend
   `InvalidDefinition` ; les hooks des agents privés ne contrôlent plus de droits.
 - **`auth`** : le test du callback de login bornait `Max-Age` à l'envers (course de frontière de seconde, intermittent) ; test seul, aucun changement de comportement.
+- **`triggers`** : `tick` n'est passé qu'à échéance reçue (et non rejoué en avance) ; les tirs orphelins d'une liaison supprimée sont purgés.
+- **`dashboards`** : les schémas d'hôte sont compilés en mode hors ligne (`jsonschema` `offline`, aucune résolution de `$ref` externe) ;
+  la borne du nom de type de widget (64 octets) est verrouillée au registre.
 
 ### Documentation
 
 - Les liens rustdoc vers des items privés sont convertis en texte (cycle I8, `workflow` et `lymaille`) ; limite documentée du rafraîchissement
   de jeton dans `matrix::import_session`.
+- Les trois Solutions neuves sont documentées par leur DSD (`miryad-core/dashboards`, `miryad-core/events`,
+  `miryad-core/triggers`) et leurs specs de module ; la batterie passe à vingt-quatre combinaisons de test et de clippy
+  (amendement 2026-11-24 de `tooling.sdd`).
 
 ### Limites connues
 

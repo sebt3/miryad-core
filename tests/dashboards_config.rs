@@ -224,6 +224,37 @@ fn la_premiere_regle_manquee_est_celle_rendue() {
     assert_eq!(err.code(), "MRD-DASHBOARDS-006", "{err}");
 }
 
+/// Scenario « un type inconnu et un identifiant dupliqué ont leur code » (`./validate.sdd`) :
+/// sous la configuration posée, une définition **sous la borne de nombre** portant un widget de
+/// type inconnu rend `UnknownWidgetType` (`MRD-DASHBOARDS-003`) — la règle 5 atteinte faute de
+/// règle antérieure fautive ; une définition portant deux widgets de même identifiant (types
+/// connus, sous la borne) rend `DuplicateWidgetId` (`MRD-DASHBOARDS-005`) — la règle 4 prime sur
+/// la règle 5. Ces deux codes n'étaient exercés de bout en bout par `validate_definition` nulle
+/// part : le `003` ne l'était que par les hooks d'`./entity.sdd` et la lecture défensive de
+/// `./resolve.sdd`, le `005` que par la table des codes d'`./error.sdd` (constat validator hors
+/// contrat, retouche du lot 1 arbitrée le 2026-11-26).
+fn un_type_inconnu_et_un_identifiant_duplique_ont_leur_code() {
+    let type_inconnu = def_with(vec![Widget {
+        id: "w1".to_string(),
+        widget_type: "inconnu".to_string(),
+        config: json!({"value": 1}),
+        x: 0,
+        y: 0,
+        w: 4,
+        h: 4,
+    }]);
+    let err = validate_definition(&type_inconnu, "home")
+        .expect_err("un widget de type absent du registre posé, sous la borne de nombre, est refusé");
+    assert_eq!(err.code(), "MRD-DASHBOARDS-003", "{err}");
+    let id_duplique = def_with(vec![
+        kpi_widget("w1", json!({"value": 1})),
+        kpi_widget("w1", json!({"value": 2})),
+    ]);
+    let err = validate_definition(&id_duplique, "home")
+        .expect_err("deux widgets de même identifiant sont refusés, sous la borne de nombre");
+    assert_eq!(err.code(), "MRD-DASHBOARDS-005", "{err}");
+}
+
 /// Scenario « la config est contrôlée par le type d'hôte » (`./validate.sdd`) : sous le type
 /// `kpi` de schéma `{value: number}` fermé, `{value: "x"}` rend `ConfigInvalid` (`007`) — sans
 /// citer la valeur ni le message du registre — et `{value: 3}` rend `Ok`.
@@ -749,6 +780,7 @@ fn une_configuration_se_pose_une_fois() {
     );
     assert_eq!(err.code(), "MRD-DASHBOARDS-013");
     la_premiere_regle_manquee_est_celle_rendue();
+    un_type_inconnu_et_un_identifiant_duplique_ont_leur_code();
     la_config_est_controlee_par_le_type_d_hote();
     le_validateur_de_contexte_de_l_hote_refuse();
     un_ecran_invalide_est_refuse_avant_le_reste();

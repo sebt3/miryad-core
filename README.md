@@ -75,6 +75,9 @@ let app = axum::Router::new()
 | `systemone` | Client System One (`POST /v1/systemone`) ; kind de workflow `systemone` avec `workflow` | aucune |
 | `matrix` | Client Matrix de bot (E2EE, store SeaORM), hors défaut ; implique `db` | `matrix-sdk`, `matrix-sdk-crypto`, `matrix-sdk-store-encryption`, `zeroize`, `tokio` |
 | `lymaille` | Hôte de la bibliothèque `lymaille` : stores SeaORM de ses objets, module des ressources, kind `subagent` avec `workflow` ; implique `db` | `lymaille`, `rhai`, `rustls`, `zeroize`, `tokio`, `vynil-core` |
+| `dashboards` | Backend de tableaux de bord : registre de types de widget à schémas JSON, définitions datées, résolution par écran, export TypeScript ; widget `scripted` (Rhai) avec `lymaille` ; implique `db` | `jsonschema`, `ts-rs` |
+| `events` | Journal d'événements : émission transactionnelle, déduplication, dispatcher de remises par consommateur, audience par type, événement de fin de run ; implique `workflow` | aucune directe |
+| `triggers` | Déclencheurs de workflow : liaisons par source d'événement ou horaire (cadence), tirs suivis et purgés ; implique `events` | aucune directe |
 
 ```bash
 cargo doc --open --features mcp,swagger-ui
