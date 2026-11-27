@@ -1267,6 +1267,66 @@ mod tests {
         );
     }
 
+    /// Scenario « un report prime sur un échec retentable » (case C2-7) : un événement
+    /// `workflow.run.finished`, une liaison cadencée (1) dont le dernier tir a 3 s — reportée à
+    /// `fired_at + CADENCE_SECS` — et une liaison libre (2) dont le lancement échoue de façon
+    /// retentable (ingress rejeté par une réponse 500). Le rendu est `Ok(Deferred)` à l'échéance
+    /// de la liaison cadencée, **jamais** `Err` : le report prime sur l'échec retentable, qui sera
+    /// rejoué avec lui sans essai compté (`./consumer.sdd`, `Exposes` (4)). L'échec de la liaison 2
+    /// est réel : sa requête est bien partie vers l'ingress (clé `trg-e2-42` au journal du stub).
+    #[tokio::test]
+    async fn scenario_un_report_prime_sur_un_echec_retentable() {
+        let stub = StubIngress::spawn(vec![ReponseStub {
+            statut: 500,
+            corps: "{\"detail\":\"ingress en échec\"}".to_string(),
+        }]);
+        let fired_at = chrono::Utc::now() - chrono::TimeDelta::try_seconds(3).expect("3 s");
+        let db = MockDatabase::new(DbBackend::Postgres)
+            .append_query_results(vec![vec![
+                liaison(1, crate::events::RUN_FINISHED_KIND, 11),
+                liaison(2, crate::events::RUN_FINISHED_KIND, 11),
+            ]])
+            // Liaison 1 : pas de ligne pour l'événement 42, dernier tir (événement 41) à −3 s.
+            .append_query_results(vec![Vec::<crate::triggers::firing::Model>::new()])
+            .append_query_results(vec![vec![tir(1, 41, fired_at)]])
+            // Liaison 1 reportée : aucune autre lecture. Liaison 2 : aucune ligne de tir, tir direct.
+            .append_query_results(vec![Vec::<crate::triggers::firing::Model>::new()])
+            .append_query_results(vec![Vec::<crate::triggers::firing::Model>::new()])
+            .append_query_results(vec![vec![utilisateur(11, "s-ana")]])
+            .append_query_results(vec![vec![definition_ligne(5, 11)]])
+            .into_connection();
+        let rendu = lancer_pour_evenement(
+            &db,
+            &config_vers(&stub.url),
+            Some(&config_events_avec_audience(
+                crate::events::RUN_FINISHED_KIND,
+                vec![11],
+            )),
+            &evenement(42, crate::events::RUN_FINISHED_KIND, "run/1", json!({})),
+        )
+        .await;
+        let attendu = fired_at + chrono::TimeDelta::try_seconds(super::CADENCE_SECS).expect("CADENCE_SECS");
+        assert!(
+            rendu.is_ok(),
+            "le report prime sur l'échec retentable, jamais `Err` : {rendu:?}"
+        );
+        assert_eq!(
+            rendu,
+            Ok(Delivery::Deferred { until: attendu }),
+            "reporté à l'échéance de la liaison cadencée (fired_at + CADENCE_SECS) : {rendu:?}"
+        );
+        let uris: Vec<String> = stub.requetes().into_iter().map(|(_, uri, _)| uri).collect();
+        assert_eq!(
+            uris.len(),
+            1,
+            "une seule tentative de lancement, celle de la liaison libre : {uris:?}"
+        );
+        assert!(
+            uris.first().is_some_and(|uri| uri.contains("trg-e2-42")),
+            "la liaison libre a bien tenté son tir, l'échec est réel : {uris:?}"
+        );
+    }
+
     /// `Exposes` (1b) — cas hors `Scenario` : un `DbErr` de la règle d'audience rend un `Err` à
     /// message fixe, sans que la base soit lue davantage (la remise sera retentée).
     #[tokio::test]

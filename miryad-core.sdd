@@ -339,7 +339,7 @@ Tasks:
   [ ] Lot correctif C2 (2026-11-27, relecture du lot C1) — en tête du prochain lot, une case à la fois, dans cet ordre, mêmes règles de vérification que le lot C1.
       1 [x] ./src/events/run_finished.sdd (solde la case 15 de C1) · 2 [x] ./src/triggers/consumer.sdd (définition illisible) · 3 [x] ./src/triggers/consumer.sdd (cadence)
       4 [x] ./src/workflow/client.sdd (contrôles Unicode) · 5 annulée (la description d'un type est lue par `notifications`) · 6 [x] ./src/triggers/schedule.sdd (code `012`)
-      Tests seuls : 7 ./src/triggers/consumer.sdd · 8 ./src/triggers/schedule.sdd · 9 ./src/dashboards/scripted/cache.sdd
+      Tests seuls : 7 [x] ./src/triggers/consumer.sdd · 8 ./src/triggers/schedule.sdd · 9 ./src/dashboards/scripted/cache.sdd
       10 ./src/workflow/mod.sdd (ré-export `trigger_run_named`, commentaires)
   [ ] Lot 2, `notifications` (arbitré le 2026-11-27, DSD `miryad-core/notifications`) — après le lot correctif C2, une case à la fois, dans cet ordre, mêmes règles de vérification ; dernière case : `CHANGELOG.md` et README.
       N1 ./src/notifications/error.sdd · N2 ./src/notifications/migration.sdd · N3 ./src/migration/mod.sdd · N4 ./src/notifications/entity.sdd · N5 ./src/notifications/mute.sdd · N6 ./src/notifications/consumer.sdd
