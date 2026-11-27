@@ -25,7 +25,7 @@ Depends on:
 Tasks:
   [x] Lot correctif C1, case 20 (2026-11-26) : après la case 19. Tests d'abord, puis ./firing.rs ; déclarer `pub mod firing;` dans /src/triggers/mod.rs, sans ré-export plat (modifiable pour cette case).
     Validé 2026-11-26 (synthèse validator PASS : @Model en parité un-à-un avec le DDL de la case 19 — PK composite @auto_increment false, @Relation vide, aucune logique ni FK ; test du `Scenario` fidèle (colonnes ordonnées, clé, table) ; ./mod.rs réduit à la ligne d'ordre alphabétique, aucun ré-export plat — l'@Exposes de ./mod.sdd n'en attend pas ; fmt + tests + clippy `-D warnings` verts sur `triggers`, défaut, `--all-features`).
-      [?] Le validator : la doc d'en-tête de ./mod.rs omet ./firing.sdd dans l'énumération des enfants — dérive préexistante à cette case (même patron que ./../events/mod.rs consigné `[?]` à sa case 18), le contrat est l'@Exposes, pas le commentaire. À porter avec la retouche du lot 1 restée `[ ]` de ./mod.sdd.
+      Soldé 2026-11-27 (développeur principal) : Le validator : la doc d'en-tête de ./mod.rs omet ./firing.sdd dans l'énumération des enfants — dérive préexistante à cette case (même patron que ./../events/mod.rs consigné [?] à sa case 18), le contrat est l'@Exposes, pas le commentaire. À porter avec la retouche du lot 1 restée `[ ]` de ./mod.sdd. En-tête complété : case C2-10 de ./../workflow/mod.sdd.
 
 Done when:
   Le `Scenario` est vert sur `triggers` et `--all-features`.

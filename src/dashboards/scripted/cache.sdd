@@ -28,7 +28,7 @@ Exposes:
   `MemoryWidgetCache` — `pub struct`, `Clone` (état partagé), `MemoryWidgetCache::new(clock: Clock) -> Self`, implémente `WidgetCache`.
 
 Must:
-  Servir l'entrée sans appeler `compute` quand elle existe, que son âge est **inférieur** à `ttl_secs` et que `refresh` est faux ; `ttl_secs == 0` désactive le cache (toujours recalculer).
+  Servir l'entrée sans appeler `compute` quand elle existe, que son âge est **inférieur** au plus petit du `ttl_secs` de l'appel et de celui de l'entrée, et que `refresh` est faux ; `ttl_secs == 0` désactive le cache (toujours recalculer).
   Ne jamais partager une entrée entre sujets : `subject` est dans la clé. Invalider par la clé : un script modifié change `script_hash`.
   Partager une exécution en cours pour la même clé : deux appels concurrents n'appellent `compute` qu'une fois et reçoivent le même résultat (y compris avec `refresh` vrai). `compute` s'exécute dans une tâche
     `tokio::spawn` pour que l'abandon d'un demandeur n'interrompe pas l'exécution partagée.
@@ -72,9 +72,9 @@ Tasks:
     graphes nominés.
   [x] Lot correctif C1, case 6 (2026-11-26) : tests d'abord (les deux `Scenario` neufs, sans attente réelle ; une couture `cfg(test)` pour l'interclassement), puis ./cache.rs.
     Validé 2026-11-26 (synthèse validator PASS : insertion avant retrait de la table des exécutions sous le même verrou, revérification à la création sauf `refresh`/`ttl_secs == 0`, purge des expirées et des périmées à chaque insertion, `ttl_secs == 0` non conservé ; verrous inflights → entries sans cycle, barrière d'arrivées du flottant intacte 20/20 ; fmt + tests + clippy `-D warnings` verts sur défaut, `dashboards`, `dashboards,lymaille`, `--all-features`).
-      [?] Implementer et validator : servabilité retenue = âge < min(`ttl_secs` de l'appel, `ttl_secs` de l'entrée) — conjonction conservatrice des deux lectures du `Must` d'origine et de l'amendement ; aucun `Scenario` n'exerce l'écart. Figer un mot dans le `Must` de service si le développeur principal veut lever l'ambiguïté. Choix provisoire : `min(…)`.
-      [?] Le validator : la purge ne jouant qu'à l'insertion (lettre de l'amendement), un `ttl_secs == 0` qui ne calcule aucune entrée ne purge rien — conforme à « chaque insertion », mais des expirées peuvent persister entre deux insertions. Choix provisoire : conserver la lettre.
-      [?] Le validator (préexistant hors case) : le partage d'exécution « y compris `refresh` vrai » est prouvable par inspection mais n'a pas de test dédié. Un `Scenario` de verrouillage est à décider par le développeur principal, hors cette case.
+      Ratifié 2026-11-27 (développeur principal) : Implementer et validator : servabilité retenue = âge < min(`ttl_secs` de l'appel, `ttl_secs` de l'entrée) — conjonction conservatrice des deux lectures du `Must` d'origine et de l'amendement ; aucun `Scenario` n'exerce l'écart. Figer un mot dans le `Must` de service si le développeur principal veut lever l'ambiguïté. Choix provisoire : `min(…)`. `min(…)` inscrit au `Must`.
+      Ratifié 2026-11-27 (développeur principal) : Le validator : la purge ne jouant qu'à l'insertion (lettre de l'amendement), un `ttl_secs == 0` qui ne calcule aucune entrée ne purge rien — conforme à « chaque insertion », mais des expirées peuvent persister entre deux insertions. Choix provisoire : conserver la lettre. Choix provisoire confirmé.
+      Soldé 2026-11-27 (développeur principal) : Le validator (préexistant hors case) : le partage d'exécution « y compris `refresh` vrai » est prouvable par inspection mais n'a pas de test dédié. Un `Scenario` de verrouillage est à décider par le développeur principal, hors cette case.
       Arbitré 2026-11-27 (développeur principal) : `Scenario` ajouté, voir la case C2-9.
   [ ] Lot correctif C2, case 9 (2026-11-27) : tests seuls (le `Scenario` « refresh rejoint une exécution en cours »), dans ./cache.rs `mod tests`. Verrou d'un comportement existant : vert d'emblée attendu ; un rouge arrête la case et pose la question.
 

@@ -60,7 +60,7 @@ Must:
     `crate::dashboards::migrations()` (`../dashboards/migration.sdd` ; une entrée, `m20261124_000001_create_dashboards`, table `miryad_dashboards`) : le module garde sa migration hors de `src/migration/`, l'hôte l'assemble ici.
     Même table de suivi `seaql_migrations_miryad_core` ; `down` la défait en tête (ordre inverse). Aucune exception de modification en place n'est ouverte pour cette migration.
   **Amendement 2026-11-24 (`events`, `triggers`)** : sous `#[cfg(feature = "events")]` puis `#[cfg(feature = "triggers")]`, @migrations ajoute **en fin de liste, dans cet ordre exact**, après les entrées `dashboards` éventuelles, `crate::events::migrations()`
-    (`../events/migration.sdd` : `m20261124_000002_create_events`, tables `miryad_events` et `miryad_event_deliveries`) puis `crate::triggers::migrations()` (`../triggers/migration.sdd` : `m20261124_000003_create_triggers` puis `m20261127_000001_create_trigger_firings`, table `miryad_workflow_triggers`). Même table de suivi ;
+    (`../events/migration.sdd` : `m20261124_000002_create_events`, tables `miryad_events` et `miryad_event_deliveries`) puis `crate::triggers::migrations()` (`../triggers/migration.sdd` : `m20261124_000003_create_triggers` puis `m20261127_000001_create_trigger_firings`, tables `miryad_workflow_triggers` et `miryad_trigger_firings`). Même table de suivi ;
     `down` les défait en tête (ordre inverse). Aucune exception de modification en place.
   Ordre d'application = ordre du @Vec écrit ici, vérifié au source de sea-orm-migration 2.0.2 :
     @get_migration_files préserve l'ordre de @migrations, @exec_up_with itère les pending dans cet

@@ -54,7 +54,7 @@ Tasks:
             `./schedule.sdd` les exige au tir. Sans effet sur la surface publique (champs privés
             préservés, `Debug` manuel inchangé). Option : les remonter à l'`Exposes`.
             Recommandation : les nommer à l'`Exposes` au clos.
-        Arbitré 2026-11-26 (développeur principal), traité par la retouche du lot 1 (./mod.sdd, `Tasks`) : accesseurs `pub(crate)` et `current` portés avec `#[allow(dead_code)]` (commentaire
+        Arbitré 2026-11-26 (développeur principal), traité par la retouche du lot 1 (./mod.sdd, `Tasks`) : accesseurs `pub(crate)` et `current` portés alors (retirés par la retouche du lot 1) avec `#[allow(dead_code)]` (commentaire
             citant cette spec) : premiers consommateurs en ./consumer.sdd et ./schedule.sdd ;
             à retirer là où ils deviennent consommés, hors périmètre de ce cycle.
 

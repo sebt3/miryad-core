@@ -128,7 +128,7 @@ Must:
     chez les extracteurs (/src/auth/middleware.rs, /src/auth/dual.rs), aucun appelant REST n'en
     pose non plus
   Compilation inconditionnelle sur toutes les combinaisons de features de /Cargo.toml : aucun
-    `#[cfg(feature = ...)]` dans le fichier, `pub mod rest` non gateé dans /src/lib.rs, @axum,
+    `#[cfg(feature = ...)]` dans le fichier hors `mod tests`, `pub mod rest` non gateé dans /src/lib.rs, @axum,
     @thiserror, @serde et @sea-orm non optionnels — `--no-default-features` comme `--all-features`
     de la batterie `tooling.sdd` doivent compiler et exercer ce contrat
   Parité des surfaces pour la monnaie d'erreur @RestError : rendue en statuts HTTP par ce fichier
@@ -153,7 +153,7 @@ Must not:
   Émettre une trace ou un effet de bord dans @Display, ou dans @into_response hors l'unique `error!`
     des variantes `500` (arbitré 2026-09-29) — tout autre @tracing change la spec
   Conférer un codage `MRD-REST-*` à un @HookError, ni le mapper en @RestError::NotFound,
-    @RestError::Forbidden ou @RestError::Internal — @RestError::Application est sa seule issue
+    @RestError::Forbidden ou @RestError::Internal — @RestError::Application est sa seule issue, hors panne de base restituée par @into_database_error (@RestError::Database, voir `Must`)
     (règle transverse `.specdd/bootstrap.project.md` et `Must not` de `./miryad-core.sdd`)
   Introduire un @From<@AuthError> vers @RestError : @to_rest_error
     (./tokens.rs) et le @map_err de ./core.rs existent précisément pour refuser une conversion
@@ -314,12 +314,12 @@ Tasks:
   [x] Incident isolé `--features mcp` non reproduit (8 runs verts avant/après, nom du test non capturé, 2026-11-14) : sans mécanisme plausible, aucune action ; la batterie complète est verte depuis. À rouvrir si l'incident se reproduit (consigner alors le nom du test).
   [x] Lot correctif C1, case 3 (2026-11-26) : après la case 2. Tests d'abord (le `Scenario` neuf), puis ./error.rs.
     Validé 2026-11-26 (synthèse validator PASS : conversion manuelle `From<HookError>` branchée sur `into_database_error`, `From<DbErr>` seule dérivée, `@to_rest_error` intact ; deux tests nommés verrouillant le `Scenario` neuf, volet MCP sous `cfg` suivant le précédent `parite_mcp_*` de ./core.rs ; fmt + tests + clippy `-D warnings` verts sur défaut, `db`, `--all-features`).
-      [?] Le validator : le `Done when` dit « les 18 `Scenario` » — le compteur est à 19 depuis l'ajout du `Scenario` « la panne de base d'un hook rend un 500 générique ». Précédent #77/#78 : compteur tenu. À mettre à jour par le développeur principal (hors cycle).
-      [?] Le validator : le `Must not` « @RestError::Application est sa seule issue » n'a pas été amendé et se contredit littéralement avec l'amendement du `Must` qui ouvre l'issue @RestError::Database au `HookError` porteur d'un `DbErr`. Le code suit l'amendement (correct). Choix provisoire : l'amendement récent prime ; précision d'une ligne à poser par le développeur principal (« hors panne de base restituée par @into_database_error »).
-      [?] Le validator : le `Must` « aucun `#[cfg(feature = ...)]` dans le fichier » — le test MCP de la case le frictionne de fait ; la jurisprudence (trois `parite_mcp_*` sous cfg dans ./core.rs, même `Must` ailleurs) lit cette interdiction comme visant le code de production, pas les harnais de test. Faut-il l'amender « hors `mod tests` » ? Choix provisoire : jurisprudence conservée, rien d'écrit.
+      Soldé 2026-11-27 (développeur principal) : Le validator : le `Done when` dit « les 18 `Scenario` » — le compteur est à 19 depuis l'ajout du `Scenario` « la panne de base d'un hook rend un 500 générique ». Précédent #77/#78 : compteur tenu. À mettre à jour par le développeur principal (hors cycle). Compteur porté à 19.
+      Soldé 2026-11-27 (développeur principal) : Le validator : le `Must not` « @RestError::Application est sa seule issue » n'a pas été amendé et se contredit littéralement avec l'amendement du `Must` qui ouvre l'issue @RestError::Database au `HookError` porteur d'un `DbErr`. Le code suit l'amendement (correct). Choix provisoire : l'amendement récent prime ; précision d'une ligne à poser par le développeur principal (« hors panne de base restituée par @into_database_error »). `Must not` précisé.
+      Soldé 2026-11-27 (développeur principal) : Le validator : le `Must` « aucun `#[cfg(feature = ...)]` dans le fichier » — le test MCP de la case le frictionne de fait ; la jurisprudence (trois `parite_mcp_*` sous cfg dans ./core.rs, même `Must` ailleurs) lit cette interdiction comme visant le code de production, pas les harnais de test. Faut-il l'amender « hors `mod tests` » ? Choix provisoire : jurisprudence conservée, rien d'écrit. `Must` précisé « hors `mod tests` ».
 
 Done when:
-  Les 18 `Scenario` (le dix-septième et le dix-huitième ajoutés le 2026-11-13, issues #77 et #78) ont chacun au moins un test nommé distinct et vert dans ./error.rs, sur features
+  Les 19 `Scenario` (le dix-septième et le dix-huitième ajoutés le 2026-11-13, issues #77 et #78, le dix-neuvième le 2026-11-26) ont chacun au moins un test nommé distinct et vert dans ./error.rs, sur features
     par défaut comme sur `--no-default-features` (fichier inconditionnel)
   La table variante → code → statut → corps → content-type et la distinction de @Error::source sont
     affirmées sans réinterprétation : comparaison de chaînes exactes pour le texte, @serde_json

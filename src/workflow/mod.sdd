@@ -139,6 +139,7 @@ Exposes:
   Voir `Must` — vingt-quatre chemins plats sous `miryad_core::workflow::` (4 `client`, 8 `definition`,
     2 `dispatcher`, 2 `durable`, 1 `error`, 1 `interpreter`, 1 `rhai_step`, 1 `subworkflow`, 4 `step`)
   **Amendement 2026-11-24 (`periodic`, DSD `triggers#DEC-1`)** : `pub mod periodic;` et le ré-export plat `periodic::{Periodic, PeriodicJob, PeriodicJobs, start_periodic}` (./periodic.sdd) ; la spec de ./periodic.sdd porte le détail.
+  **Amendement 2026-11-27 (`events#FR-8`)** : le ré-export plat `client::trigger_run_named` (./client.sdd) rejoint la liste.
 
 Accepts:
   Rien — fichier de déclaration et de ré-export pur, aucune fonction, aucun état
@@ -235,6 +236,9 @@ Tasks:
   [x] Conditions d'exécution `when` (issue #84, arbitré le 2026-11-18) : ./mod.rs déclare `pub mod predicate;` et ré-exporte à plat `predicate::{Predicate, Op}` ; le test de chemins plats (`../../tests/workflow_flat_paths.rs` et le `mod tests` de ./mod.rs) gagne ces deux chemins. Après ./predicate.sdd. Périmètre : ./mod.rs et `../../tests/workflow_flat_paths.rs`.
     Validé 2026-11-18 (implementer Qwen `qwen3.8-flash-next`, validator Sonnet GO, batterie 17+17, fmt, `cargo tree`, `specdd lint` verts ; ni PostgreSQL ni serveur Restate réels).
 
+  [ ] Lot correctif C2, case 10 (2026-11-27) : test d'abord (le test de chemins plats, `../../tests/workflow_flat_paths.rs` et le `mod tests` de ./mod.rs, nomme `trigger_run_named`, rouge d'abord), puis ./mod.rs. Dans la même case, retouches de
+    commentaires sans effet : la doc de `MAX_DEDUP_KEY_BYTES` de /src/events/emit.rs dit que la borne en octets est plus stricte que la colonne (`varchar(255)` compte des caractères) ; l'en-tête de /src/triggers/mod.rs énumère ./firing.sdd ; les commandes
+    de banc des `#[ignore]` et docs de /src/events/migration.rs et /src/triggers/migration.rs passent à `-- --ignored <filtre>`. Ces quatre fichiers sont modifiables pour cette case.
   [ ] Politique d'échec `on_failure` (issue #26, arbitré le 2026-11-23, DSD `workflow` `FR-22`, `DEC-16`) : ./mod.rs ré-exporte à plat `definition::OnFailure` (avec `StepDefinition`, dont il figure dans la signature publique) ; le test de chemins plats (`../../tests/workflow_flat_paths.rs` et le `mod tests` de ./mod.rs) l'ajoute à la liste, rouge d'abord ; mise à jour du `Must` (liste plate) en même temps. Après ./definition.sdd, même branche `feat/on-failure` ; `StepDefinition` y figure déjà, donc seul le chemin plat de `OnFailure` est neuf. Fichiers : ./mod.rs, ../../tests/workflow_flat_paths.rs.
   [x] Amendement 2026-11-24 (`periodic`) : ./mod.rs déclare `pub mod periodic;` et ré-exporte à plat `periodic::{Periodic, PeriodicJob, PeriodicJobs, start_periodic}` ; le test de chemins plats nomme les quatre. Tests d'abord, puis ./mod.rs. Dépend de ./periodic.sdd.
     Validé 2026-11-25 (synthèse validateur au vert) : rouge E0405/E0425 constaté d'abord sur les quatre chemins dans les deux

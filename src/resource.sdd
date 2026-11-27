@@ -346,7 +346,7 @@ Tasks:
     le fichier). La fusion `filter_column` + `filterable_columns` est déportée aux surfaces aval, comme cadré.
   [x] Lot correctif C1, case 2 (2026-11-26) : tests d'abord (le `Scenario` neuf), puis ./resource.rs. Aucun autre fichier.
     Validé 2026-11-26 (synthèse validator PASS après un FAIL d'harnais corrigé : champ privé `database`, `From<DbErr>` au message exactement `database error`, `into_database_error` avec `# Errors` ; test nommé du `Scenario` neuf vert, aucun texte de `DbErr` dans `message` en production ; fmt + clippy `-D warnings` verts sur défaut, `db`, `workflow`, `dashboards`, `triggers`, `--all-features`).
-      [?] Le validator : la fixture `refhooks` de ce fichier (sous `cfg(test)`, antérieure à la case) recopie le texte d'un `DbErr` dans `message` de `HookError::new` — simulation d'une app consommatrice, hors production et hors périmètre de la case. Options : (a) l'assumer comme simulation d'app (retenu) ; (b) l'aligner sur le patron `?`/`From` de l'amendement dans une retouche ultérieure. Choix provisoire : (a), rien touché.
+      Ratifié 2026-11-27 (développeur principal) : Le validator : la fixture `refhooks` de ce fichier (sous `cfg(test)`, antérieure à la case) recopie le texte d'un `DbErr` dans `message` de `HookError::new` — simulation d'une app consommatrice, hors production et hors périmètre de la case. Options : (a) l'assumer comme simulation d'app (retenu) ; (b) l'aligner sur le patron `?`/`From` de l'amendement dans une retouche ultérieure. Choix provisoire : (a), rien touché. Choix provisoire confirmé.
 
 Done when:
   [Amendement 2026-11-11 : quatre `Scenario` s'ajoutent, soit vingt-huit au total, chacun vérifié par au moins un test nommé distinct.]
