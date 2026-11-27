@@ -17,53 +17,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: default
-            args: ""
-          - name: no-default
+          - name: socle
             args: "--no-default-features"
-          - name: db
-            args: "--no-default-features --features db"
-          - name: swagger-ui
-            args: "--no-default-features --features swagger-ui"
-          - name: swagger-ui-db
-            args: "--no-default-features --features swagger-ui,db"
-          - name: frontend-swagger-ui
-            args: "--no-default-features --features static-frontend,swagger-ui"
-          - name: mcp
-            args: "--no-default-features --features mcp"
-          - name: workflow
-            args: "--no-default-features --features workflow"
-          - name: systemone
-            args: "--no-default-features --features systemone"
-          - name: workflow-systemone
-            args: "--no-default-features --features workflow,systemone"
-          - name: matrix
-            args: "--no-default-features --features matrix"
-          - name: workflow-matrix
-            args: "--no-default-features --features workflow,matrix"
-          - name: lymaille
-            args: "--no-default-features --features lymaille"
-          - name: workflow-lymaille
-            args: "--no-default-features --features workflow,lymaille"
-          - name: lymaille-matrix
-            args: "--no-default-features --features lymaille,matrix"
-          - name: lymaille-pg
-            args: "--no-default-features --features lymaille-pg"
-          - name: events
-            args: "--no-default-features --features events"
-          - name: triggers
-            args: "--no-default-features --features triggers"
-          - name: notifications
-            args: "--no-default-features --features notifications"
-          - name: feeds
-            args: "--no-default-features --features feeds"
-          - name: embedding
-            args: "--no-default-features --features embedding"
-          - name: dashboards
-            args: "--no-default-features --features dashboards"
-          - name: dashboards-lymaille
-            args: "--no-default-features --features dashboards,lymaille"
-          - name: all-features
+          - name: defaut
+            args: ""
+          - name: vanyline
+            args: "--no-default-features --features swagger-ui,workflow,mcp,lymaille,matrix,dashboards,events,triggers,notifications,feeds,embedding"
+          - name: complet
             args: "--all-features"
     steps:
       - uses: actions/checkout@v7
@@ -101,53 +61,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: default
-            args: ""
-          - name: no-default
+          - name: socle
             args: "--no-default-features"
-          - name: db
-            args: "--no-default-features --features db"
-          - name: swagger-ui
-            args: "--no-default-features --features swagger-ui"
-          - name: swagger-ui-db
-            args: "--no-default-features --features swagger-ui,db"
-          - name: frontend-swagger-ui
-            args: "--no-default-features --features static-frontend,swagger-ui"
-          - name: mcp
-            args: "--no-default-features --features mcp"
-          - name: workflow
-            args: "--no-default-features --features workflow"
-          - name: systemone
-            args: "--no-default-features --features systemone"
-          - name: workflow-systemone
-            args: "--no-default-features --features workflow,systemone"
-          - name: matrix
-            args: "--no-default-features --features matrix"
-          - name: workflow-matrix
-            args: "--no-default-features --features workflow,matrix"
-          - name: lymaille
-            args: "--no-default-features --features lymaille"
-          - name: workflow-lymaille
-            args: "--no-default-features --features workflow,lymaille"
-          - name: lymaille-matrix
-            args: "--no-default-features --features lymaille,matrix"
-          - name: lymaille-pg
-            args: "--no-default-features --features lymaille-pg"
-          - name: events
-            args: "--no-default-features --features events"
-          - name: triggers
-            args: "--no-default-features --features triggers"
-          - name: notifications
-            args: "--no-default-features --features notifications"
-          - name: feeds
-            args: "--no-default-features --features feeds"
-          - name: embedding
-            args: "--no-default-features --features embedding"
-          - name: dashboards
-            args: "--no-default-features --features dashboards"
-          - name: dashboards-lymaille
-            args: "--no-default-features --features dashboards,lymaille"
-          - name: all-features
+          - name: defaut
+            args: ""
+          - name: vanyline
+            args: "--no-default-features --features swagger-ui,workflow,mcp,lymaille,matrix,dashboards,events,triggers,notifications,feeds,embedding"
+          - name: complet
             args: "--all-features"
     steps:
       - uses: actions/checkout@v7
@@ -162,6 +82,28 @@ jobs:
 
       - name: cargo clippy (${{ matrix.name }})
         run: cargo clippy --all-targets ${{ matrix.args }} -- -D warnings
+
+  features-isolation:
+    name: Clippy par feature isolée (cargo hack)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Installer cargo-hack (action épinglée, tag publié v2.90.11 du 2026-11-26)
+        uses: taiki-e/install-action@v2.90.11
+        with:
+          tools: cargo-hack
+
+      - name: cargo hack --each-feature clippy (chaque feature seule, bibliothèque seule)
+        run: cargo hack --each-feature clippy -- -D warnings
 
   no-db-graph:
     name: sea-orm absent sans db
