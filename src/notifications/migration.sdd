@@ -30,8 +30,11 @@ Depends on:
   @sea_orm_migration.
 
 Tasks:
-  [ ] Lot 2, case N2 : tests d'abord (un par `Scenario`, sur SQLite en mémoire par `up`/`down` de la migration seule), puis ./migration.rs ; déclarer `pub(crate) mod migration;` et `pub(crate) use migration::migrations;` dans ./mod.rs. `migrations()` n'ayant son appelant qu'à la case N3, des
+  [x] Lot 2, case N2 : tests d'abord (un par `Scenario`, sur SQLite en mémoire par `up`/`down` de la migration seule), puis ./migration.rs ; déclarer `pub(crate) mod migration;` et `pub(crate) use migration::migrations;` dans ./mod.rs. `migrations()` n'ayant son appelant qu'à la case N3, des
     `allow(dead_code)` et `allow(unused_imports)` commentés citant cette case sont admis et la case N3 les retire.
+    Validé 2026-11-27 (synthèse validator PASS : une entrée @m20261128_000001_create_notifications ; colonnes, index et unicités conformes ligne à ligne, @payload en @ColumnDef::json() (jamais @json_binary, vérifié à la source @sea-query : @json_text en SQLite) ; @down sans @IF EXISTS dans l'ordre inverse ; les trois @Scenario testés nommément sur SQLite en mémoire, doublons refusés prouvés ; @mod.rs au contrat ; @allow(dead_code) et @allow(unused_imports) requis et commentés pour N3 ; batterie ciblée notifications + complet + fmt + @specdd lint verts).
+    [?] Le validator : les tests ne sondent ni le type déclaré de @payload en SQLite ni les noms des deux index @ix_miryad_notifications_* (le précédent ./../events/migration.rs sonde les siens) — la @Done when est satisfaite et la conformité est établie à la source. Choix provisoire : tel quel ; recommandation : sonder les noms d'index à l'occasion si un test de schéma complet est voulu.
+    [?] Rappel porté pour N3 : retirer les deux @allow commentés, chaîner @notifications::migrations() après @triggers dans /src/migration/mod.rs et aligner le test d'ordre d'enregistrement de @m20260930_000001 (précédents ratifiés 2026-11-26).
 
 Done when:
   Les `Scenario` sont verts sur `notifications` et `--all-features`.
