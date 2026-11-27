@@ -652,6 +652,73 @@ mod tests {
         }
     }
 
+    /// Scenario « refresh rejoint une execution en cours » : une execution est en cours pour une
+    /// cle ; un second appel de meme cle arrive avec `refresh` vrai, puis l'execution s'acheve ;
+    /// `compute` a ete appele une seule fois et les deux appels reçoivent le meme resultat.
+    ///
+    /// L'interclassement est verrou par le patron de barriere d'arrivees du test
+    /// « des demandes concurrentes partagent une execution » (couture `cfg(test)` de la case 6) :
+    /// l'appel createur porte un calcul qui demarre, signale son demarrage et attend a la
+    /// barriere — l'execution est donc garantie en cours, sans attente reelle. L'appel
+    /// `refresh` vrai s'inscrit sur l'execution en cours de facon synchrone a l'appel de
+    /// `get_or_compute` (recherche dans la table des executions sous verrou), ne peut donc
+    /// pas manquer son achevement. La couture `test_seam` n'est pas armee : aucune cle visee.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn scenario_refresh_rejoint_une_execution_en_cours() {
+        let (clock, _offset) = test_clock();
+        let cache = MemoryWidgetCache::new(clock);
+        let count = Arc::new(AtomicUsize::new(0));
+        let gate = Arc::new(Notify::new());
+        let (started_tx, started_rx) = oneshot::channel::<()>();
+        let slow = {
+            let count = Arc::clone(&count);
+            let gate = Arc::clone(&gate);
+            Box::new(move |_token: CancelToken| {
+                count.fetch_add(1, Ordering::SeqCst);
+                let g = Arc::clone(&gate);
+                Box::pin(async move {
+                    let _ = started_tx.send(());
+                    g.notified().await;
+                    Ok(entry(1))
+                }) as futures::future::BoxFuture<'static, Result<Entry, DashboardsError>>
+            }) as ComputeFn
+        };
+        // Le `compute` passe par l'appel B ne doit jamais etre appele (compteur `never`).
+        let never = Arc::new(AtomicUsize::new(0));
+        let k = key("ana", 1);
+        // Appel A, `refresh` faux : cree l'execution ; son inscription dans la table des
+        // executions en cours est synchrone a l'appel de `get_or_compute`.
+        let first = cache.get_or_compute(k.clone(), 3600, false, slow);
+        // Premisse « une execution en cours pour une cle » : le calcul a demarre et retient
+        // l'execution a la barriere ; rien ne peut s'achever avant la liberation.
+        started_rx
+            .await
+            .expect("le calcul de l'appel A demarre et retient l'execution");
+        // Appel B, `refresh` vrai sur la meme cle : il rejoint l'execution en cours de facon
+        // synchrone a l'appel (le `compute` qu'il passe ne doit jamais etre appele).
+        let second = cache.get_or_compute(k, 3600, true, compute(Arc::clone(&never), 99));
+        // L'execution s'acheve : les deux demandeurs recoivent le resultat partage.
+        gate.notify_one();
+        let a = first.await.expect("l'appel A reussit");
+        let b = second.await.expect("l'appel B reussit");
+        assert_eq!(
+            count.load(Ordering::SeqCst),
+            1,
+            "compute n'a ete appele qu'une seule fois"
+        );
+        assert_eq!(
+            never.load(Ordering::SeqCst),
+            0,
+            "l'appel avec refresh vrai a rejoint l'execution en cours au lieu d'en declencher une"
+        );
+        assert_eq!(
+            a.entry.output.config, b.entry.output.config,
+            "les deux appels recoivent le meme resultat"
+        );
+        assert_eq!(a.entry.output.config, json!({ "v": 1 }));
+        assert!(!a.cached && !b.cached, "un resultat partage n'est pas du cache");
+    }
+
     /// Scenario « l'abandon de tous les demandeurs ne laisse pas d'entree » : l'unique
     /// demandeur abandonne, l'execution s'acheve avec succes, aucune entree n'est conservee
     /// et l'appel suivant recalcule.
