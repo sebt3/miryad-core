@@ -129,6 +129,9 @@ Must:
     déclaration `pub mod migration;` de /src/lib.rs ; le fichier ne porte aucun `cfg` propre. Sans `db`, il n'existe pas. Les combinaisons de la
     batterie /tooling.sdd qui l'exercent sont celles qui activent `db` (par défaut, par `--features db`, ou par implication de `mcp`, `workflow`, `matrix`).
 
+  **Amendement 2026-11-27 (`notifications`)** : sous `#[cfg(feature = "notifications")]`, @migrations ajoute `crate::notifications::migrations()` (`../notifications/migration.sdd` : `m20261128_000001_create_notifications`) en fin de liste, après les
+    entrées `events` et, le cas échéant, `triggers`. Même table de suivi ; `down` la défait en tête. Aucune exception de modification en place.
+
 Must not:
   Réordonner, retirer ou renommer un enregistrement de @migrations ou son fichier fille :
     @get_migration_with_status compare des ensembles de noms — un simple réordonnement n'est
@@ -351,6 +354,9 @@ Tasks:
     test. Sa spec fille (`./m20260930_000001_index_api_tokens_subject.sdd`) n'amende pas son
     texte de `Scenario` ; alignement à ratifier par un passage du développeur principal sur
     cette spec fille — c'est l'attente qui tient cette case `[ ]`.
+  [ ] Lot 2, case N3 (2026-11-27) : après la case N2. Tests d'abord (le Scenario neuf ci-dessous), puis ./mod.rs ; retirer l'`allow(dead_code)` et l'`allow(unused_imports)` éventuels de /src/notifications/ liés à `migrations()` ; aligner les verrous
+    d'énumération des tests de ./mod.rs et de ./m20260930_000001_index_api_tokens_subject.rs (tests seuls, ratifié dans `/AGENTS.md`). Ces fichiers sont modifiables pour cette case.
+
 Done when:
   Les dix `Scenario` (neuf originaux, un pour l'amendement 2026-09-23) sont chacun vérifiés par au
     moins un test nommé distinct identifié dans `Tasks`, la batterie de /tooling.sdd passe verte sur
@@ -453,3 +459,8 @@ Scenario: sous lymaille, le Migrator applique aussi les tables du module (2026-1
   Then les tables `miryad_lymaille_*` existent après les tables historiques (et les `miryad_matrix_*` éventuelles),
     et `down(@Some(@1))` défait en premier la dernière migration du module — `m20261104_000001_lymaille_lot2`
     (amendement lot 2 du 2026-11-03) — sans toucher aux tables historiques ni aux tables lot 1 du module
+
+Scenario: les notifications s'ajoutent en fin de liste et se défont en tête
+  Given la feature `notifications` et une base SQLite vide
+  When @Migrator::up puis un `down` d'un seul cran sont joués
+  Then `m20261128_000001_create_notifications` est la dernière entrée, ses deux tables existent après `up` et disparaissent après le `down`, les tables d'`events` restant en place

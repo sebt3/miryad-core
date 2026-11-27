@@ -1,0 +1,67 @@
+Spec: consumer — consommateur d'événements qui crée les notifications
+
+Platform: Rust/miryad-core/lib — SeaORM ; feature `notifications`
+
+Purpose:
+  Le consommateur `notifications` du journal (DSD `miryad-core/notifications`, `FR-1`, `FR-2`, `FR-3`, `DEC-1`) : pour chaque événement remis, une notification par utilisateur de son audience qui n'a pas coupé ce fait. Fichier neuf.
+
+Owns:
+  ./consumer.rs
+
+References:
+  ../events/audience.sdd — `audience_of` ; ../events/dispatch.sdd — `EventConsumer`, `Delivery` ; ./mute.sdd — `covers` ; ./entity.sdd — la table
+
+Exposes:
+  `NotificationsConsumer` — `pub struct`, `Default`, `new() -> Self`, implémente `events::EventConsumer` : `name() = "notifications"` ; `handle(db, event)` lit la configuration d'`events` puis appelle la couture.
+  Couture `pub(crate) async fn notify_for_event(db, events: Option<&EventsConfig>, event) -> Result<Delivery, String>`.
+
+Must:
+  Calculer l'audience **une fois**, à la remise, par `audience_of`. Sans configuration ou audience vide : `Ok(Done)` sans autre requête.
+  Écarter chaque utilisateur dont une coupure du type de l'événement le couvre (`covers`).
+  Insérer une ligne par utilisateur restant, chaque utilisateur une seule fois même si l'audience le répète, copie de `kind`, `scope`, `payload` et `created_at` de l'événement, `read_at` absent, par lots de 500 au plus, avec
+    `ON CONFLICT (user_id, event_id) DO NOTHING` ; `DbErr::RecordNotInserted` est un succès. Une remise rejouée ne crée rien et ne rouvre pas une notification lue.
+  Tout autre `DbErr` : `Err` au message fixe `"notification delivery failed"`, journalisé (`tracing::error!`, identifiant d'événement et erreur), pour que le dispatcher retente.
+  Rendre `Ok(Delivery::Done)` en cas de succès ; ne jamais différer.
+
+Must not:
+  Journaliser ou rendre une charge utile. Écrire dans une autre table que ./entity.sdd. Modifier l'audience que d'autres consommateurs reçoivent.
+
+Depends on:
+  ../events/audience.sdd, ../events/config.sdd, ../events/dispatch.sdd, ./entity.sdd, ./mute.sdd, @sea_orm, @async_trait, @tracing.
+
+Tasks:
+  [ ] Lot 2, case N6 : tests d'abord (SQLite migré, règle d'audience factice, couture à configuration en paramètre), puis ./consumer.rs ; déclarer `pub mod consumer;` dans ./mod.rs ; dans /src/events/audience.rs, l'attribut d'`audience_of` devient
+    `#[cfg_attr(not(any(feature = "triggers", feature = "notifications")), allow(dead_code))]` ; retirer l'`allow` de `covers` dans ./mute.rs. Ces fichiers sont modifiables pour cette case.
+
+Done when:
+  Les `Scenario` sont verts sur `notifications` et `--all-features`.
+
+Scenario: chaque membre de l'audience reçoit sa notification
+  Given une règle rendant les comptes `ana` et `ben` et `ana` une seconde fois, et un événement
+  When `notify_for_event` est appelée
+  Then `Ok(Done)`, une notification non lue par compte, portant le type, la portée, la charge utile et la date de l'événement
+
+Scenario: une remise rejouée ne crée ni ne rouvre rien
+  Given le scénario précédent, puis la notification d'`ana` marquée lue
+  When `notify_for_event` est rappelée sur le même événement
+  Then `Ok(Done)`, toujours deux lignes, celle d'`ana` toujours lue
+
+Scenario: une coupure ne prive que son auteur
+  Given `ana` a coupé le type sur la portée de l'événement, `ben` l'a coupé sur une autre portée
+  When `notify_for_event` est appelée
+  Then seul `ben` reçoit une notification
+
+Scenario: hors de l'audience, personne ne reçoit
+  Given une règle qui ne rend plus `ana` à la remise, puis un type sans règle, puis aucune configuration
+  When `notify_for_event` est appelée dans les trois cas
+  Then `Ok(Done)` et aucune ligne pour `ana`
+
+Scenario: une grande audience est écrite en entier
+  Given une règle rendant 1 201 comptes
+  When `notify_for_event` est appelée
+  Then 1 201 notifications existent
+
+Scenario: une panne de base fait réessayer sans fuite
+  Given la table des notifications absente et un événement dont la charge utile contient `secret`
+  When `notify_for_event` est appelée
+  Then `Err("notification delivery failed")` et ni l'erreur rendue ni le journal ne contiennent `secret`

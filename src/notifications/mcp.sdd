@@ -1,0 +1,57 @@
+Spec: mcp — outils MCP des notifications
+
+Platform: Rust/miryad-core/lib — features `notifications` et `mcp`
+
+Purpose:
+  La surface MCP du module, à parité avec ./rest.sdd (DSD `miryad-core/notifications`, `FR-7`, `DEC-3`). Aucune logique propre. Fichier neuf.
+
+Owns:
+  ./mcp.rs
+
+Can modify:
+  /tests/notifications_mcp.rs
+
+References:
+  /src/mcp/registry.sdd — `McpToolRegistry::register_tool` ; /src/mcp/error.sdd — `McpError` ; ./rest.sdd — la surface jumelle ; ./inbox.sdd, ./preferences.sdd
+
+Exposes:
+  `pub fn register_notification_tools(registry: &mut McpToolRegistry) -> &mut McpToolRegistry` — enregistre, en `AccessPolicy::Public`, les dix outils :
+    `notifications_list` (`include_read`?, `page`?, `per_page`?), `notifications_items` (`kind`, `scope`, `include_read`?, `page`?, `per_page`?), `notifications_count`, `notifications_mark_read` (`id`), `notifications_mark_group_read` (`kind`, `scope`, `up_to`),
+    `notifications_mark_all_read` (`up_to`), `notifications_kinds`, `notifications_mutes_list`, `notifications_mute_add` (`kind`, `scope`?), `notifications_mute_remove` (`id`).
+
+Must:
+  Chaque outil a un schéma d'entrée objet, `additionalProperties: false`, qui déclare ses paramètres et ses requis, et agit sur l'utilisateur de `resolve_user(db, subject, email)`.
+  Rendre la même donnée JSON que la route REST jumelle ; les opérations sans corps rendent `{"ok": true}`.
+  Traduire : `001` et `002` → `McpError::InvalidParams` ; `003` → `McpError::NotFound` ; `004` et `005` → `McpError::Internal` ; un `DbErr` → `McpError::Database`.
+
+Must not:
+  Accepter un identifiant d'utilisateur en argument. Réimplémenter une règle d'./inbox.sdd ou de ./preferences.sdd.
+
+Depends on:
+  ./inbox.sdd, ./preferences.sdd, ./error.sdd, /src/mcp/mod.sdd, /src/users/user.sdd, @serde_json.
+
+Tasks:
+  [ ] Lot 2, case N12 : tests d'abord, dans /tests/notifications_mcp.rs (processus dédié qui pose la configuration d'`events`, `mcp_router` et `notifications_router` sur la même base SQLite migrée, `#![cfg(all(feature = "notifications", feature = "mcp"))]`), puis ./mcp.rs ; déclarer `#[cfg(feature = "mcp")] pub mod mcp;` dans ./mod.rs. Combinaison de vérification : `--features notifications,mcp` en plus de la batterie ciblée.
+
+Done when:
+  Les `Scenario` sont verts sur `--features notifications,mcp` et `--all-features`.
+
+Scenario: les dix outils sont enregistrés
+  Given un registre neuf
+  When `register_notification_tools` est appelée et les outils listés
+  Then les dix noms, chacun avec un schéma d'entrée fermé
+
+Scenario: les deux surfaces rendent la même chose
+  Given les mêmes notifications et coupures d'`ana` et un type notifiable
+  When chaque lecture est faite par l'outil et par la route jumelle
+  Then les données JSON sont égales
+
+Scenario: écrire par un outil se voit en REST
+  Given des notifications non lues
+  When les outils de marquage, d'ajout et de retrait de coupure sont appelés
+  Then les lectures REST reflètent chaque écriture
+
+Scenario: les erreurs prennent leur code MCP
+  Given `ana` et une notification de `ben`
+  When elle marque celle de `ben`, puis coupe un type inconnu
+  Then `MRD-MCP-002` puis `MRD-MCP-005`, et la ligne de `ben` reste non lue

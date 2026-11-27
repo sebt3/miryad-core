@@ -1,0 +1,87 @@
+Spec: inbox — lecture groupée, compteurs et marquage des notifications
+
+Platform: Rust/miryad-core/lib — SeaORM ; feature `notifications`
+
+Purpose:
+  Ce qu'un utilisateur fait de ses notifications (DSD `miryad-core/notifications`, `FR-1`, `FR-4`, `FR-6`, `DEC-1`) : les fonctions que ./rest.sdd et ./mcp.sdd exposent à l'identique. Fichier neuf.
+
+Owns:
+  ./inbox.rs
+
+References:
+  ./entity.sdd — la table ; /src/query.sdd — `Pagination`, `PagedResult`
+
+Exposes:
+  `NotificationGroup` — `pub struct { kind: String, scope: String, count: u64, unread: u64, latest_id: i64, latest_at: DateTimeUtc, latest_payload: Json }`.
+  `NotificationItem` — `pub struct { id: i64, kind: String, scope: String, payload: Json, created_at: DateTimeUtc, read_at: Option<DateTimeUtc> }`.
+  `NotificationCounts` — `pub struct { unread: u64, unread_groups: u64 }`. Les trois : `Clone`, `Debug`, `PartialEq`, `serde::Serialize`.
+  `pub async fn list_groups(db, user_id: i32, include_read: bool, pagination: Pagination) -> Result<PagedResult<NotificationGroup>, NotificationsFailure>`.
+  `pub async fn list_items(db, user_id, kind: &str, scope: &str, include_read: bool, pagination) -> Result<PagedResult<NotificationItem>, NotificationsFailure>`.
+  `pub async fn counts(db, user_id) -> Result<NotificationCounts, NotificationsFailure>`.
+  `pub async fn mark_read(db, user_id, id: i64) -> Result<(), NotificationsFailure>`.
+  `pub async fn mark_group_read(db, user_id, kind: &str, scope: &str, up_to: i64) -> Result<u64, NotificationsFailure>` et `pub async fn mark_all_read(db, user_id, up_to: i64) -> Result<u64, NotificationsFailure>` — nombre de notifications marquées.
+  `db` est une `&DatabaseConnection`.
+
+Must:
+  Toute lecture et toute écriture filtrent `user_id` : aucune fonction n'atteint la ligne d'un autre utilisateur.
+  Un groupe réunit les lignes de même (`kind`, `scope`). Sélection : les non lues, ou toutes avec `include_read`. `count` compte la sélection, `unread` les non lues du groupe ; `latest_id` est le plus grand `id` de la sélection, `latest_at` et `latest_payload` sont ceux de cette ligne.
+  Ordonner les groupes par `latest_id` décroissant et les éléments par `id` décroissant. Paginer les groupes (`total_items` = nombre de groupes) comme les éléments, selon /src/query.sdd.
+  `counts` rend le nombre de lignes non lues et le nombre de groupes qui en ont.
+  `mark_read` pose `read_at` si absent et réussit sans le réécrire sinon ; un `id` absent ou d'un autre utilisateur rend `NotFound` (`003`), sans distinction.
+  `mark_group_read` et `mark_all_read` ne marquent que des non lues d'`id <= up_to` ; une notification plus récente reste non lue.
+
+Must not:
+  Supprimer une ligne (c'est ./purge.sdd). Charger toutes les lignes d'un utilisateur pour les regrouper en mémoire : le regroupement et la pagination se font en base.
+
+Raises:
+  `NotificationsFailure` : `Invalid(NotFound)`, `Db`.
+
+Depends on:
+  ./entity.sdd, ./error.sdd, /src/query.sdd, @sea_orm, @chrono, @serde.
+
+Tasks:
+  [ ] Lot 2, case N7 : lecture — tests d'abord (`Scenario` de liste, d'éléments et de compteurs, SQLite migré), puis ./inbox.rs ; déclarer `pub mod inbox;` dans ./mod.rs.
+  [ ] Lot 2, case N8 : marquage — tests d'abord (`Scenario` de marquage), puis les trois fonctions de ./inbox.rs.
+
+Done when:
+  Les `Scenario` sont verts sur `notifications` et `--all-features`.
+
+Scenario: douze faits semblables font un groupe de douze
+  Given douze notifications non lues d'`ana` de même type et portée, et une d'une autre portée plus récente
+  When `list_groups` est appelée sans les lues
+  Then deux groupes, le plus récent d'abord, le second de `count` 12 et `unread` 12, portant l'`id`, la date et la charge utile de sa dernière ligne
+
+Scenario: les lues n'apparaissent que sur demande
+  Given un groupe de trois dont une lue, et un groupe entièrement lu
+  When `list_groups` est appelée sans puis avec les lues
+  Then un seul groupe de `count` 2 et `unread` 2, puis deux groupes de `count` 3 et 1 et `unread` 2 et 0
+
+Scenario: les groupes et leurs éléments se paginent
+  Given trois groupes, dont un de cinq éléments
+  When la page 2 de taille 1 des groupes puis la page 1 de taille 2 de ses éléments sont demandées
+  Then le deuxième groupe avec `total_items` 3, puis les deux éléments d'`id` les plus grands avec `total_items` 5
+
+Scenario: les compteurs disent les lignes et les groupes non lus
+  Given des non lues réparties en deux groupes et un troisième entièrement lu
+  When `counts` est appelée
+  Then le nombre de lignes non lues et `unread_groups` 2
+
+Scenario: personne ne voit ni ne marque le bien d'autrui
+  Given une notification de `ben`
+  When `ana` appelle `list_groups`, `list_items`, `counts`, `mark_read`, `mark_group_read` et `mark_all_read`
+  Then listes vides, compteurs nuls, `NotFound` pour `mark_read`, zéro marquée, et la ligne de `ben` reste non lue
+
+Scenario: marquer une notification est idempotent
+  Given une notification non lue
+  When `mark_read` est appelée deux fois, puis sur un `id` absent
+  Then deux succès avec le même `read_at`, puis `NotFound`
+
+Scenario: un groupe se marque jusqu'à la dernière vue
+  Given un groupe vu jusqu'à l'`id` N, puis une notification plus récente du même groupe, et un autre groupe
+  When `mark_group_read` est appelée avec N
+  Then les anciennes sont lues, la récente et l'autre groupe restent non lus, et le nombre rendu est celui des anciennes
+
+Scenario: tout marquer respecte la même borne
+  Given deux groupes vus jusqu'à N, puis une notification plus récente
+  When `mark_all_read` est appelée avec N
+  Then seule la récente reste non lue

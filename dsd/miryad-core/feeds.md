@@ -86,7 +86,7 @@ Permettre à des utilisateurs de s'abonner à des flux Atom ou RSS (releases amo
 
 ## Open Issues
 
-- **OI-1:** **Livraison d'une nouvelle entrée** (workflow, Matrix) : relève de `miryad-core/events` (type `feeds.entry.created`, émis dans la transaction d'insertion, charge utile = identifiants), consommé par `triggers` et `notifications` (indicateur `notify` de l'abonnement). **TBD :** filtre d'une liaison sur un flux précis ou sur tous.
+- **OI-1:** **Livraison d'une nouvelle entrée** (workflow, Matrix) : relève de `miryad-core/events` (type `feeds.entry.created`, émis dans la transaction d'insertion, charge utile = identifiants), consommé par `triggers` et `notifications` (un flux se coupe par la portée de ses événements, `miryad-core/notifications#DEC-2`). **TBD :** filtre d'une liaison sur un flux précis ou sur tous.
 - **OI-2:** **Chemin sans `workflow`** (boucle `tokio` partageant le corps idempotent du step) : retiré de la 0.5.0 par l'arbitrage du 2026-11-24. **TBD :** à construire, ou à ne jamais construire si aucun hôte sans `workflow` n'apparaît.
 - **OI-3:** **Rapport avec le module `feeds` de `lymaille`** (`miryad-core/lymaille#DEC-34`) : récupération directe d'une URL par un script, `AdminOnly`, sans stockage. **TBD :** garder tel quel, ou ajouter un module de lecture des entrées **stockées** (sous la politique d'accès de `FR-3`), plus sûr pour les agents.
 - **OI-4:** **Configuration par l'environnement :** noms des variables, valeurs par défaut et priorité sur la configuration de montage. **TBD.**

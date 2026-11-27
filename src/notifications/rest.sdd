@@ -1,0 +1,59 @@
+Spec: rest — routeur REST des notifications
+
+Platform: Rust/miryad-core/lib — axum ; feature `notifications`
+
+Purpose:
+  La surface REST du module (DSD `miryad-core/notifications`, `FR-7`, `DEC-3`) : un routeur que l'application fusionne. Aucune logique : résoudre l'utilisateur, appeler ./inbox.sdd et ./preferences.sdd, traduire l'erreur. Fichier neuf.
+
+Owns:
+  ./rest.rs
+
+Can modify:
+  /tests/notifications_rest.rs
+
+References:
+  /src/rest/tokens.sdd — précédent de routeur de compte ; /src/rest/error.sdd — `RestError` ; ./inbox.sdd, ./preferences.sdd ; /src/users/user.sdd — `resolve_user`
+
+Exposes:
+  `pub fn notifications_router<S>() -> Router<S>` — `S: Clone + Send + Sync + 'static`, `MiryadAuthState: FromRef<S>`. Routes sous `/api/v1/notifications` :
+    `GET /` (`include_read`, `page`, `per_page`) → groupes paginés ; `GET /items` (`kind` et `scope` requis, `include_read`, `page`, `per_page`) → éléments paginés ; `GET /count` → compteurs ;
+    `POST /{id}/read` → `204` ; `POST /read-group` corps `{"kind", "scope", "up_to"}` → `{"marked": n}` ; `POST /read-all` corps `{"up_to"}` → `{"marked": n}` ;
+    `GET /kinds` → catalogue ; `GET /mutes` → coupures ; `POST /mutes` corps `{"kind", "scope"?}` → `201` et la coupure ; `DELETE /mutes/{id}` → `204`.
+
+Must:
+  Chaque route exige un principal (session ou Bearer, contrat de `/src/auth/dual.rs`) et agit sur l'utilisateur de `resolve_user(db, subject, email)`.
+  `include_read` absent vaut `false` ; la pagination suit `Pagination::from_raw`.
+  Traduire : `001` et `002` → `RestError::InvalidInput` ; `003` → `RestError::NotFound` ; `004` et `005` → `RestError::Internal` ; un `DbErr` → `RestError::Database`.
+
+Must not:
+  Accepter un identifiant d'utilisateur venu de la requête. Journaliser une charge utile. Ajouter une route sous `/src/rest/`. Contribuer au document OpenAPI ou à l'IR : comme les routes de compte (/src/rest/openapi.sdd), ces routes n'y ont aucun fragment dans cette version.
+
+Depends on:
+  ./inbox.sdd, ./preferences.sdd, ./error.sdd, /src/rest/error.sdd, /src/auth/mod.sdd, /src/users/user.sdd, /src/query.sdd, @axum.
+
+Tasks:
+  [ ] Lot 2, case N11 : tests d'abord (routeur monté sur SQLite migré, patron des tests de /src/rest/tokens.rs), puis ./rest.rs ; déclarer `pub mod rest;` dans ./mod.rs. Les `Scenario` qui exigent la configuration d'`events` posée (« gérer ses coupures »,
+    « les erreurs prennent leur statut ») vivent dans /tests/notifications_rest.rs : processus dédié, un seul poseur (patron de /tests/events_config.rs), authentification par token API et double local du client OIDC. Les autres restent inline.
+
+Done when:
+  Les `Scenario` sont verts sur `notifications` et `--all-features`.
+
+Scenario: sans principal, aucune route ne répond
+  Given le routeur et aucune authentification
+  When chacune des dix routes est appelée
+  Then `401` et aucune écriture
+
+Scenario: lire, compter et marquer de bout en bout
+  Given trois notifications non lues d'`ana` dans un groupe et une dans un autre
+  When `ana` lit `/`, `/items`, `/count`, marque une notification, puis le premier groupe, puis tout, en relisant `/count`
+  Then les corps portent les champs de ./inbox.sdd et les compteurs décroissent jusqu'à zéro
+
+Scenario: gérer ses coupures
+  Given un type notifiable
+  When `ana` lit `/kinds`, ajoute une coupure, la liste puis la retire
+  Then le type figure au catalogue, `201`, la liste la contient, `204`, la liste est vide
+
+Scenario: les erreurs prennent leur statut
+  Given `ana` et une notification de `ben`
+  When elle marque celle de `ben`, coupe un type inconnu, coupe avec une portée `a/`, puis appelle `/items` sans `scope`
+  Then `404`, `422`, `422`, `400`

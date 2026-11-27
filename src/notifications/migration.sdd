@@ -1,0 +1,52 @@
+Spec: migration — tables `miryad_notifications` et `miryad_notification_mutes` (`m20261128_000001_create_notifications`)
+
+Platform: Rust/miryad-core/lib — sea-orm-migration ; feature `notifications`
+
+Purpose:
+  Pose les deux tables du module (DSD `miryad-core/notifications`, `FR-1`, `FR-3`, préfixe `miryad_`) par **une** migration gardée hors de `src/migration/`, même forme que `../events/migration.sdd`. Contrat de schéma immuable. Fichier neuf.
+
+Owns:
+  ./migration.rs
+
+References:
+  ../events/migration.sdd — précédent de forme ; /src/migration/mod.sdd — assemblage ; ./entity.sdd, ./mute.sdd — les entités qui mappent ces colonnes
+
+Exposes:
+  `pub(crate) fn migrations() -> Vec<Box<dyn MigrationTrait>>`.
+
+Must:
+  `migrations()` rend exactement une entrée, `m20261128_000001_create_notifications`.
+  `up` pose, `if_not_exists`, `miryad_notifications` : `id` `big_integer` `not_null` `auto_increment` clé primaire ; `user_id` entier `not_null` ; `event_id` `big_integer` `not_null` ; `kind` chaîne de 128 `not_null` ; `scope` chaîne de 255 `not_null` ;
+    `payload` `json` (`ColumnDef::json()`, jamais `json_binary`) `not_null` ; `created_at` `timestamp_with_time_zone` `not_null` ; `read_at` `timestamp_with_time_zone` nullable ; puis l'index **unique** `uq_miryad_notifications_user_event` (`user_id`, `event_id`),
+    l'index `ix_miryad_notifications_inbox` (`user_id`, `read_at`, `kind`, `scope`) et l'index `ix_miryad_notifications_created_at` (`created_at`).
+  `up` pose ensuite `miryad_notification_mutes` : `id` entier `not_null` `auto_increment` clé primaire ; `user_id` entier `not_null` ; `kind` chaîne de 128 `not_null` ; `scope` chaîne de 255 `not_null` (la chaîne vide vaut « toutes les portées ») ;
+    puis l'index **unique** `uq_miryad_notification_mutes` (`user_id`, `kind`, `scope`).
+  Aucun défaut côté serveur. `down` supprime `miryad_notification_mutes` puis `miryad_notifications` (`DROP TABLE` sans `IF EXISTS`).
+
+Must not:
+  Poser une clé étrangère, vers le journal d'événements en particulier (DSD `DEC-5`). Modifier une autre table.
+
+Depends on:
+  @sea_orm_migration.
+
+Tasks:
+  [ ] Lot 2, case N2 : tests d'abord (un par `Scenario`, sur SQLite en mémoire par `up`/`down` de la migration seule), puis ./migration.rs ; déclarer `pub(crate) mod migration;` et `pub(crate) use migration::migrations;` dans ./mod.rs. `migrations()` n'ayant son appelant qu'à la case N3, des
+    `allow(dead_code)` et `allow(unused_imports)` commentés citant cette case sont admis et la case N3 les retire.
+
+Done when:
+  Les `Scenario` sont verts sur `notifications` et `--all-features`.
+
+Scenario: le registre rend une entrée nommée
+  Given `migrations()`
+  When ses noms sont lus
+  Then exactement `m20261128_000001_create_notifications`
+
+Scenario: up pose les deux tables et leurs unicités
+  Given une base SQLite vide
+  When `up` est jouée, puis deux notifications de même (`user_id`, `event_id`) et deux coupures de même (`user_id`, `kind`, `scope`) sont insérées
+  Then les deux tables existent avec leurs colonnes et chaque seconde insertion est refusée
+
+Scenario: down défait et up se rejoue
+  Given la migration appliquée
+  When `down` puis `up` sont jouées
+  Then `down` ne laisse aucune des deux tables et `up` les repose

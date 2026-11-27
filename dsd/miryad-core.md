@@ -130,7 +130,7 @@ contenus d'origine restent consultables par Git :
 - `miryad-core/dashboards` : backend générique de tableaux de bord déclaratifs (définition bornée, registre de types à schéma JSON, ressource par utilisateur, widget scripté et cache) — ouverte le 2026-11-24, **conception arbitrée, rien de spécifié** ; backend seul, aucun frontend.
 - `miryad-core/events` : journal d'événements unique (boîte d'envoi transactionnelle, dispatcher durable) — ouverte le 2026-11-24, **conception en cours**, rien de spécifié.
 - `miryad-core/triggers` : liaisons horaire ou événement vers un run de workflow, exactement un run par événement — ouverte le 2026-11-24, **conception en cours**.
-- `miryad-core/notifications` : liste de notifications par utilisateur, audience fixée par l'émetteur, coupure par l'utilisateur — ouverte le 2026-11-24, **conception en cours**.
+- `miryad-core/notifications` : liste de notifications par utilisateur, audience fixée par l'émetteur, coupure par l'utilisateur, surfaces REST et MCP — ouverte le 2026-11-24, **conception arbitrée le 2026-11-27**.
 - `miryad-core/memoire-semantique` : consommateur `lymaille` du service d'embedding (`Memory`, skills) — ouverte le 2026-11-23, recadrée le 2026-11-24, **conception à faire**, rien de spécifié.
 
 Relations : `rest-api`, `mcp` et `frontend` consomment `resource-model` et `access-control` ; `auth` produit le principal
