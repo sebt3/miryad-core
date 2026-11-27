@@ -337,7 +337,7 @@ Tasks:
       27 [x] ./src/dashboards/mod.sdd · 28 [x] ./src/dashboards/registry.sdd · 29 [x] ./src/dashboards/validate.sdd
       30 [x] `CHANGELOG.md` : l'entrée 0.5.0 gagne les trois Solutions `dashboards`, `events`, `triggers` et les ruptures de ce lot (`HookError` non constructible par littéral, `RunInput.workflow`, `trigger_run_named`) ; README si une feature y manque.
   [ ] Lot correctif C2 (2026-11-27, relecture du lot C1) — en tête du prochain lot, une case à la fois, dans cet ordre, mêmes règles de vérification que le lot C1.
-      1 [x] ./src/events/run_finished.sdd (solde la case 15 de C1) · 2 ./src/triggers/consumer.sdd (définition illisible) · 3 ./src/triggers/consumer.sdd (cadence)
+      1 [x] ./src/events/run_finished.sdd (solde la case 15 de C1) · 2 [x] ./src/triggers/consumer.sdd (définition illisible) · 3 ./src/triggers/consumer.sdd (cadence)
       4 ./src/workflow/client.sdd (contrôles Unicode) · 5 annulée (la description d'un type est lue par `notifications`) · 6 ./src/triggers/schedule.sdd (code `012`)
       Tests seuls : 7 ./src/triggers/consumer.sdd · 8 ./src/triggers/schedule.sdd · 9 ./src/dashboards/scripted/cache.sdd
       10 ./src/workflow/mod.sdd (ré-export `trigger_run_named`, commentaires)

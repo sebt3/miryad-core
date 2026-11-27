@@ -334,7 +334,7 @@ fn rejouer_si_passager(err: &WorkflowError) -> Result<(), JobUnavailable> {
 /// `DbErr::Type`, `DbErr::TryIntoErr` (`Must`, amendement 2026-11-26) — plutôt qu'un incident de
 /// connexion ou de requête ?
 #[must_use]
-fn definition_illisible(err: &sea_orm::DbErr) -> bool {
+pub(crate) fn definition_illisible(err: &sea_orm::DbErr) -> bool {
     matches!(
         err,
         sea_orm::DbErr::Json(_) | sea_orm::DbErr::Type(_) | sea_orm::DbErr::TryIntoErr { .. }

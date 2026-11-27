@@ -87,8 +87,11 @@ Tasks:
       Arbitré 2026-11-27 (développeur principal) : inscrit, voir la case C2-7.
       Ratifié 2026-11-27 (développeur principal) : Le validator : le filtre d'audience joue en mémoire (patron du re-filtre @scope_prefix ratifié) — le `WHERE` contractuel du point 2 ne nomme pas l'audience ; note de perf seulement (toutes les liaisons correspondantes sont chargées avant filtrage). Choix provisoire : conserver. Choix provisoire confirmé.
 
-  [ ] Lot correctif C2, case 2 (2026-11-27) : définition illisible. Tests d'abord (les `Scenario` « une définition illisible est une liaison cassée » et « une panne à la lecture de la définition fait réessayer »), puis ./consumer.rs. La classification est celle
+  [x] Lot correctif C2, case 2 (2026-11-27) : définition illisible. Tests d'abord (les `Scenario` « une définition illisible est une liaison cassée » et « une panne à la lecture de la définition fait réessayer »), puis ./consumer.rs. La classification est celle
     de ./schedule.rs (`definition_illisible`), rendue `pub(crate)` et réutilisée, jamais recopiée ; ./schedule.rs est modifiable pour ce seul changement de visibilité.
+    Validé 2026-11-27 (synthèse validator PASS : @definition_illisible rendue @pub(crate) dans ./schedule.rs, visibilité seule, un seul appelant neuf et aucune copie ; illisible → @Tirage::Casse + @010 journalisé sans @DbErr dans le message, la seconde liaison tire et @handle rend @Ok(Done) ; panne de rendu → message fixe sans run ; priorité @Deferred > @Err > @Done non régressée ; batterie ciblée triggers/défaut/--all-features + clippy @-D warnings + fmt + specdd lint verts).
+    [?] Constat implementer 2026-11-27 : le test du second `Scenario` (« une panne à la lecture de la définition fait réessayer ») est vert d'emblée — le code existait déjà
+        « autre `DbErr` → `Retentable` » ; il verrouille ce comportement (la case C2-2 ne le change pas), seul le premier `Scenario` était réellement rouge (`Err` au lieu de `Ok(Done)`). A ratifier ou écarter.
   [ ] Lot correctif C2, case 3 (2026-11-27) : cadence. Après la case 2. Tests d'abord (le `Scenario` « la cadence compare des instants »), puis `echeance_cadence` dans ./consumer.rs ; le `Scenario` « la fin de run est cadencée sans rien perdre » reste vert.
 
   [ ] Lot correctif C2, case 7 (2026-11-27) : après la case 3. Tests seuls (le `Scenario` « un report prime sur un échec retentable »), dans ./consumer.rs `mod tests`. Verrou d'un comportement existant : vert d'emblée attendu ; un rouge arrête la case et pose la question.

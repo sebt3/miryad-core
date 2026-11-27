@@ -291,6 +291,16 @@ async fn tirer_liaison(
             );
             return Tirage::Casse;
         }
+        Err(err) if super::schedule::definition_illisible(&err) => {
+            // Définition illisible : échec **permanent** (`010`) — rejouer ne lira rien de mieux
+            // (`./consumer.sdd`, `Exposes` (3)(4) ; classification de `./schedule.rs`).
+            tracing::error!(
+                binding = liaison.id,
+                code = TriggersError::DefinitionUnavailable.code(),
+                "trigger binding workflow definition is unreadable"
+            );
+            return Tirage::Casse;
+        }
         Err(err) => {
             tracing::error!(binding = liaison.id, %err, "trigger binding definition query failed");
             return Tirage::Retentable;
@@ -874,6 +884,105 @@ mod tests {
                     && ligne.contains("binding=1")),
             "la liaison 1 est journalisée en 010 : {:?}",
             traces.lignes()
+        );
+    }
+
+    /// Scenario « une définition illisible est une liaison cassée » (case C2-2) : deux liaisons
+    /// correspondantes, la lecture de définition de la première rendant successivement
+    /// `DbErr::Type`, `DbErr::Json`, `DbErr::TryIntoErr` — à chaque fois la seconde est lancée,
+    /// la première est journalisée (`010`) et le rendu est `Ok(Done)` : une définition illisible
+    /// est un échec permanent — la classification est celle de `./schedule.rs`
+    /// (`definition_illisible`), réutilisée.
+    #[tokio::test]
+    async fn scenario_une_definition_illisible_est_une_liaison_cassee() {
+        let stub = StubIngress::spawn(vec![accepted(), accepted()]);
+        for (i, panne) in [
+            sea_orm::DbErr::Type("colonne steps de type inattendu".to_string()),
+            sea_orm::DbErr::Json("steps : JSON illisible".to_string()),
+            sea_orm::DbErr::TryIntoErr {
+                from: "serde_json::Value",
+                into: "DagSteps",
+                source: Arc::new(std::io::Error::other("steps : conversion impossible")),
+            },
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let db = MockDatabase::new(DbBackend::Postgres)
+                .append_query_results(vec![vec![
+                    liaison(1, "feeds.entry.created", 11),
+                    liaison(2, "feeds.entry.created", 11),
+                ]])
+                .append_query_results(vec![vec![utilisateur(11, "s-ana")]])
+                .append_query_errors(vec![panne])
+                .append_query_results(vec![vec![utilisateur(11, "s-ana")]])
+                .append_query_results(vec![vec![definition_ligne(5, 11)]])
+                .into_connection();
+            let (_garde, traces) = capturer_traces();
+            let rendu = lancer_pour_evenement(
+                &db,
+                &config_vers(&stub.url),
+                Some(&config_events_avec_audience("feeds.entry.created", vec![11])),
+                &evenement(42, "feeds.entry.created", "feed/1", json!({})),
+            )
+            .await;
+            assert_eq!(
+                rendu,
+                Ok(Delivery::Done),
+                "cas {i} : une définition illisible est un échec permanent, la remise réussit"
+            );
+            let uris: Vec<String> = stub.requetes().into_iter().map(|(_, uri, _)| uri).collect();
+            assert_eq!(
+                uris.len(),
+                i + 1,
+                "cas {i} : une seule requête de plus part : {uris:?}"
+            );
+            assert!(
+                uris.last().is_some_and(|uri| uri.contains("trg-e2-42")),
+                "cas {i} : seule la seconde liaison est lancée : {uris:?}"
+            );
+            assert!(
+                traces
+                    .lignes()
+                    .iter()
+                    .any(|(niveau, ligne)| *niveau == tracing::Level::ERROR
+                        && ligne.contains("MRD-TRIGGERS-010")
+                        && ligne.contains("binding=1")),
+                "cas {i} : la liaison 1 est journalisée en 010 : {:?}",
+                traces.lignes()
+            );
+        }
+    }
+
+    /// Scenario « une panne à la lecture de la définition fait réessayer » (case C2-2) : un
+    /// `DbErr` de connexion (non imputable au décodage) est retentable — `Err` à message fixe,
+    /// aucun run lancé.
+    #[tokio::test]
+    async fn scenario_une_panne_a_la_lecture_de_la_definition_fait_reessayer() {
+        let stub = StubIngress::spawn(vec![accepted()]);
+        let db = MockDatabase::new(DbBackend::Postgres)
+            .append_query_results(vec![vec![liaison(3, "feeds.entry.created", 11)]])
+            .append_query_results(vec![vec![utilisateur(11, "s-ana")]])
+            .append_query_errors(vec![sea_orm::DbErr::Query(sea_orm::RuntimeErr::Internal(
+                "connexion à la base perdue".to_string(),
+            ))])
+            .into_connection();
+        let rendu = lancer_pour_evenement(
+            &db,
+            &config_vers(&stub.url),
+            Some(&config_events_avec_audience("feeds.entry.created", vec![11])),
+            &evenement(42, "feeds.entry.created", "feed/1", json!({})),
+        )
+        .await;
+        assert_eq!(
+            rendu.err().as_deref(),
+            Some(ERREUR_LANCEMENT),
+            "un `DbErr` de connexion est retentable : la remise sera rejouée"
+        );
+        assert!(
+            stub.requetes().is_empty(),
+            "aucun run n'est lancé : {:?}",
+            stub.requetes()
         );
     }
 
