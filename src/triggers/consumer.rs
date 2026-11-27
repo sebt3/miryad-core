@@ -15,6 +15,7 @@ use sea_orm::EntityTrait;
 use sea_orm::Order;
 use sea_orm::QueryFilter;
 use sea_orm::QueryOrder;
+use sea_orm::entity::prelude::DateTimeUtc;
 
 use super::config::TriggersConfig;
 use super::config::current;
@@ -187,10 +188,22 @@ pub(crate) async fn lancer_pour_evenement(
     Ok(Delivery::Done)
 }
 
+/// La décision de cadence, pure (`./consumer.sdd`, `Exposes`, arbitré 2026-11-27) : l'échéance
+/// `fired_at + CADENCE_SECS` si elle est **strictement postérieure** à `now`, `None` sinon — la
+/// comparaison porte sur les instants complets, jamais sur des secondes entières tronquées : un
+/// tir à `t.999` reste caduc jusqu'à `t + 10.999`, pas seulement jusqu'à `t + 10.000`. Une
+/// addition en dépassement d'intervalle (`checked_add_signed`) rend `None` : plus loin que la
+/// fin des instants, il n'y a rien à reporter.
+pub(crate) fn echeance_cadence(fired_at: DateTimeUtc, now: DateTimeUtc) -> Option<DateTimeUtc> {
+    chrono::TimeDelta::try_seconds(CADENCE_SECS)
+        .and_then(|delta| fired_at.checked_add_signed(delta))
+        .filter(|echeance| *echeance > now)
+}
+
 /// Le service d'une liaison candidate (`Exposes` (5)) : hors cadence, le tir direct ; sous
 /// cadence (`workflow.run.finished` seulement), une ligne `./firing.rs` (liaison, événement)
-/// existante veut dire « déjà servi » — liaison ignorée ; sinon, le dernier `fired_at` de la
-/// liaison plus récent que [`CADENCE_SECS`] la reporte à `fired_at + CADENCE_SECS` ; sinon tirer,
+/// existante veut dire « déjà servi » — liaison ignorée ; sinon, [`echeance_cadence`] sur le
+/// dernier `fired_at` de la liaison peut la reporter à `fired_at + CADENCE_SECS` ; sinon tirer,
 /// et au succès (accepté ou rejoué) insérer la ligne de tir. Les autres types ne lisent ni
 /// n'écrivent cette table.
 async fn servir_liaison(
@@ -218,14 +231,8 @@ async fn servir_liaison(
         .await
     {
         Ok(Some(dernier_tir)) => {
-            let age = chrono::Utc::now()
-                .timestamp()
-                .checked_sub(dernier_tir.fired_at.timestamp());
-            let echeance = chrono::TimeDelta::try_seconds(CADENCE_SECS)
-                .and_then(|delta| dernier_tir.fired_at.checked_add_signed(delta));
-            match (age, echeance) {
-                (Some(age), Some(echeance)) if age < CADENCE_SECS => return Tirage::Reporte(echeance),
-                _ => {}
+            if let Some(echeance) = echeance_cadence(dernier_tir.fired_at, chrono::Utc::now()) {
+                return Tirage::Reporte(echeance);
             }
         }
         Ok(None) => {}
@@ -341,6 +348,7 @@ mod tests {
     use super::ERREUR_LANCEMENT;
     use super::ERREUR_SANS_CONFIGURATION;
     use super::TriggersConsumer;
+    use super::echeance_cadence;
     use super::lancer_pour_evenement;
     use crate::events::dispatch::Delivery;
     use crate::events::dispatch::EventConsumer;
@@ -1226,6 +1234,36 @@ mod tests {
         assert!(
             uris.first().is_some_and(|uri| uri.contains("trg-e2-42")),
             "la liaison 1, déjà servie pour cet événement, est ignorée : {uris:?}"
+        );
+    }
+
+    /// Scenario « la cadence compare des instants » (case C2-3) : un tir à 12:00:00.999 —
+    /// `echeance_cadence` appelée à 12:00:10.000 rend `Some(12:00:10.999)`, l'échéance
+    /// `fired_at + CADENCE_SECS` étant **strictement postérieure** à l'instant courant ; appelée à
+    /// 12:00:10.999 elle rend `None` — l'échéance n'est plus que contemporaine, la cadence est
+    /// écoulée. La comparaison porte sur les instants complets, jamais sur des secondes entières
+    /// tronquées (`./consumer.sdd`, `Exposes`).
+    #[test]
+    fn scenario_la_cadence_compare_des_instants() {
+        // Minuit de fixture (`instant_fixe`) à midi : 12:00:00 pile, auquel on ajoute les
+        // millisecondes du Scenario — le tir est à 12:00:00.999.
+        let midi = 1_763_942_400 + 43_200;
+        let tir =
+            chrono::DateTime::from_timestamp(midi, 999_000_000).expect("12:00:00.999 est un instant valide");
+        let echeance = chrono::TimeDelta::try_seconds(10).expect("10 s");
+        let a_dix_segondes_nettes =
+            chrono::DateTime::from_timestamp(midi + 10, 0).expect("12:00:10.000 est un instant valide");
+        let a_dix_segondes_et_999 = chrono::DateTime::from_timestamp(midi + 10, 999_000_000)
+            .expect("12:00:10.999 est un instant valide");
+        assert_eq!(
+            echeance_cadence(tir, a_dix_segondes_nettes),
+            Some(tir + echeance),
+            "à 12:00:10.000 l'échéance 12:00:10.999 est strictement postérieure : report"
+        );
+        assert_eq!(
+            echeance_cadence(tir, a_dix_segondes_et_999),
+            None,
+            "à 12:00:10.999 l'échéance n'est plus que contemporaine : la cadence est écoulée"
         );
     }
 
