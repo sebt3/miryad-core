@@ -5,6 +5,10 @@
 //! du module (ré-exports, service, surfaces REST/MCP) relève de la case F20 (`./mod.sdd`) et
 //! n'est pas amorcée ici.
 
+/// Service du module flux (`./config.sdd`, case F8) : la valeur que l'hôte construit une fois
+/// et passe à toutes les surfaces — base, récupérateur gardé après environnement, bornes.
+/// Aucune cellule globale, aucune requête à la construction.
+pub mod config;
 pub mod entity;
 pub mod error;
 /// Récupération HTTP sous garde réseau (`./fetch.sdd`, case F6) : la seule sortie réseau du
