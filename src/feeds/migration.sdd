@@ -32,7 +32,8 @@ Depends on:
   @sea_orm_migration.
 
 Tasks:
-  [ ] Lot 2, case F2 : tests d'abord (un par `Scenario`, SQLite en mémoire par `up`/`down` de la migration seule), puis ./migration.rs ; déclarer `pub(crate) mod migration;` et `pub(crate) use migration::migrations;` dans ./mod.rs.
+  [x] Lot 2, case F2 : tests d'abord (un par `Scenario`, SQLite en mémoire par `up`/`down` de la migration seule), puis ./migration.rs ; déclarer `pub(crate) mod migration;` et `pub(crate) use migration::migrations;` dans ./mod.rs.
+    Validé 2026-11-28 (synthèse validator PASS : une entrée @m20261129_000001_create_feeds ; @up @if_not_exists dans l'ordre, colonnes une à une dont @big_integer pour @entries.id/@entry_id contre @integer ailleurs, zéro défaut serveur ; sept index aux noms exacts, @PK composée (@user_id, @entry_id) à l'idiomatisme @triggers ; @down ordre inverse sans @IF @EXISTS rejouable ; aucune FK ; les trois @Scenario nommés — quatre doublons réellement refusés dont @url_hash avec URLs distinctes, trente colonnes sondées ; extraction d'une fonction par table pour @too_many_lines sans @allow, SQL mot pour mot le @Must ; les deux @allows commentés F3 requis empiriquement (précédent @N2→@N3), à retirer en F3 ; rc=101 sans @FAILED de l'implementer non reproductible sur deux rejeux complets, qualifié artefact de pipeline ou flake @closed_port tracé ; batterie ciblée + fmt + @specdd lint rc 0).
 
 Done when:
   Les `Scenario` sont verts sur `feeds` et `--all-features`.
