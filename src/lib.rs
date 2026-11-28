@@ -114,6 +114,7 @@
 //! | `dashboards` | Backend de tableaux de bord : registre de widgets, définitions déclaratives, résolution et export TypeScript — **aucun** rendu, aucune route (à l'hôte) ; service de widget scripté avec `lymaille` ; hors défaut, implique `db` | `jsonschema`, `ts-rs` |
 //! | `events` | Journal d'événements : boîte d'envoi `emit` transactionnelle et dispatcher vers les consommateurs — **aucune** route, aucune surface montée ; hors défaut, implique `workflow` (donc `db`) | aucune de plus (via `workflow`) |
 //! | `triggers` | Déclencheurs de workflow : liaisons paramétrées par horaire ou par événement, réveillées par l'objet périodique de `workflow`, consommées via le journal d'événements ; hors défaut, implique `events` (donc `workflow` et `db`) | aucune de plus (via `events`) |
+//! | `notifications` | Boîte de réception : notifications créées à la remise des événements, lecture groupée, marquage, coupures, purge par l'objet périodique de `workflow` ; surfaces REST et MCP fournies par la crate ; hors défaut, implique `events` (donc `workflow` et `db`) | aucune de plus (via `events`) |
 //!
 //! Voir aussi la bibliothèque [`dsd/`](https://github.com/sebt3/miryad-core/tree/main/dsd) : le Domain
 //! [`miryad-core`](https://github.com/sebt3/miryad-core/blob/main/dsd/miryad-core.md) et une Solution par
@@ -548,6 +549,70 @@ mod tests {
         );
     }
 
+    /// Scénario verrouillé : « surface sous notifications » (`./lib.sdd`, amendement
+    /// 2026-11-27). Sous `--no-default-features --features notifications` (qui implique
+    /// `events`, donc `workflow` et `db`, dans `[features]`), le module gate résout par les
+    /// chemins plats `miryad_core::notifications::…` — types en position `Option`, items de
+    /// fonction référencés sans appel — et la doc de crate honore le paragraphe amendé du
+    /// `Must` : le tableau nomme la feature `notifications` hors `default`, impliquant
+    /// `events`, et le `///` de la déclaration porte la même implication.
+    #[cfg(feature = "notifications")]
+    #[test]
+    fn notifications_gated_surface() {
+        fn witness(
+            _: Option<crate::notifications::NotificationsError>,
+            _: Option<crate::notifications::NotificationsFailure>,
+            _: Option<crate::notifications::NotificationsConsumer>,
+            _: Option<crate::notifications::NotificationsJob>,
+        ) {
+        }
+        witness(None, None, None, None);
+        std::hint::black_box(crate::notifications::start_notifications);
+        let lib = crate_source();
+        let doc = crate_doc_block(lib);
+        let notifications_row = doc
+            .lines()
+            .find(|line| line.trim_start().starts_with("//! | `notifications`"))
+            .expect(
+                "le tableau des features de la doc de crate doit nommer `notifications` \
+                 (`Must` de `./lib.sdd`, amendement 2026-11-27)",
+            );
+        assert!(
+            notifications_row.contains("hors défaut") && notifications_row.contains("implique `events`"),
+            "la ligne `notifications` doit dire la feature hors défaut et impliquant `events` : \
+             `{notifications_row}`"
+        );
+        let decl_at = lib
+            .find("pub mod notifications;")
+            .expect("`pub mod notifications` est déclaré à la racine");
+        // Même collecte que `events_gated_surface` : saut des lignes d'attribut avant le bloc
+        // `///`, garde anti-vacuité.
+        let mod_doc: String = lib[..decl_at]
+            .lines()
+            .rev()
+            .skip_while(|line| {
+                let trimmed = line.trim_start();
+                trimmed.is_empty() || trimmed.starts_with("#[")
+            })
+            .take_while(|line| line.trim_start().starts_with("///"))
+            .map(str::trim)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            !mod_doc.is_empty(),
+            "la collecte du `///` de `pub mod notifications` doit trouver un bloc de doc non \
+             vide (garde anti-vacuité) : `{mod_doc}`"
+        );
+        assert!(
+            mod_doc.contains("implique `events`"),
+            "le `///` de `pub mod notifications` doit dire l'implication de `events` (`Must` \
+             de `./lib.sdd`, amendement 2026-11-27) : `{mod_doc}`"
+        );
+    }
+
     // Les six tests de contrat documentaire (`test_lint_exemption_alignment`,
     // `query_doc_matches_reality`, `hook_error_doc`, `doc_links_feature_stable`,
     // `documented_paths_resolve`, `bin_target_unaffected`) comparent le contrat racine au source
@@ -897,7 +962,7 @@ mod tests {
     /// modules toujours compilés par témoins de types, `workflow` par ses quatre items promis,
     /// `frontend` et `mcp` par l'item de leur routeur sous bornes, jamais appelé ; `dashboards`,
     /// `events` et `triggers` s'y ajoutent depuis l'amendement 2026-11-24 par des témoins de
-    /// leurs modules gates.
+    /// leurs modules gates, `notifications` depuis l'amendement 2026-11-27.
     #[cfg(all(feature = "static-frontend", feature = "mcp", feature = "workflow"))]
     #[test]
     fn all_features_surface() {
@@ -948,6 +1013,14 @@ mod tests {
             _: Option<crate::triggers::InternalBinding>,
         ) {
         }
+        // Amendement 2026-11-27 (`notifications`) : même contrat pour le module gated de
+        // plus — témoins de types, jamais instanciés.
+        #[cfg(feature = "notifications")]
+        fn witness_notifications(
+            _: Option<crate::notifications::NotificationsError>,
+            _: Option<crate::notifications::NotificationsConsumer>,
+        ) {
+        }
         witness(None, None, None, None);
         witness_always(None, None, None, None);
         witness_workflow(None, None, None, None);
@@ -957,6 +1030,8 @@ mod tests {
         witness_events(None, None);
         #[cfg(feature = "triggers")]
         witness_triggers(None, None);
+        #[cfg(feature = "notifications")]
+        witness_notifications(None, None);
     }
 
     /// Scénario verrouillé : « l'exécutable miryad reste hors de l'exemption racine »

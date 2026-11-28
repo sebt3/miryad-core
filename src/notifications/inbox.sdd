@@ -48,6 +48,7 @@ Tasks:
     Validé 2026-11-28 (synthèse validator PASS : @mark_read — un @UPDATE garde @read_at @IS @NULL (non-réécriture structurelle), idempotence prouvée par relecture entre les deux appels, @id absent ou bien d'autrui sur le @MÊME chemin vers @Invalid(@NotFound) sans oracle d'existence ; @mark_group_read/@mark_all_read — un @UPDATE chacun, @WHERE borné @user_id/@kind/@scope/@id <= @up_to, @rows_affected rendu, la récente au-delà de la borne intacte ; les quatre @Scenario de marquage verts nommément, autrui complété des deux moitiés ; durcissement N7 réel — la lue est la plus récente, @latest_id distinct du @MAX global, le [?] de N7 est clos ; batterie ciblée notifications + complet + fmt + @specdd lint verts, passe fraîche après @cargo clean -p à 0 warning).
     [?] Le validator : source de l'horodatage de @read_at — @chrono::Utc::now() interne (tout un lot partage le même tampon), la spec ne contracte aucune valeur d'horloge et le contrat observable est tenu. Choix provisoire : @now() interne ; options si un jour contracté : horloge injectable ou paramètre @DateTimeUtc aligné sur @created_at posé par l'appelant.
     [?] Le validator : cosmétique — src/notifications/mod.rs:11 dit encore « le marquage est la case N8 » ; hors @Owns de N8, ressaisir à la prochaine tâche possédant ./mod.rs (N13).
+      Soldé 2026-11-28 par la case N13 (mod.rs ressaisi au contrat définitif, doc « Lecture groupée, compteurs et marquage », vérifié par le validator).
 
 Done when:
   Les `Scenario` sont verts sur `notifications` et `--all-features`.
