@@ -35,7 +35,10 @@ Depends on:
   ./error.sdd, @feed_rs, @sha2, @hex.
 
 Tasks:
-  [ ] Lot 2, case F7 : tests d'abord (documents en littéral), puis ./parse.rs ; déclarer `mod parse;` dans ./mod.rs. Si l'API de `feed-rs` ne permet pas un `Must`, STOP et question.
+  [x] Lot 2, case F7 : tests d'abord (documents en littéral), puis ./parse.rs ; déclarer `mod parse;` dans ./mod.rs. Si l'API de `feed-rs` ne permet pas un `Must`, STOP et question.
+    Validé 2026-11-28 (synthèse validator PASS : @API @feed-rs @3.1.0 vérifiée au @source pour les cinq points — @id_generator ne noie jamais un @guid existant (@assign_missing_ids ne remplit que @is_empty), @base_uri, @sanitize au @source (@Text::sanitize sauf @text/plain, @Content::sanitize seulement @text/html/@application/xhtml+xml), types de @content, @links avec @rel ; @sha2/@hex déjà dans le graphe par @db, @git diff @Cargo.toml @vide ; identité @SHA-256 hex @64 aux trois branches et séparateurs nuls, sans horloge ni aléa ; @javascript: → @None, titre @2000→1024 @octets sur frontière (@is_char_boundary) ; @content:encoded RSS @text/html gardé et assaini au @source ; les six @Scenario nommément sur @feeds et @--all-features, @mod parse; avec @allow commenté F10 ; conversion @jiff→@chrono par méthodes seules, zéro dépendance nouvelle ; batterie ciblée + fmt + @specdd lint rc 0).
+    [?] Le validator : l'identité @content: est assise sur les valeurs RENDUES et BORNÉES (titre à 1024 octets) — déterministe et cohérent avec le stockage, mais deux entrées dont les titres ne diffèrent qu'au-delà de @1024 octets partageraient leur identité et fusionneraient à la dédup. Choix provisoire : base rendue et bornée ; trancher si la base brute est préférée.
+    [?] Le validator, dette de test non tracée : le repli de frontière de @borner (coupe hors frontière réelle) n'est pas mordu — le titre de test tombe pile à @1024 (@pair). Choix provisoire : branche correcte à la lecture ; mordre à l'occasion si le fichier est ouvert pour autre chose.
 
 Done when:
   Les `Scenario` sont verts sur `feeds` et `--all-features`.

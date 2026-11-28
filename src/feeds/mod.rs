@@ -17,6 +17,12 @@ mod fetch;
 /// Migration interne du module (`./migration.sdd`), à assembler par `/src/migration/mod.rs`
 /// (case F3). Jamais `pub`.
 pub(crate) mod migration;
+/// Analyse des documents de flux (`./parse.sdd`, case F7) : octets bruts vers entrées bornées,
+/// assainies, à identité stable. Module privé ; son appelant est `./ingest.rs` (case F10).
+// allow(dead_code) — appelant : ./ingest.rs (case F10), casier ultérieur du lot ;
+// ./parse.rs n'a pas d'appelant avant lui (`./parse.sdd`, Tasks).
+#[allow(dead_code)]
+mod parse;
 /// Règles pures de la garde réseau (`./policy.sdd`, case F5) : URL, adresses, plafonds,
 /// environnement. Appliquées par `./fetch.rs` (case F6).
 pub mod policy;
