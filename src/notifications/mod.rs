@@ -2,6 +2,8 @@
 //! `workflow` et `db`) — périmètre de la case N1 du lot 2 : les erreurs seules (`./error.sdd`) ;
 //! le reste de la surface relève des specs sœurs. Voir `dsd/miryad-core/notifications.md`.
 
+/// Consommateur `notifications` du journal d'événements (`./consumer.sdd`).
+pub mod consumer;
 /// Entité de la table `miryad_notifications` (`./entity.sdd`).
 pub mod entity;
 /// Erreurs `MRD-NOTIFICATIONS-NNN` du module (`./error.sdd`).

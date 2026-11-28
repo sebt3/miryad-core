@@ -33,9 +33,6 @@ impl ActiveModelBehavior for ActiveModel {}
 /// Dit si la coupure (`mute_kind`, `mute_scope`) couvre l'événement (`kind`, `scope`)
 /// (`./mute.sdd`) : les types sont égaux **et** `scope_covers(mute_scope, scope)` — la règle
 /// de portée de `../events/model.rs`, appelée, jamais recopiée.
-// Case N5 (2026-11-28, ./mute.sdd) : appelant de production à la case N6 (./consumer.sdd) ;
-// sans lui, cet item est mort sous le graphe `notifications` seul — allow retiré par N6.
-#[allow(dead_code)]
 pub(crate) fn covers(mute_kind: &str, mute_scope: &str, kind: &str, scope: &str) -> bool {
     mute_kind == kind && crate::events::model::scope_covers(mute_scope, scope)
 }
