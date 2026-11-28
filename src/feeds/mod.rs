@@ -5,6 +5,7 @@
 //! du module (ré-exports, service, surfaces REST/MCP) relève de la case F20 (`./mod.sdd`) et
 //! n'est pas amorcée ici.
 
+pub mod entity;
 pub mod error;
 /// Migration interne du module (`./migration.sdd`), à assembler par `/src/migration/mod.rs`
 /// (case F3). Jamais `pub`.

@@ -27,7 +27,8 @@ Depends on:
   ./migration.sdd, @sea_orm.
 
 Tasks:
-  [ ] Lot 2, case F4 : tests d'abord (SQLite migré), puis ./entity.rs ; déclarer `pub mod entity;` dans ./mod.rs.
+  [x] Lot 2, case F4 : tests d'abord (SQLite migré), puis ./entity.rs ; déclarer `pub mod entity;` dans ./mod.rs.
+    Validé 2026-11-28 (synthèse validator PASS : mapping une-à-un des quatre tables, @id @i32 sauf @entry.id et @state.entry_id @i64, @Relation vide ×4, aucune logique ; @state en @PK composée sans @auto_increment au patron @delivery.rs, exercée par le test ; @Debug manuel de @feed::Model — onze @field dont @url « <redacted> », morsure prouvée (le dérivé rougit les assertions) ; les deux @Scenario nommément — nullables renseignés et absents par table, absence jeton + hôte assertée ; @Must not grep vide ; @pub mod entity; à la place alphabétique ; batterie ciblée + fmt + @specdd lint rc 0).
 
 Done when:
   Les `Scenario` sont verts sur `feeds` et `--all-features`.
