@@ -30,7 +30,8 @@ Depends on:
   /src/workflow/periodic.sdd, /src/workflow/client.sdd, ./entity.sdd, ./error.sdd, @sea_orm, @chrono, @async_trait, @tracing.
 
 Tasks:
-  [ ] Lot 2, case N10 : tests d'abord (SQLite migré, ingress factice pour `start_notifications`), puis ./purge.rs ; déclarer `pub mod purge;` dans ./mod.rs.
+  [x] Lot 2, case N10 : tests d'abord (SQLite migré, ingress factice pour `start_notifications`), puis ./purge.rs ; déclarer `pub mod purge;` dans ./mod.rs.
+    Validé 2026-11-28 (synthèse validator PASS : @NotificationsLimits @Default aux trois valeurs exactes ; @new @004 sur tout l'espace représentable (le @u64 de @purge_interval_secs rend le négatif structurellement impossible — les zéros le couvrent) ; @prefix/@interval au contrat ; @purge_notifications deux @DELETE bornés, @saturating_add, échéance non calculable @Ok(0) avant tout @DELETE (@checked_sub_signed, pas de route) ; @tick toujours @Ok (@debug/@error) ; @start_notifications corps unique vers @start_periodic, « Replanifier elle-même » respecté ; les cinq @Scenario verts nommément sur @notifications et @--all-features ; batterie ciblée + fmt + @specdd lint verts).
 
 Done when:
   Les `Scenario` sont verts sur `notifications` et `--all-features`. La chaîne réelle sur Restate est couverte par les bancs de /src/workflow/periodic.sdd.

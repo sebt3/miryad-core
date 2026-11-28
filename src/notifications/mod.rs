@@ -17,4 +17,6 @@ pub(crate) mod migration;
 pub mod mute;
 /// Gestion des coupures et catalogue des types notifiables (`./preferences.sdd`).
 pub mod preferences;
+/// Purge de rétention et tâche périodique du module (`./purge.sdd`).
+pub mod purge;
 pub(crate) use migration::migrations;
