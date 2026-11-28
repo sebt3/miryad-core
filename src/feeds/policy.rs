@@ -207,10 +207,7 @@ fn parse_uint<T: std::str::FromStr>(raw: &OsString, name: &'static str) -> Resul
 
 /// Normalise une URL de flux (`./policy.sdd`, `Must`) : schéma `http` ou `https`, hôte présent,
 /// ni nom d'utilisateur ni mot de passe, forme normalisée de 2048 octets au plus ; le fragment
-/// est retiré, le chemin et la requête intacts.
-// allow(dead_code) — appelant : ./fetch.rs (case F6, ./fetch.sdd) ; sans appelant avant cette
-// case.
-#[allow(dead_code)]
+/// est retiré, le chemin et la requête intacts. Appelant : `./fetch.rs` (case F6).
 pub(crate) fn normalize_url(raw: &str) -> Result<reqwest::Url, FeedsError> {
     let mut url = reqwest::Url::parse(raw).map_err(|_| FeedsError::InvalidUrl)?;
     let scheme = url.scheme();
@@ -236,9 +233,7 @@ pub(crate) fn normalize_url(raw: &str) -> Result<reqwest::Url, FeedsError> {
 /// Une adresse IPv4 portée par `::ffff:0:0/96` est d'abord ramenée à l'IPv4, pour les quatre
 /// étapes. Les formes `64:ff9b::/96` et `2002::/16` ne sont **pas** ramenées aux étapes 1 à 3 :
 /// leur IPv4 embarquée n'intervient qu'à l'étape 4, pour le seul verdict de publicité.
-// allow(dead_code) — appelant : ./fetch.rs (case F6, ./fetch.sdd) ; sans appelant avant cette
-// case.
-#[allow(dead_code)]
+/// Appelant : `./fetch.rs` (case F6).
 pub(crate) fn address_allowed(policy: &FeedsNetPolicy, host: &str, address: IpAddr) -> bool {
     let address = collapse_mapped(address);
     // 1 — deny l'emporte sur toute autorisation.

@@ -7,6 +7,13 @@
 
 pub mod entity;
 pub mod error;
+/// Récupération HTTP sous garde réseau (`./fetch.sdd`, case F6) : la seule sortie réseau du
+/// module. Module privé ; ses items `pub(crate)` restent atteignables par les enfants de
+/// `feeds` (`ingest`, case F10 ; step de poll, case F14).
+// allow(dead_code) — appelants : ./ingest.rs (case F10) et le step de poll (case F14),
+// casiers ultérieurs du lot ; ./fetch.rs n'a pas d'appelant avant eux (`./fetch.sdd`, Tasks).
+#[allow(dead_code)]
+mod fetch;
 /// Migration interne du module (`./migration.sdd`), à assembler par `/src/migration/mod.rs`
 /// (case F3). Jamais `pub`.
 pub(crate) mod migration;
