@@ -5,6 +5,9 @@
 //! du module (ré-exports, service, surfaces REST/MCP) relève de la case F20 (`./mod.sdd`) et
 //! n'est pas amorcée ici.
 
+/// Événement « nouvelle entrée » et sa règle d'audience (`./audience.sdd`, case F9) : type
+/// `feeds.entry.created`, portée `feeds/{id}`, abonnés courants du flux.
+pub mod audience;
 /// Service du module flux (`./config.sdd`, case F8) : la valeur que l'hôte construit une fois
 /// et passe à toutes les surfaces — base, récupérateur gardé après environnement, bornes.
 /// Aucune cellule globale, aucune requête à la construction.

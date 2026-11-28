@@ -31,7 +31,9 @@ Depends on:
   ../events/audience.sdd, ../events/config.sdd, ./entity.sdd, @sea_orm, @async_trait.
 
 Tasks:
-  [ ] Lot 2, case F9 : tests d'abord (SQLite migré), puis ./audience.rs ; déclarer `pub mod audience;` dans ./mod.rs.
+  [x] Lot 2, case F9 : tests d'abord (SQLite migré), puis ./audience.rs ; déclarer `pub mod audience;` dans ./mod.rs.
+    Validé 2026-11-28 (synthèse validator PASS : parser gardé de la portée sans @unwrap — @0/@01/@+1/@-1/@feeds/1/x/@débordement → liste vide avant tout accès base, double preuve @MockDatabase file vide + @into_transaction_log vide sur les sept portées, vert-sur-stub accepté sans morsure supplémentaire (le garde relâché ferait échouer l'appel lui-même, patron @events/audience.rs) ; @members ne lit que @event.scope, sentinelle de @payload inaccessible, aucun admin ni @miryad_users ; désabonnement réel @rows_affected @1 asserté ; @register_with_audience vérifié par @audience(…).@is_some() puis @MRD-EVENTS-007 ; @mod.rs trois lignes, doc de @config intacte ; batterie ciblée + fmt + @specdd lint rc 0).
+    [?] Le validator : la description littérale « @New @entry @in @a @subscribed @feed » est au code mais n'est assertée dans aucun test — un refacto pourrait la dériver sans rouge. Choix provisoire : rien ici (le @Then du @Scenario @3 ne l'exige pas) ; recommandation : l'asserter au catalogue @notifiable ou à la case d'assemblage F20.
 
 Done when:
   Les `Scenario` sont verts sur `feeds` et `--all-features`.
