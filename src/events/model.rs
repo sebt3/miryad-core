@@ -95,9 +95,10 @@ pub fn validate_payload(payload: &Value, max_bytes: usize) -> Result<(), EventsE
 /// DSD `triggers#DEC-8`) : vrai si `filter` est vide, égal à `scope`, ou si `scope` commence
 /// par `filter` suivi de `/` — comparaison littérale, sans normalisation : `feeds/` ne couvre
 /// pas `feeds/1`.
-// Case S1 (2026-11-27, ./model.sdd) : sans l'appelant `triggers` (et `notifications` à la
-// case N5), cette fonction n'a pas d'usage en production sous les autres graphes.
-#[cfg_attr(not(feature = "triggers"), allow(dead_code))]
+// Case S1 (2026-11-27, ./model.sdd) : sans appelant sous `triggers` (../triggers/consumer.rs)
+// ni sous `notifications` (../notifications/mute.rs, case N5 du 2026-11-28), cette fonction
+// n'a pas d'usage en production sous les autres graphes.
+#[cfg_attr(not(any(feature = "triggers", feature = "notifications")), allow(dead_code))]
 pub(crate) fn scope_covers(filter: &str, scope: &str) -> bool {
     filter.is_empty()
         || filter == scope

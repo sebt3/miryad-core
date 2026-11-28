@@ -9,4 +9,6 @@ pub mod error;
 /// Migration interne du module (`./migration.sdd`), assemblée par `/src/migration/mod.rs`
 /// à la case N3 du lot 2.
 pub(crate) mod migration;
+/// Entité de la table `miryad_notification_mutes` et règle de coupure (`./mute.sdd`).
+pub mod mute;
 pub(crate) use migration::migrations;
