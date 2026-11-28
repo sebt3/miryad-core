@@ -15,4 +15,6 @@ pub mod inbox;
 pub(crate) mod migration;
 /// Entité de la table `miryad_notification_mutes` et règle de coupure (`./mute.sdd`).
 pub mod mute;
+/// Gestion des coupures et catalogue des types notifiables (`./preferences.sdd`).
+pub mod preferences;
 pub(crate) use migration::migrations;
