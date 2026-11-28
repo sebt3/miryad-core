@@ -1,13 +1,12 @@
 //! Lecture groupée et compteurs de l'inbox (feature `notifications`) — contrat porté par
-//! `./inbox.sdd` (lot 2, case N7).
+//! `./inbox.sdd` (lot 2, cases N7 et N8).
 //!
 //! Ce que l'utilisateur voit de ses notifications (DSD `miryad-core/notifications`, `FR-1`,
 //! `FR-4`, `FR-6`, `DEC-1`) : les fonctions que `./rest.sdd` et `./mcp.sdd` exposent à
-//! l'identique. Le marquage — `mark_read`, `mark_group_read` et `mark_all_read` — est la case
-//! N8 et n'est pas déclaré ici.
-//!
-//! Le regroupement et la pagination se font **en base** (`Must not` de ./inbox.sdd) : jamais
-//! charger toutes les lignes d'un utilisateur pour les regrouper en mémoire.
+//! l'identique. Le regroupement, la pagination et le marquage — `mark_read`,
+//! `mark_group_read` et `mark_all_read` (case N8) — se font **en base** (`Must not` de
+//! ./inbox.sdd) : jamais charger toutes les lignes d'un utilisateur pour les regrouper en
+//! mémoire.
 
 use sea_orm::entity::prelude::*;
 use sea_orm::sea_query::{Alias, Asterisk, Condition, Expr, Order, Query, SelectStatement, SimpleExpr};
@@ -16,7 +15,7 @@ use sea_orm::{ExprTrait, QueryOrder};
 use serde::Serialize;
 
 use super::entity;
-use super::error::NotificationsFailure;
+use super::error::{NotificationsError, NotificationsFailure};
 use crate::query::{PagedResult, Pagination};
 
 /// Table lue par les requêtes agrégées de ce module — celle de ./entity.rs, lue en SQL cru
@@ -260,6 +259,89 @@ pub async fn counts(
     })
 }
 
+/// Marks the notification `id` of `user_id` read: one `UPDATE` sets `read_at` only while it is
+/// absent (./inbox.sdd `Must`), so a second call succeeds without rewriting it. An `id` that is
+/// absent or belongs to another user yields [`NotificationsError::NotFound`] (`003`), without
+/// distinction. The existence check is a `SELECT` run only when the `UPDATE` changed nothing.
+///
+/// # Errors
+///
+/// [`NotificationsFailure::Invalid`] (`MRD-NOTIFICATIONS-003`) when the row is unreachable for
+/// this recipient; [`NotificationsFailure::Db`] on any database error.
+pub async fn mark_read(db: &DatabaseConnection, user_id: i32, id: i64) -> Result<(), NotificationsFailure> {
+    let resultat = entity::Entity::update_many()
+        .col_expr(entity::Column::ReadAt, Expr::value(Some(chrono::Utc::now())))
+        .filter(entity::Column::UserId.eq(user_id))
+        .filter(entity::Column::Id.eq(id))
+        .filter(entity::Column::ReadAt.is_null())
+        .exec(db)
+        .await?;
+    if resultat.rows_affected == 0 {
+        // Two cases left: the row is already read (idempotent success, nothing rewritten), or
+        // it is unreachable for this recipient — absent or someone else's, without distinction.
+        let existante = entity::Entity::find_by_id(id)
+            .filter(entity::Column::UserId.eq(user_id))
+            .one(db)
+            .await?;
+        if existante.is_none() {
+            return Err(NotificationsError::NotFound.into());
+        }
+    }
+    Ok(())
+}
+
+/// Marks every unread notification of the (`kind`, `scope`) group of `user_id` whose `id` is at
+/// most `up_to` (./inbox.sdd `Must`): one `UPDATE` in the database, returning the number of rows
+/// marked. A more recent notification of the group stays unread; another group is untouched.
+///
+/// # Errors
+///
+/// [`NotificationsFailure::Db`] on any database error.
+pub async fn mark_group_read(
+    db: &DatabaseConnection,
+    user_id: i32,
+    kind: &str,
+    scope: &str,
+    up_to: i64,
+) -> Result<u64, NotificationsFailure> {
+    let condition = Condition::all()
+        .add(entity::Column::UserId.eq(user_id))
+        .add(entity::Column::Kind.eq(kind))
+        .add(entity::Column::Scope.eq(scope))
+        .add(entity::Column::ReadAt.is_null())
+        .add(entity::Column::Id.lte(up_to));
+    let resultat = entity::Entity::update_many()
+        .col_expr(entity::Column::ReadAt, Expr::value(Some(chrono::Utc::now())))
+        .filter(condition)
+        .exec(db)
+        .await?;
+    Ok(resultat.rows_affected)
+}
+
+/// Marks every unread notification of `user_id` whose `id` is at most `up_to` (./inbox.sdd
+/// `Must`): one `UPDATE` in the database, returning the number of rows marked, under the same
+/// bound as [`mark_group_read`] — a more recent notification stays unread.
+///
+/// # Errors
+///
+/// [`NotificationsFailure::Db`] on any database error.
+pub async fn mark_all_read(
+    db: &DatabaseConnection,
+    user_id: i32,
+    up_to: i64,
+) -> Result<u64, NotificationsFailure> {
+    let condition = Condition::all()
+        .add(entity::Column::UserId.eq(user_id))
+        .add(entity::Column::ReadAt.is_null())
+        .add(entity::Column::Id.lte(up_to));
+    let resultat = entity::Entity::update_many()
+        .col_expr(entity::Column::ReadAt, Expr::value(Some(chrono::Utc::now())))
+        .filter(condition)
+        .exec(db)
+        .await?;
+    Ok(resultat.rows_affected)
+}
+
 /// Groupe de notifications de même couple (`kind`, `scope`) — `Exposes` de ./inbox.sdd.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct NotificationGroup {
@@ -321,15 +403,18 @@ pub struct NotificationCounts {
 
 #[cfg(test)]
 mod tests {
-    use super::{counts, list_groups, list_items};
+    use super::{counts, list_groups, list_items, mark_all_read, mark_group_read, mark_read};
     use crate::migration::Migrator;
+    use crate::notifications::entity;
     use crate::notifications::entity::ActiveModel;
+    use crate::notifications::error::{NotificationsError, NotificationsFailure};
     use crate::query::Pagination;
     use sea_orm::ActiveModelTrait as _;
     use sea_orm::ActiveValue::{NotSet, Set};
     use sea_orm::ConnectOptions;
     use sea_orm::Database;
     use sea_orm::DatabaseConnection;
+    use sea_orm::EntityTrait as _;
     use sea_orm_migration::MigratorTrait as _;
 
     // ── Banc ─────────────────────────────────────────────────────────────────────────
@@ -391,6 +476,27 @@ mod tests {
         modele.id
     }
 
+    /// Relit le `read_at` de la notification d'`id` par l'entité ./entity.rs (banc de test).
+    async fn lu_de_la_ligne(db: &DatabaseConnection, id: i64) -> Option<chrono::DateTime<chrono::Utc>> {
+        entity::Entity::find_by_id(id)
+            .one(db)
+            .await
+            .expect("la relecture de la notification réussit")
+            .expect("la ligne insérée est relue")
+            .read_at
+    }
+
+    /// Vérifie qu'une opération de marquage a rendu `NotFound` (`003`), la variante exacte,
+    /// sans distinction d'absence et de bien d'autrui (`Must` de ./inbox.sdd).
+    fn assert_not_found(resultat: Result<(), NotificationsFailure>, contexte: &str) {
+        match resultat {
+            Err(NotificationsFailure::Invalid(NotificationsError::NotFound)) => {}
+            autre => {
+                panic!("le marquage doit rendre NotFound (MRD-NOTIFICATIONS-003) — {contexte} : {autre:?}")
+            }
+        }
+    }
+
     /// Scenario « douze faits semblables font un groupe de douze » : douze non lues d'ana de
     /// même type et portée `feed/1`, puis une non lue plus récente de portée `feed/2`.
     /// `list_groups` sans les lues rend deux groupes, le plus récent d'abord, le second de
@@ -432,15 +538,23 @@ mod tests {
     }
 
     /// Scenario « les lues n'apparaissent que sur demande » : un groupe `a` de trois dont une
-    /// lue, et un groupe `b` entièrement lu d'une ligne. Sans les lues : un seul groupe de
-    /// `count` 2 et `unread` 2. Avec : deux groupes, `count` 3 et 1, `unread` 2 et 0.
+    /// lue, et un groupe `b` entièrement lu d'une ligne. La lue de `a` est la plus récente du
+    /// groupe, marquée par `mark_read` (case N8) : `latest_id` « dans la sélection » n'est plus
+    /// confondable avec un `MAX(id)` global, sans le filtre de lecture. Sans les lues : un seul
+    /// groupe de `count` 2 et `unread` 2, de `latest_id` le deuxième `id`. Avec : deux groupes,
+    /// `count` 3 et 1, `unread` 2 et 0, et le `latest_id` de `a` est la lue la plus récente.
     #[tokio::test]
     async fn les_lues_n_apparaissent_que_sur_demande() {
         let db = db_migree().await;
         notifier(&db, ANA, "a", 1, false).await;
-        notifier(&db, ANA, "a", 2, true).await;
+        let id_deuxieme = notifier(&db, ANA, "a", 2, false).await;
         let id_troisieme = notifier(&db, ANA, "a", 3, false).await;
         let id_groupe_b = notifier(&db, ANA, "b", 4, true).await;
+        // Durcissement N8 : la lue est ici la ligne la plus récente du groupe `a` — un
+        // `MAX(id)` sans le filtre de lecture serait visible à la première phase.
+        mark_read(&db, ANA, id_troisieme)
+            .await
+            .expect("la plus récente du groupe a est marquée lue par mark_read");
         let sans = list_groups(&db, ANA, false, Pagination::from_raw(None, None))
             .await
             .expect("list_groups sans les lues réussit");
@@ -451,8 +565,8 @@ mod tests {
         assert_eq!(groupe_a.count, 2, "`count` compte la sélection des non lues");
         assert_eq!(groupe_a.unread, 2);
         assert_eq!(
-            groupe_a.latest_id, id_troisieme,
-            "`latest_id` est le plus grand id de la sélection, la lue exclue"
+            groupe_a.latest_id, id_deuxieme,
+            "`latest_id` est le plus grand id de la sélection : la lue la plus récente est exclue, le `MAX(id)` global ne doit pas être rendu"
         );
         let avec = list_groups(&db, ANA, true, Pagination::from_raw(None, None))
             .await
@@ -485,7 +599,7 @@ mod tests {
         );
         assert_eq!(
             groupe_a.latest_id, id_troisieme,
-            "sélection inclue, `latest_id` est 3"
+            "sélection inclue, `latest_id` est la lue la plus récente du groupe"
         );
         assert_eq!(groupe_b.latest_id, id_groupe_b);
     }
@@ -561,16 +675,15 @@ mod tests {
         assert_eq!(compte.unread_groups, 2, "deux groupes ont des non lues");
     }
 
-    /// Scenario « personne ne voit ni ne marque le bien d'autrui », moitié LECTURE (la moitié
-    /// marquage — `mark_read`, `mark_group_read`, `mark_all_read` et la vérification que la
-    /// ligne de ben reste non lue après marquage par ana — est la case N8) : ben a une non
-    /// lue et une lue ; ana, par `list_groups` (avec et sans les lues), `list_items` (avec les
-    /// lues) et `counts`, ne voit rien, et le compteur de ben confirme que ses lignes sont
-    /// bien là.
+    /// Scenario « personne ne voit ni ne marque le bien d'autrui » (entier, moitiés lecture et
+    /// marquage) : ben a une non lue et une lue. Par `list_groups` (avec et sans les lues),
+    /// `list_items` (avec les lues) et `counts`, ana ne voit rien ; par `mark_read` elle reçoit
+    /// `NotFound` sans distinction, par `mark_group_read` et `mark_all_read` elle marque zéro,
+    /// et la ligne de ben reste non lue.
     #[tokio::test]
-    async fn personne_ne_voit_le_bien_d_autrui() {
+    async fn personne_ne_voit_ni_ne_marque_le_bien_d_autrui() {
         let db = db_migree().await;
-        notifier(&db, BEN, "doc/9", 1, false).await;
+        let id_de_ben = notifier(&db, BEN, "doc/9", 1, false).await;
         notifier(&db, BEN, "doc/9", 2, true).await;
         let groupes = list_groups(&db, ANA, false, Pagination::from_raw(None, None))
             .await
@@ -599,11 +712,154 @@ mod tests {
             },
             "compteurs nuls pour ana"
         );
-        // Sanity du banc : les lignes de ben existent et sont non lues — sinon les
-        // assertions ci-dessus ne prouveraient rien. La vérification « reste non lue »
-        // après marquage est la case N8.
+        // Sanity du banc : les lignes de ben existent et sont non lues — sinon les assertions
+        // ci-dessus ne prouveraient rien.
         let compte_ben = counts(&db, BEN).await.expect("counts de ben réussit");
         assert_eq!(compte_ben.unread, 1, "la non lue de ben est bien là");
         assert_eq!(compte_ben.unread_groups, 1);
+        // Moitié MARQUAGE : ana ne marque rien de ce qu'elle ne voit pas. `mark_read` sur l'id
+        // de ben rend NotFound, sans distinction avec un id absent ; les marquages par lot
+        // marquent zéro ; la ligne de ben reste non lue.
+        assert_not_found(
+            mark_read(&db, ANA, id_de_ben).await,
+            "mark_read sur l'id d'un autre utilisateur",
+        );
+        let marquees_groupe = mark_group_read(&db, ANA, KIND, "doc/9", id_de_ben)
+            .await
+            .expect("mark_group_read d'ana sur le groupe de ben réussit");
+        assert_eq!(marquees_groupe, 0, "ana ne marque aucune ligne du groupe de ben");
+        let marquees_tout = mark_all_read(&db, ANA, id_de_ben)
+            .await
+            .expect("mark_all_read d'ana réussit");
+        assert_eq!(marquees_tout, 0, "ana ne marque rien du tout chez ben");
+        assert!(
+            lu_de_la_ligne(&db, id_de_ben).await.is_none(),
+            "la ligne de ben reste non lue après les marquages d'ana"
+        );
+        let compte_ben_apres = counts(&db, BEN).await.expect("counts de ben réussit");
+        assert_eq!(compte_ben_apres.unread, 1, "le compteur de ben est inchangé");
+    }
+
+    /// Scenario « marquer une notification est idempotent » : une non lue d'ana est marquée
+    /// deux fois — deux succès, le même `read_at`, non réécrit. Puis `mark_read` rend
+    /// `NotFound` (`003`) sans distinction, que l'`id` soit absent ou celui d'une notification
+    /// de ben.
+    #[tokio::test]
+    async fn marquer_une_notification_est_idempotent() {
+        let db = db_migree().await;
+        let id = notifier(&db, ANA, "feed/1", 1, false).await;
+        let id_de_ben = notifier(&db, BEN, "feed/1", 2, false).await;
+        mark_read(&db, ANA, id)
+            .await
+            .expect("le premier marquage réussit");
+        let premiere_lue = lu_de_la_ligne(&db, id)
+            .await
+            .expect("le premier marquage a posé read_at");
+        mark_read(&db, ANA, id)
+            .await
+            .expect("le second marquage réussit sans rien réécrire");
+        let relue = lu_de_la_ligne(&db, id).await;
+        assert_eq!(relue, Some(premiere_lue), "`read_at` n'est pas réécrit");
+        // Id absent → NotFound.
+        assert_not_found(
+            mark_read(&db, ANA, id + 1_000).await,
+            "mark_read sur un id absent",
+        );
+        // Id d'un autre utilisateur → même NotFound, sans distinction.
+        assert_not_found(
+            mark_read(&db, ANA, id_de_ben).await,
+            "mark_read sur l'id d'un autre utilisateur",
+        );
+    }
+
+    /// Scenario « un groupe se marque jusqu'à la dernière vue » : quatre non lues en `g`
+    /// (dernier `id` = borne N), une plus récente du même groupe, deux non lues en `h`.
+    /// `mark_group_read` jusqu'à N rend le nombre des anciennes, les marque lues ; la récente
+    /// et le groupe `h` restent non lus.
+    #[tokio::test]
+    async fn un_groupe_se_marque_jusqua_la_derniere_vue() {
+        let db = db_migree().await;
+        let mut ids: Vec<i64> = Vec::new();
+        for n in 1..=4_i64 {
+            ids.push(notifier(&db, ANA, "g", n, false).await);
+        }
+        let borne = *ids.last().expect("quatre ids rendus");
+        let id_recente = notifier(&db, ANA, "g", 5, false).await;
+        for n in 10..=11_i64 {
+            notifier(&db, ANA, "h", n, false).await;
+        }
+        assert!(id_recente > borne, "sanity du banc : la récente dépasse la borne");
+        let marquees = mark_group_read(&db, ANA, KIND, "g", borne)
+            .await
+            .expect("mark_group_read réussit");
+        assert_eq!(marquees, 4, "le nombre rendu est celui des anciennes, jusqu'à N");
+        let sans = list_groups(&db, ANA, false, Pagination::from_raw(None, None))
+            .await
+            .expect("list_groups sans les lues réussit");
+        let groupe_g = sans
+            .items
+            .iter()
+            .find(|groupe| groupe.scope == "g")
+            .expect("le groupe g a encore une non lue");
+        assert_eq!(
+            (groupe_g.count, groupe_g.unread),
+            (1, 1),
+            "seule la récente du groupe g reste non lue"
+        );
+        assert_eq!(
+            groupe_g.latest_id, id_recente,
+            "c'est elle qui reste la dernière vue"
+        );
+        let groupe_h = sans
+            .items
+            .iter()
+            .find(|groupe| groupe.scope == "h")
+            .expect("le groupe h est intact");
+        assert_eq!(
+            (groupe_h.count, groupe_h.unread),
+            (2, 2),
+            "l'autre groupe n'est pas touché par le marquage de g"
+        );
+        let avec = list_groups(&db, ANA, true, Pagination::from_raw(None, None))
+            .await
+            .expect("list_groups avec les lues réussit");
+        let groupe_g = avec
+            .items
+            .iter()
+            .find(|groupe| groupe.scope == "g")
+            .expect("le groupe g est rendu avec les lues");
+        assert_eq!(
+            (groupe_g.count, groupe_g.unread),
+            (5, 1),
+            "les quatre anciennes sont lues, la récente reste non lue"
+        );
+    }
+
+    /// Scenario « tout marquer respecte la même borne » : deux non lues en `g`, deux en `h`
+    /// (dernier `id` = borne N), puis une notification plus récente en `g`. `mark_all_read`
+    /// jusqu'à N marque les quatre et ne laisse que la récente non lue.
+    #[tokio::test]
+    async fn tout_marquer_respecte_la_meme_borne() {
+        let db = db_migree().await;
+        for n in 1..=2_i64 {
+            notifier(&db, ANA, "g", n, false).await;
+        }
+        notifier(&db, ANA, "h", 3, false).await;
+        // La borne N est le dernier `id` des quatre notifications « vues ».
+        let borne = notifier(&db, ANA, "h", 4, false).await;
+        let id_recente = notifier(&db, ANA, "g", 5, false).await;
+        let marquees = mark_all_read(&db, ANA, borne)
+            .await
+            .expect("mark_all_read réussit");
+        assert_eq!(marquees, 4, "les quatre notifications de la borne sont marquées");
+        assert!(id_recente > borne, "sanity du banc : la récente dépasse la borne");
+        let compte = counts(&db, ANA).await.expect("counts réussit");
+        assert_eq!(compte.unread, 1, "seule la récente reste non lue");
+        assert_eq!(compte.unread_groups, 1, "elle seule forme un groupe non lu");
+        let groupes = list_groups(&db, ANA, false, Pagination::from_raw(None, None))
+            .await
+            .expect("list_groups sans les lues réussit");
+        assert_eq!(groupes.items.len(), 1, "un seul groupe a encore une non lue");
+        assert_eq!(groupes.items.first().expect("un groupe").latest_id, id_recente);
     }
 }
