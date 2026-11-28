@@ -40,7 +40,9 @@ Depends on:
   ./entity.sdd, ./error.sdd, /src/query.sdd, @sea_orm, @chrono, @serde.
 
 Tasks:
-  [ ] Lot 2, case N7 : lecture — tests d'abord (`Scenario` de liste, d'éléments et de compteurs, SQLite migré), puis ./inbox.rs ; déclarer `pub mod inbox;` dans ./mod.rs.
+  [x] Lot 2, case N7 : lecture — tests d'abord (`Scenario` de liste, d'éléments et de compteurs, SQLite migré), puis ./inbox.rs ; déclarer `pub mod inbox;` dans ./mod.rs.
+    Validé 2026-11-28 (synthèse validator PASS : @GROUP BY en base (@COUNT, @SUM(CASE) des non lues, @MAX(id), @ORDER BY @MAX(id) @DESC), @total_items = nombre de @GROUPES par sous-requête, relecture ≤ @per_page par ids de la page — dans la marge du @Must not, tranché par le validator ; @list_items au @paginator de /src/query.sdd, ordre @id @desc ; @counts conforme ; @user_id filtré partout ; @Db nu seulement, pas de @NotFound (réservé N8) ; les cinq @Scenario de lecture verts nommément sur @notifications et @--all-features ; marquage absent, attendu).
+    [?] Le validator : dans le Scenario « les lues n'apparaissent que sur demande », la lue n'est pas la ligne la plus récente — @latest_id « dans la sélection » n'y est pas confondable avec un @MAX global (seul @count force le filtre). Choix provisoire : banc tel quel, durcir à l'arrivée du marquage N8 (fixture où la lue est la plus récente) ; recommandation : profiter de N8 pour ce durcissement.
   [ ] Lot 2, case N8 : marquage — tests d'abord (`Scenario` de marquage), puis les trois fonctions de ./inbox.rs.
 
 Done when:

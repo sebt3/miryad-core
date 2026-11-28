@@ -8,6 +8,8 @@ pub mod consumer;
 pub mod entity;
 /// Erreurs `MRD-NOTIFICATIONS-NNN` du module (`./error.sdd`).
 pub mod error;
+/// Lecture groupée et compteurs de l'inbox (`./inbox.sdd`) ; le marquage est la case N8.
+pub mod inbox;
 /// Migration interne du module (`./migration.sdd`), assemblée par `/src/migration/mod.rs`
 /// à la case N3 du lot 2.
 pub(crate) mod migration;
