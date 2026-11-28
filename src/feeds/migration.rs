@@ -12,9 +12,6 @@ const NAME: &str = "m20261129_000001_create_feeds";
 
 /// Migrations du module à assembler par l'hôte (`/src/migration/mod.sdd`, case F3 du lot 2,
 /// en fin de liste) : une seule entrée.
-// allow autorisé par ./migration.sdd (Tasks) : appelant posé à la case F3 du lot 2
-// (chaînage dans /src/migration/mod.rs)
-#[allow(dead_code)]
 #[must_use]
 pub(crate) fn migrations() -> Vec<Box<dyn sea_orm_migration::MigrationTrait>> {
     vec![Box::new(Migration)]

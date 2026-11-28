@@ -10,8 +10,6 @@ pub mod error;
 /// (case F3). Jamais `pub`.
 pub(crate) mod migration;
 
-// ./mod.sdd `Exposes` : ré-export consommé par `/src/migration/mod.rs` à la case d'assemblage F3
-// (`/src/migration/mod.sdd`).
-// allow autorisé par ./migration.sdd (Tasks) : appelant posé à la case F3 du lot 2
-#[allow(unused_imports)]
+// ./mod.sdd `Exposes` : ré-export consommé par `/src/migration/mod.rs` depuis le clos de la
+// case d'assemblage (`/src/migration/mod.sdd`, amendement 2026-11-27).
 pub(crate) use migration::migrations;
