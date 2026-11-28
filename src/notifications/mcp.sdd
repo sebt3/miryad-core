@@ -31,7 +31,10 @@ Depends on:
   ./inbox.sdd, ./preferences.sdd, ./error.sdd, /src/mcp/mod.sdd, /src/users/user.sdd, @serde_json.
 
 Tasks:
-  [ ] Lot 2, case N12 : tests d'abord, dans /tests/notifications_mcp.rs (processus dédié qui pose la configuration d'`events`, `mcp_router` et `notifications_router` sur la même base SQLite migrée, `#![cfg(all(feature = "notifications", feature = "mcp"))]`), puis ./mcp.rs ; déclarer `#[cfg(feature = "mcp")] pub mod mcp;` dans ./mod.rs. Combinaison de vérification : `--features notifications,mcp` en plus de la batterie ciblée.
+  [x] Lot 2, case N12 : tests d'abord, dans /tests/notifications_mcp.rs (processus dédié qui pose la configuration d'`events`, `mcp_router` et `notifications_router` sur la même base SQLite migrée, `#![cfg(all(feature = "notifications", feature = "mcp"))]`), puis ./mcp.rs ; déclarer `#[cfg(feature = "mcp")] pub mod mcp;` dans ./mod.rs. Combinaison de vérification : `--features notifications,mcp` en plus de la batterie ciblée.
+    Validé 2026-11-28 (synthèse validator PASS : dix @AccessPolicy::Public aux dix noms exacts, schémas fermés @additionalProperties false avec requis déclarés, handlers sans logique (@inbox/@preferences + @resolve_user, aucun paramètre utilisateur) ; parité prouvée par comparaison JSON @EQUALS des six lectures outil↔route, écritures d'outils vues en REST, @{"ok": true} sur les opérations sans corps ; @MRD-MCP-002 sur @NotFound et @MRD-MCP-005 sur @InvalidParams, ligne de @ben non lue et aucune coupure écrite ; régression @notifications-seul vérifiée — le module ne compile que sous @cfg(feature = "mcp") ; sept commandes jouées rc 0, dont @notifications,mcp et @--all-features).
+    [?] Le validator, tranché contre changement : descriptions des dix outils en anglais, alignées sur les littéraux de @handler.rs — la @Spec ne fige pas ce texte. Choix provisoire : conservées.
+    [?] Le validator, tranché contre changement : bornes @id/@up_to non exprimées dans les schémas (@integer seul), le hors-plage étant tranché à la désérialisation en @MRD-MCP-005 (précédent @registry.rs). Choix provisoire : conservé.
 
 Done when:
   Les `Scenario` sont verts sur `--features notifications,mcp` et `--all-features`.

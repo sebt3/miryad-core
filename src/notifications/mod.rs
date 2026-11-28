@@ -10,6 +10,9 @@ pub mod entity;
 pub mod error;
 /// Lecture groupée et compteurs de l'inbox (`./inbox.sdd`) ; le marquage est la case N8.
 pub mod inbox;
+/// Outils MCP des notifications (`./mcp.sdd`), compilés seulement sous la feature `mcp`.
+#[cfg(feature = "mcp")]
+pub mod mcp;
 /// Migration interne du module (`./migration.sdd`), assemblée par `/src/migration/mod.rs`
 /// à la case N3 du lot 2.
 pub(crate) mod migration;
