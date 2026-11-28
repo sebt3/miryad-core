@@ -78,6 +78,7 @@ let app = axum::Router::new()
 | `dashboards` | Backend de tableaux de bord : registre de types de widget à schémas JSON, définitions datées, résolution par écran, export TypeScript ; widget `scripted` (Rhai) avec `lymaille` ; implique `db` | `jsonschema`, `ts-rs` |
 | `events` | Journal d'événements : émission transactionnelle, déduplication, dispatcher de remises par consommateur, audience par type, événement de fin de run ; implique `workflow` | aucune directe |
 | `triggers` | Déclencheurs de workflow : liaisons par source d'événement ou horaire (cadence), tirs suivis et purgés ; implique `events` | aucune directe |
+| `notifications` | Notifications in-app : boîte de réception par utilisateur nourrie par le journal (consommateur `NotificationsConsumer` à enregistrer dans la configuration d'`events`), coupures par type et portée, purge périodique Restate (`NotificationsJob` + `start_notifications`), routes de compte `/api/v1/notifications` (`notifications_router`, préfixe réservé une fois le routeur fusionné) et outils MCP à parité (`register_notification_tools`, avec `mcp`) ; implique `events` | aucune directe |
 
 ```bash
 cargo doc --open --features mcp,swagger-ui

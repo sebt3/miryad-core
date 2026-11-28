@@ -5,8 +5,8 @@ instable avant `1.0` : un changement de version mineure peut être cassant.
 
 ## [0.5.0] — 2026-11-27
 
-Migration sur `lymaille` 0.4.0 et `vynil-core` 0.10.0 (DSD `miryad-core/lymaille#DEC-32`), le fil Matrix vérifié, et les trois
-Solutions neuves `dashboards`, `events` et `triggers` (lot 1), corrigées par le lot correctif C1.
+Migration sur `lymaille` 0.4.0 et `vynil-core` 0.10.0 (DSD `miryad-core/lymaille#DEC-32`), le fil Matrix vérifié, et les Solutions
+neuves `dashboards`, `events`, `triggers` (lot 1, corrigées par les lots correctifs C1 et C2) et `notifications` (lot 2).
 
 ### Ruptures
 
@@ -33,10 +33,11 @@ Solutions neuves `dashboards`, `events` et `triggers` (lot 1), corrigées par le
 - **`events`** (module neuf de la 0.5.0, sans impact pour un appelant venant de 0.4.x) : `EventConsumer::handle` rend
   `Result<Delivery, String>` (`Delivery::Done`, `Delivery::Deferred { until }`) ; le message d'erreur est journalisé par le dispatcher,
   jamais rendu ailleurs.
-- **Migrations** : quatre entrées ajoutées en fin de liste selon les features — `m20261124_000001_create_dashboards`
+- **Migrations** : cinq entrées ajoutées en fin de liste selon les features — `m20261124_000001_create_dashboards`
   (`miryad_dashboards`), `m20261124_000002_create_events` (`miryad_events`, `miryad_event_deliveries`),
-  `m20261124_000003_create_triggers` (`miryad_workflow_triggers`) et `m20261127_000001_create_trigger_firings`
-  (`miryad_trigger_firings`). `m20261124_000002` est modifiée en place (exception actée le 2026-11-26 dans `AGENTS.md` : suivi des
+  `m20261124_000003_create_triggers` (`miryad_workflow_triggers`), `m20261127_000001_create_trigger_firings`
+  (`miryad_trigger_firings`) et `m20261128_000001_create_notifications` (`miryad_notifications`,
+  `miryad_notification_mutes`). `m20261124_000002` est modifiée en place (exception actée le 2026-11-26 dans `AGENTS.md` : suivi des
   essais sur les remises, colonne `dedup_key` unique du journal).
 
 ### Ajouts
@@ -56,6 +57,14 @@ Solutions neuves `dashboards`, `events` et `triggers` (lot 1), corrigées par le
   (consommateur du journal) ou horaire (`PeriodicJob` sur l'horloge Restate commune), cadence bornée (`MIN_INTERVAL_SECS` à
   `MAX_INTERVAL_SECS`) ; liaisons persistées dans `miryad_workflow_triggers`, suivi des tirs dans `miryad_trigger_firings` et
   purge des tirs orphelins. Erreurs `MRD-TRIGGERS-*`.
+- **Feature `notifications`** (hors défaut, implique `events`, donc `workflow` et `db`) : boîte de réception par utilisateur
+  (`miryad_notifications`) alimentée par un consommateur `notifications` du journal — une notification par membre de l'audience
+  de l'événement qui n'a pas coupé ce fait, coupures par type et portée propres à chaque compte (`miryad_notification_mutes`),
+  règle de portée partagée avec les déclencheurs ; purge périodique Restate `notifications:purge` (par défaut 30 jours de rétention
+  des lues, 90 jours des non lues, intervalle d'une heure). Surface REST `notifications_router` sous `/api/v1/notifications`
+  (dix routes de compte, préfixe réservé quand l'application fusionne le routeur ; sans fragment OpenAPI ni IR) et surface MCP
+  à parité par `register_notification_tools` (dix outils). Câblage hôte : `NotificationsConsumer` dans la configuration d'`events`,
+  `NotificationsJob` lié à l'objet périodique et `start_notifications` pour la chaîne de purge. Erreurs `MRD-NOTIFICATIONS-001` à `-005`.
 
 ### Corrections
 
@@ -63,6 +72,9 @@ Solutions neuves `dashboards`, `events` et `triggers` (lot 1), corrigées par le
   `InvalidDefinition` ; les hooks des agents privés ne contrôlent plus de droits.
 - **`auth`** : le test du callback de login bornait `Max-Age` à l'envers (course de frontière de seconde, intermittent) ; test seul, aucun changement de comportement.
 - **`triggers`** : `tick` n'est passé qu'à échéance reçue (et non rejoué en avance) ; les tirs orphelins d'une liaison supprimée sont purgés.
+- **`triggers`** (arbitré 2026-11-27) : le filtre de portée `scope_prefix` compare par segments (`scope_covers` d'`events`, règle
+  unique partagée avec les coupures des notifications) — un préfixe ne couvre plus que la portée égale ou ses sous-chemins :
+  `feeds/1` ne couvre plus `feeds/12`, `feeds/` ne couvre plus `feeds/1`.
 - **`dashboards`** : les schémas d'hôte sont compilés en mode hors ligne (`jsonschema` `offline`, aucune résolution de `$ref` externe) ;
   la borne du nom de type de widget (64 octets) est verrouillée au registre.
 
@@ -70,9 +82,10 @@ Solutions neuves `dashboards`, `events` et `triggers` (lot 1), corrigées par le
 
 - Les liens rustdoc vers des items privés sont convertis en texte (cycle I8, `workflow` et `lymaille`) ; limite documentée du rafraîchissement
   de jeton dans `matrix::import_session`.
-- Les trois Solutions neuves sont documentées par leur DSD (`miryad-core/dashboards`, `miryad-core/events`,
-  `miryad-core/triggers`) et leurs specs de module ; la batterie passe à vingt-quatre combinaisons de test et de clippy
-  (amendement 2026-11-24 de `tooling.sdd`).
+- Les quatre Solutions neuves sont documentées par leur DSD (`miryad-core/dashboards`, `miryad-core/events`,
+  `miryad-core/triggers`, `miryad-core/notifications`) et leurs specs de module ; la batterie passe à vingt-quatre combinaisons de test et de clippy
+  (amendement 2026-11-24 de `tooling.sdd`) ; la case P0 du 2026-11-27 ramène la batterie aux quatre profils (socle,
+  defaut, vanyline, complet) et à la passe `cargo hack --each-feature` (amendement « profils supportés » de `tooling.sdd`).
 
 ### Limites connues
 
