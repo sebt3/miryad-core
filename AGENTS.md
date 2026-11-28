@@ -115,6 +115,8 @@ cargo tree --no-default-features --features mcp -e normal -i jsonschema
 cargo tree --no-default-features --features events -e normal -i sqlx-postgres
 cargo tree --no-default-features --features embedding -e normal -i sqlx-postgres
 cargo tree --no-default-features --features dashboards -e normal -i ts-rs
+cargo tree --no-default-features -e normal -i feed-rs
+cargo tree --no-default-features --features feeds -e normal -i feed-rs
 npx specdd lint
 ```
 
@@ -132,6 +134,8 @@ Même convention pour `sqlx-postgres` (amendement du 2026-11-14, feature `lymail
 Même convention pour `jsonschema` (amendement du 2026-11-16, feature `mcp`, issue #86, DSD `mcp#DEC-3`) : `cargo tree --no-default-features -e normal -i jsonschema` doit rendre une **sortie stdout vide** (le test est la stdout vide, pas le code de sortie) ; `cargo tree --no-default-features --features mcp -e normal -i jsonschema` doit imprimer une ligne. Sous `lymaille` la crate est présente par le graphe de `lymaille`, sans rapport avec ce contrôle. Le contrôle sans feature reste vide sous l'amendement 2026-11-24 : parmi les six features neuves, seule `dashboards` ajoute `jsonschema` au graphe (`dep:jsonschema`), jamais en l'absence de toute feature.
 
 Même convention encore pour les non-fuites des six features neuves (amendement 2026-11-24, DSD `miryad-core` `DEC-2`) : `cargo tree --no-default-features --features events -e normal -i sqlx-postgres` doit rendre une **sortie stdout vide** (`sqlx-postgres` n'entre dans le graphe que par `embedding`, jamais par la chaîne `events`/`triggers`/`notifications`/`feeds`) ; `cargo tree --no-default-features --features embedding -e normal -i sqlx-postgres` doit imprimer une ligne (`embedding` porte `sea-orm/sqlx-postgres`) ; `cargo tree --no-default-features --features dashboards -e normal -i ts-rs` doit imprimer une ligne (`dashboards` porte `dep:ts-rs`).
+
+Même convention pour `feed-rs` (amendement 2026-11-27 `feeds` de `tooling.sdd`, DSD `miryad-core/feeds` `DEC-8`) : `cargo tree --no-default-features -e normal -i feed-rs` doit rendre une **sortie stdout vide** (le test est la stdout vide, pas le code de sortie) — la crate n'entre dans le graphe que par la feature `feeds` (`feeds = ["triggers", "dep:feed-rs", "dep:ipnet", "tokio/net"]`, livrée par la case F1 de `src/feeds/error.sdd`) ; `cargo tree --no-default-features --features feeds -e normal -i feed-rs` doit imprimer une ligne.
 
 Le harnais doit tourner sur **les quatre profils comme sur la passe `cargo hack`** : des lints
 `pedantic` (`must_use_candidate`, `missing_errors_doc`) dépendent du graphe de features et peuvent

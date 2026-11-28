@@ -233,6 +233,11 @@ pub mod dashboards;
 #[cfg(feature = "events")]
 pub mod events;
 
+/// Flux Atom et RSS (feature `feeds`, désactivée par défaut, implique `triggers`, donc
+/// `events`, `workflow` et `db`) ; voir `dsd/miryad-core/feeds.md`.
+#[cfg(feature = "feeds")]
+pub mod feeds;
+
 /// Déclencheurs de workflow (feature `triggers`, désactivée par défaut, implique `events`,
 /// donc `workflow` et `db`) : liaisons de données par horaire ou par événement ; voir
 /// `dsd/miryad-core/triggers.md`.

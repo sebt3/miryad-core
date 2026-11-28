@@ -121,6 +121,14 @@ getrandom = { version = "0.3", optional = true }
 # la retire du graphe sans `lymaille`.
 semver = { version = "1", optional = true }
 
+# Analyse Atom/RSS (feature `feeds`, DSD `miryad-core/feeds` `DEC-8`) : `default-features = false`
+# retire le récupérateur HTTP intégré — la crate récupère elle-même sous sa garde réseau (`FR-5`) ;
+# la feature `sanitize` (ammonia) borne le HTML tiers avant stockage.
+feed-rs = { version = "3.0", default-features = false, features = ["sanitize"], optional = true }
+# Garde réseau `FR-5` de la feature `feeds` : nature publique/privée des adresses résolvées
+# (loopback, privées, link-local, métadonnées cloud) par `ipnet::IpNet`.
+ipnet = { version = "2", optional = true }
+
 [features]
 default = ["static-frontend", "db"]
 static-frontend = ["dep:tower-http"]
@@ -156,8 +164,11 @@ events = ["workflow"]
 triggers = ["events"]
 # Notifications (Solution `notifications`) : canaux branchés sur le journal d'événements.
 notifications = ["events"]
-# Flux (Solution `feeds`) : lisent les déclencheurs.
-feeds = ["triggers"]
+# Flux (Solution `feeds`) : lisent les déclencheurs. La chaîne complétée par la case F1
+# (`src/feeds/error.sdd`, amendement 2026-11-27 `feeds` de tooling.sdd) : `feed-rs` (analyse,
+# HTML assaini par `ammonia` via la feature `sanitize`, DSD `feeds` `DEC-8`), `ipnet` (garde
+# réseau de `FR-5`), `tokio/net` (résolution DNS et requêtes de la récupération).
+feeds = ["triggers", "dep:feed-rs", "dep:ipnet", "tokio/net"]
 # Plongaisons (Solution `embedding`) : déclencheurs + `sqlx-postgres` (seule feature, hors
 # `lymaille-pg`, qui met `sqlx-postgres` dans le graphe — contrôle de graphe de tooling.sdd).
 embedding = ["triggers", "sea-orm/sqlx-postgres"]

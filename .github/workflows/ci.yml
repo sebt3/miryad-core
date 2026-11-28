@@ -189,3 +189,16 @@ jobs:
           out=$(cargo tree --no-default-features --features dashboards -e normal -i ts-rs) || exit 1
           if [ -z "$out" ]; then echo "la feature dashboards ne tire pas ts-rs : sortie vide" ; exit 1 ; fi
           echo "$out"
+
+      - name: cargo tree -i feed-rs doit être vide sans feeds
+        shell: bash
+        run: |
+          out=$(cargo tree --no-default-features -e normal -i feed-rs 2>/dev/null) || true
+          if [ -n "$out" ]; then echo "feed-rs est dans le graphe sans la feature feeds (elle n'entre que par feeds) :" ; echo "$out" ; exit 1 ; fi
+
+      - name: la feature feeds implique feed-rs
+        shell: bash
+        run: |
+          out=$(cargo tree --no-default-features --features feeds -e normal -i feed-rs) || exit 1
+          if [ -z "$out" ]; then echo "la feature feeds ne tire pas feed-rs : sortie vide" ; exit 1 ; fi
+          echo "$out"

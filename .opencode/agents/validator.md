@@ -89,6 +89,8 @@ cargo tree --no-default-features --features mcp -e normal -i jsonschema
 cargo tree --no-default-features --features events -e normal -i sqlx-postgres
 cargo tree --no-default-features --features embedding -e normal -i sqlx-postgres
 cargo tree --no-default-features --features dashboards -e normal -i ts-rs
+cargo tree --no-default-features -e normal -i feed-rs
+cargo tree --no-default-features --features feeds -e normal -i feed-rs
 npx specdd lint
 ```
 
@@ -96,10 +98,11 @@ Source de vérité : `tooling.sdd` (amendement « 2026-11-27 (profils supportés
 quatre profils (`socle`, `defaut`, `vanyline`, `complet`) et la passe `cargo hack` sont tous à lancer à la clôture d'un lot et avant la tâche R de `miryad-core.sdd` ; pendant un lot, à la clôture d'une case,
 `cargo fmt --check`, tests et clippy sur `complet`, `defaut` et tout autre profil que les fichiers touchés font compiler différemment, plus `cargo clippy --no-default-features --features <f> -- -D warnings` sur chaque feature touchée (politique de batterie par lot, amendée le
 2026-11-27). Contrôles `cargo tree … -i <paquet>` : pour `sea-orm`, `lymaille`,
-`ts-rs`, `sqlx-postgres` et `jsonschema` sans la feature concernée, **la sortie standard doit être vide** (selon la version de cargo :
+`ts-rs`, `sqlx-postgres`, `jsonschema` et `feed-rs` sans la feature concernée, **la sortie standard doit être vide** (selon la version de cargo :
 « nothing to print » rc 0 ou « did not match any packages » rc≠0 — le test est la stdout vide, pas le code) ; avec
 `--features lymaille` pour `sea-orm`, `--features lymaille-pg` pour `sqlx-postgres`, `--features mcp` pour `jsonschema`,
-`--features embedding` pour `sqlx-postgres` (non-fuite : `sqlx-postgres` n'entre que par `embedding`, et `cargo tree --no-default-features --features events -e normal -i sqlx-postgres` doit alors être vide) et `--features dashboards` pour `ts-rs`, la sortie doit imprimer une ligne.
+`--features embedding` pour `sqlx-postgres` (non-fuite : `sqlx-postgres` n'entre que par `embedding`, et `cargo tree --no-default-features --features events -e normal -i sqlx-postgres` doit alors être vide), `--features dashboards` pour `ts-rs`
+et `--features feeds` pour `feed-rs` (amendement `feeds` 2026-11-27 : `feed-rs` n'entre dans le graphe que par `feeds`), la sortie doit imprimer une ligne.
 
 - Les quatre profils et la passe `cargo hack` comptent tous : un lint `pedantic` peut ne se
   déclencher que sur un seul graphe de features (`must_use_candidate`, `missing_errors_doc`), sur un
