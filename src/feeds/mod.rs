@@ -10,6 +10,9 @@ pub mod error;
 /// Migration interne du module (`./migration.sdd`), à assembler par `/src/migration/mod.rs`
 /// (case F3). Jamais `pub`.
 pub(crate) mod migration;
+/// Règles pures de la garde réseau (`./policy.sdd`, case F5) : URL, adresses, plafonds,
+/// environnement. Appliquées par `./fetch.rs` (case F6).
+pub mod policy;
 
 // ./mod.sdd `Exposes` : ré-export consommé par `/src/migration/mod.rs` depuis le clos de la
 // case d'assemblage (`/src/migration/mod.sdd`, amendement 2026-11-27).
