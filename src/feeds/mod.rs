@@ -21,6 +21,14 @@ pub mod error;
 // casiers ultérieurs du lot ; ./fetch.rs n'a pas d'appelant avant eux (`./fetch.sdd`, Tasks).
 #[allow(dead_code)]
 mod fetch;
+/// Écriture dédupliquée des entrées (`./ingest.sdd`, case F10) : la seule écriture de la table
+/// des entrées, insertions en ordre inverse du document, `ON CONFLICT (feed_id, identity) DO
+/// NOTHING`. Module privé ; ses appelants sont ./subscriptions.rs (case F11) et le step de
+/// poll (case F14).
+// allow(dead_code) — appelants : ./subscriptions.rs (case F11) et le step de poll (case F14),
+// casiers ultérieurs du lot ; ./ingest.rs n'a pas d'appelant avant eux (`./ingest.sdd`, Tasks).
+#[allow(dead_code)]
+mod ingest;
 /// Migration interne du module (`./migration.sdd`), à assembler par `/src/migration/mod.rs`
 /// (case F3). Jamais `pub`.
 pub(crate) mod migration;
