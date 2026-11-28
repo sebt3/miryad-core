@@ -19,4 +19,6 @@ pub mod mute;
 pub mod preferences;
 /// Purge de rétention et tâche périodique du module (`./purge.sdd`).
 pub mod purge;
+/// Routeur REST des notifications (`./rest.sdd`).
+pub mod rest;
 pub(crate) use migration::migrations;
