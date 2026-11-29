@@ -33,7 +33,10 @@ Depends on:
   @async_trait.
 
 Tasks:
-  [ ] Lot 3, case E2 : tests d'abord (un par `Scenario`, fournisseurs factices locaux au module de test), puis ./provider.rs ; déclarer `pub mod provider;` dans ./mod.rs.
+  [x] Lot 3, case E2 : tests d'abord (un par `Scenario`, fournisseurs factices locaux au module de test), puis ./provider.rs ; déclarer `pub mod provider;` dans ./mod.rs.
+    Validé 2026-11-29 (synthèse validator PASS : contrat du port documenté sur le trait point par point ; @embed_checked vide-sans-appel prouvé par compteur, les sept cas inexploitables mords dont « tout nul » évalué APRÈS la mise à zéro sous `f32::MIN_POSITIVE`, erreurs traversées inchangées ; @Debug manuel sans composantes ; @vector_literal `[1,-0.5,0,0]` ; aucun `as` entre flottants au @source, comparaisons en `f64::from` ; deux `allow(dead_code)` dont les citations E9/E12 vérifiées réelles par le @validator ; batterie ciblée fmt + tests @embedding et @all-features @2129/@0 + clippy @embedding `-D warnings` + @specdd @lint rc @0).
+    [?] @Wording du @Display de @ProviderError : la spec dit « @Display fixe » sans chaînes — choix provisoire : « embedding provider unavailable » / « embedding provider rejected the texts » ; le validator recommande de garder (aucun enjeu de contrat).
+    [?] Signature de @model_id rendant `&str` : @Exposes la fige et l'amont @lymaille::@Embedder @0.4.0 la porte ; le pedantic se satisfait côté factices (littéraux en `const`). Choix provisoire : `&str`, pas de `&'static str`.
 
 Done when:
   Les `Scenario` sont verts sur `embedding` et `--all-features`.
