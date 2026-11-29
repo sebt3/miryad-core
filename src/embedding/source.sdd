@@ -33,7 +33,12 @@ Depends on:
   ./error.sdd, /src/rest/mod.sdd, @sea_orm.
 
 Tasks:
-  [ ] Lot 3, case E4 : tests d'abord (un par `Scenario`, entités de test locales), puis ./source.rs ; déclarer `pub mod source;` dans ./mod.rs.
+  [x] Lot 3, case E4 : tests d'abord (un par `Scenario`, entités de test locales), puis ./source.rs ; déclarer `pub mod source;` dans ./mod.rs.
+    Validé 2026-11-29 (synthèse validator PASS : @default_text en ordre, @trim, vides écartées, jointure deux retours chariot littéraux `\n\n` exactes ; doc du trait disant la surcharge restrictive (@DEC-6) et la migration ; regex d'identité exacte, bornes @46/@63 en OCTETS, vide refusée, bornes positives mordues ; règles @schema/@table_name/@columns/@column_type/@column_name rendues au bon cas, @id_column = @PK ; @MiryadResource intact, aucun accès base ; six @tests un par @Scenario ; trois @allow(@dead_code) citant @E6/@E7 vérifiés ; batterie ciblée @fmt + @tests @embedding/@all-features/@defaut + clippy @embedding @-D @warnings + @specdd @lint rc @0).
+    [?] Champs de @Declaration en `pub(crate)` : la @spec les écrit sans modificateur ; le @validator tranche que c'est la lecture minimale compatible — @target.sdd (@E7) stocke le @Declaration et son @Owns ne couvre pas @source.rs, des champs privés forceraient E7 à y éditer des accesseurs. Choix provisoire : champs `pub(crate)`, pas d'accesseurs.
+    [?] @id_column validé par @check_column_name : non dit explicitement par la @spec mais nécessaire (nom interpolé en SQL par @E6/@E7, sinon jamais validé) ; règle rendue dans l'ensemble des règles de la @spec. Choix provisoire : validation conservatrice.
+    [?] Repli « plus de 16 colonnes » : mordu au code mais sans test — aucun @Scenario ne le couvre et la politique est « un test par @Scenario » ; un garde-fou exécutable demanderait un @Scenario de plus à la spec, pas un test. Choix provisoire : ne rien ajouter.
+    [?] Deux replis silencieux inaccessibles en régime valide (PK sans variante — @inatteignable par @DeriveEntityModel ; valeurs non texte écartées dans @default_text — tranchées en amont par @column_type) : lecture fidèle de « valeur chaîne non nulle » sans panic. Choix provisoire : conserver.
 
 Done when:
   Les `Scenario` sont verts sur `embedding` et `--all-features`.
