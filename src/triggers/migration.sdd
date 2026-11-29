@@ -32,7 +32,7 @@ Depends on:
   @sea_orm_migration, ./entity.sdd (relue seulement).
 
 Tasks:
-  [ ] Tests d'abord (un par `Scenario`, PostgreSQL réel via `MIRYAD_TEST_PG_URL` ; sans PostgreSQL, tests `#[ignore]` documentés), puis ./migration.rs.
+  [x] Tests d'abord (un par `Scenario`, PostgreSQL réel via `MIRYAD_TEST_PG_URL` ; sans PostgreSQL, tests `#[ignore]` documentés), puis ./migration.rs.
       [?] les quatre `Scenario` sont des tests `#[tokio::test]` marqués `#[ignore]`
           « exige PostgreSQL (MIRYAD_TEST_PG_URL) » — aucune base PostgreSQL disponible sur le
           banc de ce cycle : leur vert n'est pas observé, seulement la compilation et
@@ -50,12 +50,19 @@ Tasks:
           est hors du périmètre de `./migration.sdd` — tâche à part de `/src/migration/mod.sdd`,
           comme pour `events` et `dashboards` ; le `#[allow(dead_code)]` de `migrations()` (caduc depuis l'assemblage) le
           porte, commentaire à la ligne, même forme que `../events/migration.rs`.
+      Banc joué 2026-11-29 (case C5 du lot 3, synthèse validator PASS) : les cinq `Scenario`
+      d'exécution réelle ont été joués deux fois de suite sur le banc `miryad-pgvector`, verts
+      (`5 passed` par passage, rc `0`, sondes corrigées au schéma courant) — la case est soldée
+      par la case C5 elle-même (« ce qui solde la case ») ; les `[?]` « banc à rejouer »
+      ci-dessus et à la case 19 sont soldés par cette exécution.
   [x] Lot correctif C1, case 19 (2026-11-26) : tests d'abord, puis ./migration.rs ; adapter les verrous d'énumération des tests de /src/migration/mod.rs et de /src/migration/m20260930_000001_index_api_tokens_subject.rs (tests seuls, ratifié dans `/AGENTS.md`), modifiables pour cette case.
     Validé 2026-11-26 (synthèse validator PASS : @m20261124_000003 intacte octet pour octet au diff ; @m20261127_000001 conforme — trois colonnes @not_null, PK composite, index de service, @down à un @DROP TABLE sans @IF EXISTS, ni FK ni @jsonb ; verrous d'énumération strictement confinés aux @mod tests, assemblage de production absent du diff ; `migrations_rend_deux_entrees_nommees` vert, Scenario neuf `#[ignore]` documenté avec sondes colonnes/PK/index et survie de @miryad_workflow_triggers ; fmt + tests + clippy `-D warnings` verts sur `triggers`, défaut, `--all-features`).
       [?] Le validator : le `[x]` est pris sur le précédent des cases 8 et 14 (arbitrage (a) du 2026-11-26 : banc PostgreSQL à la clôture du lot) — le `Scenario` « la table des tirs est posée et défaite » n'a pas tourné (`MIRYAD_TEST_PG_URL` absente). Rejouage `--ignored` (flag avant le filtre, la commande documentée dans le test est inefficace telle quelle) à la clôture.
       Soldé 2026-11-27 (développeur principal) : Le validator (détails de specs, hors cycle) : ./migration.sdd dit encore « quatre `Scenario`… 4 ignored » — cinq depuis cette case ; et deux notes « @#[allow(dead_code)] de @migrations() reste nécessaire » (ici et ./mod.sdd) sont périmées depuis l'assemblage réel de /src/migration/mod.rs. À corriger par le développeur principal. Cinq `Scenario` depuis la case 19 ; la note de `allow(dead_code)` est marquée caduque.
       Soldé 2026-11-27 (développeur principal) : Le validator : /src/migration/mod.sdd mentionne les deux migrations @triggers sans nommer @miryad_trigger_firings dans sa parenthèse. À préciser hors cycle. Table nommée dans /src/migration/mod.sdd.
-  [ ] Lot 3, case C5 : sondes des tests PostgreSQL de ./migration.rs (index, clé primaire) restreintes au schéma courant — banc `miryad-pgvector`, 2026-11-29 : ces sondes lisent le catalogue sans filtrer le schéma et échouent dès qu'un second schéma de test existe ; la production n'est pas en cause. Tests seuls ; preuve : les cinq `Scenario` PostgreSQL joués deux fois de suite sur le banc, ce qui solde la case « tests d'abord » laissée ouverte ci-dessus.
+  [x] Lot 3, case C5 : sondes des tests PostgreSQL de ./migration.rs (index, clé primaire) restreintes au schéma courant — banc `miryad-pgvector`, 2026-11-29 : ces sondes lisent le catalogue sans filtrer le schéma et échouent dès qu'un second schéma de test existe ; la production n'est pas en cause. Tests seuls ; preuve : les cinq `Scenario` PostgreSQL joués deux fois de suite sur le banc, ce qui solde la case « tests d'abord » laissée ouverte ci-dessus.
+    Validé 2026-11-29 (synthèse validator PASS : @index_names et @firings_index_names filtrés par @schemaname = @current_schema(), @firings_primary_key_columns par @tc.table_schema = @current_schema() avec jointure @kcu alignée ; @sea-schema @0.18.1 vérifié au @source pour @has_table/@has_column ; rouge reproducteur constaté avant correction ; preuve @banc rejouée par le @validator @5 @passed × @2 rc @0 ; la case solde la case « tests d'abord » ci-dessus ; hunks strictement en @mod @tests, batterie ciblée rc @0).
+    [?] Le test @up_pose_la_table_et_les_index comparait la liste rendue triée par @indexname à un attendu en ordre de déclaration — attendu trié désormais (le @validator tranche : admissible sous « tests seuls », le @Scenario ne porte pas de sémantique d'ordre et le @rouge aurait persisté sur base propre ; le @Scenario n'avait jamais tourné avant ce banc). Choix provisoire : garder le tri.
 
 Done when:
   Les `Scenario` sont verts sur `triggers` et `--all-features` (ceux qui exigent PostgreSQL passent sous `MIRYAD_TEST_PG_URL`) ; la spec est relue et approuvée avant ./migration.rs.

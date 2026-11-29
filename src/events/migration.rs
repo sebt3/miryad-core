@@ -259,8 +259,9 @@ mod tests {
         })
     }
 
-    /// Index présents sur `table`, interrogés via `pg_indexes` (le `search_path` du pool
-    /// cible le schéma de test), triés.
+    /// Index présents sur `table`, interrogés via `pg_indexes`, restreinte au schéma courant
+    /// (`schemaname = current_schema()` — lot 3 case C5 : sans ce filtre la sonde voit les
+    /// index homonymes des schémas `t_*` résiduels d'autres tests).
     async fn index_names(db: &DatabaseConnection, table: &str, expected: &[&str]) -> Vec<String> {
         let list = expected
             .iter()
@@ -271,8 +272,8 @@ mod tests {
             .query_all_raw(Statement::from_string(
                 db.get_database_backend(),
                 format!(
-                    "SELECT indexname FROM pg_indexes WHERE tablename = '{table}' \
-                     AND indexname = ANY(ARRAY[{list}])"
+                    "SELECT indexname FROM pg_indexes WHERE schemaname = current_schema() \
+                     AND tablename = '{table}' AND indexname = ANY(ARRAY[{list}])"
                 ),
             ))
             .await

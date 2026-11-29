@@ -33,7 +33,7 @@ Depends on:
   @sea_orm_migration, ./entity.sdd, ./delivery.sdd (relues seulement).
 
 Tasks:
-  [ ] Tests d'abord (un par `Scenario`, sur PostgreSQL réel via `MIRYAD_TEST_PG_URL` ; sans PostgreSQL, tests `#[ignore]` documentés — voir la question de portée des tests SQLite de `../dashboards/migration.sdd`), puis ./migration.rs.
+  [x] Tests d'abord (un par `Scenario`, sur PostgreSQL réel via `MIRYAD_TEST_PG_URL` ; sans PostgreSQL, tests `#[ignore]` documentés — voir la question de portée des tests SQLite de `../dashboards/migration.sdd`), puis ./migration.rs.
       État 2026-11-25 — ./migration.rs écrit test-first : les quatre `Scenario` sont des tests
       `#[ignore]` documentés (schéma `t_<16 hex>`, sonde `pg_indexes`, pattern de
       `../dashboards/migration.rs`) et le registre du premier `Must` est verrouillé par un test
@@ -58,10 +58,17 @@ Tasks:
       listée, amendement 2026-11-24) ; la consigne de cycle l'autorise expressément. ./mod.rs
       reste la propriété de ./mod.sdd ; rien d'autre n'y a été touché au cycle 1. Choix
       provisoire : conserver la ligne.
+      Banc joué 2026-11-29 (case C5 du lot 3, synthèse validator PASS) : les quatre `Scenario`
+      d'exécution réelle ont été joués deux fois de suite sur le banc `miryad-pgvector`, verts
+      (`5 passed` par passage, rc `0`, sondes corrigées au schéma courant) — la condition
+      pendante « la case tient jusqu'à cette exécution » est tenue ; le `[?]` « Non exécuté
+      faute de PostgreSQL » ci-dessus est soldé par cette exécution.
   [x] Lot correctif C1, case 8 (2026-11-26) : tests d'abord (les `Scenario` PostgreSQL restent `#[ignore]`, le verrou du nom est exécutable), puis ./migration.rs.
     Validé 2026-11-26 (synthèse validator PASS : migration modifiée en place selon l'exception actée — `dedup_key` + index unique, table des remises refaite `state`/`attempts`/`next_attempt_at`/`settled_at` avec l'index de due, `down` intact, pas de jsonb ni FK ; les cinq `Scenario` ont chacun leur test `#[ignore]` documenté, verrou du nom exécutable vert ; fmt + tests + clippy `-D warnings` verts sur `events`, défaut, `--all-features`).
       Soldé 2026-11-27 (développeur principal) : Implementer et validator : la phrase de tâche promet « le verrou du nom et du SQL rendu est exécutable » — aucun patron de verrou du SQL rendu n'existe dans la crate (grep `PostgresQueryBuilder`/`IntoStatementBuilder` vide ; les migrations existantes verrouillent par sonde sur base réelle). Patron non inventé, consigne tenue. Options : (a) corriger la phrase de tâche ; (b) arbitrer un patron de verrou du SQL rendu pour toutes les migrations. Choix provisoire : (a) implicite, le nom seul est verrouillé. Le [?] banc PostgreSQL (cinq scénarios `#[ignore]`) reste ouvert jusqu'au banc de livraison, arbitré (a) du 2026-11-26. Phrase de tâche corrigée (option (a)). Le banc PostgreSQL ci-dessous reste ouvert.
-  [ ] Lot 3, case C5 : sondes des tests PostgreSQL de ./migration.rs restreintes au schéma courant (`schemaname = current_schema()` ou équivalent sur chaque lecture de catalogue) — banc `miryad-pgvector`, 2026-11-29 : ces sondes lisent le catalogue sans filtrer le schéma et échouent dès qu'un second schéma de test existe ; la production n'est pas en cause. Tests seuls ; preuve : les `Scenario` PostgreSQL joués deux fois de suite sur le banc.
+  [x] Lot 3, case C5 : sondes des tests PostgreSQL de ./migration.rs restreintes au schéma courant (`schemaname = current_schema()` ou équivalent sur chaque lecture de catalogue) — banc `miryad-pgvector`, 2026-11-29 : ces sondes lisent le catalogue sans filtrer le schéma et échouent dès qu'un second schéma de test existe ; la production n'est pas en cause. Tests seuls ; preuve : les `Scenario` PostgreSQL joués deux fois de suite sur le banc.
+    Validé 2026-11-29 (synthèse validator PASS : @index_names filtré par @schemaname = @current_schema(), seule sonde brute du fichier ; @sea-schema @0.18.1 vérifié au @source filtrant déjà @CURRENT_SCHEMA() pour @has_table/@has_column ; rouge réel reproducteur constaté avant correction — @105 schémas @t_* résiduels sur le banc dont @85 avec index homonymes ; preuve @banc rejouée par le @validator @5 @passed × @2 rc @0 ; batterie ciblée @fmt + @events @903/@0 + clippy @all-features @-D @warnings + @specdd @lint rc @0 ; hunks strictement en @mod @tests).
+    [?] Le @validator recommande un arbitrage d'hygiène hors crate : purge périodique des schémas @t_* du banc (base de longue vie, les tests documentent « la base est jetable ») — dette de banc, sans blocage de la case. Choix provisoire : rien purgé, conforme à la consigne.
 
 Done when:
   Les `Scenario` sont verts sur `events` et `--all-features` (ceux qui exigent PostgreSQL passent sous `MIRYAD_TEST_PG_URL`) ; la spec est relue et approuvée avant ./migration.rs.
