@@ -33,16 +33,18 @@ pub(crate) struct ParsedEntry {
     /// Identité stable : `guid:<id>`, sinon `link:<lien retenu>`, sinon `content:` suivi du
     /// titre, du résumé, du contenu et de la date de publication séparés par un octet nul.
     pub(crate) identity: String,
-    /// Titre rendu comme texte (un texte `text/plain` est échappé), borné à 1024 octets.
+    /// Titre rendu comme texte, jamais échappé, borné à 1024 octets (`OI-9`, `OI-12`).
     pub(crate) title: Option<String>,
     /// Lien retenu : le premier sans `rel` ou de `rel="alternate"`, sinon le premier ; `http`
-    /// ou `https` seulement, 2048 octets au plus.
+    /// ou `https` seulement, 2048 octets au plus ; nuls retirés avant la garde (`OI-9`).
     pub(crate) link: Option<String>,
-    /// Nom du premier auteur, borné à 512 octets.
+    /// Nom du premier auteur, borné à 512 octets, nuls retirés (`OI-9`).
     pub(crate) author: Option<String>,
-    /// Résumé en HTML sûr : toujours assaini (un texte `text/plain` est échappé).
+    /// Résumé en HTML sûr : toujours assaini (un texte `text/plain` est échappé), nuls retirés
+    /// (`OI-9`).
     pub(crate) summary: Option<String>,
-    /// Contenu en HTML sûr : gardé seulement s'il est `text/html` ou `application/xhtml+xml`.
+    /// Contenu en HTML sûr : gardé seulement s'il est `text/html` ou `application/xhtml+xml`,
+    /// nuls retirés (`OI-9`).
     pub(crate) content: Option<String>,
     /// Date de publication, si le document en porte une.
     pub(crate) published_at: Option<DateTime<Utc>>,
@@ -75,7 +77,7 @@ pub(crate) fn parse_feed(
     let titre = flux
         .title
         .as_ref()
-        .map(|t| borner(&rendu_texte(t), MAX_TITLE_BYTES));
+        .map(|t| borner(&rendu_titre(t), MAX_TITLE_BYTES));
     let mut vus: Vec<String> = Vec::new();
     let mut entrees: Vec<ParsedEntry> = Vec::new();
     for entree in &flux.entries {
@@ -101,13 +103,13 @@ fn convertir(entree: &Entry) -> ParsedEntry {
     let title = entree
         .title
         .as_ref()
-        .map(|t| borner(&rendu_texte(t), MAX_TITLE_BYTES));
+        .map(|t| borner(&rendu_titre(t), MAX_TITLE_BYTES));
     let link = lien_retenu(&entree.links);
     let author = entree
         .authors
         .first()
         .and_then(|p| p.name.as_ref())
-        .map(|n| borner(n, MAX_AUTHOR_BYTES));
+        .map(|n| borner(&retirer_nuls(n), MAX_AUTHOR_BYTES));
     let summary = entree.summary.as_ref().map(rendu_texte);
     let content = entree.content.as_ref().and_then(contenu_sur);
     // Types `jiff` non nommés (passage par les méthodes seules : `feed-rs` ne ré-exporte pas) :
@@ -142,13 +144,22 @@ fn convertir(entree: &Entry) -> ParsedEntry {
     }
 }
 
-/// Rendu texte d'un champ : un texte `text/plain` est échappé (il sera affiché comme texte) ;
-/// les autres types ont déjà été assainis par `feed-rs` (`./parse.sdd`, `Must`).
+/// Rendu d'un titre, de flux ou d'entrée : le texte tel que décodé par l'analyseur, **jamais
+/// échappé** — il est destiné à être affiché comme texte (`./parse.sdd`, `Must`, amendement
+/// 2026-11-29, DSD `feeds` `OI-12`) —, les caractères `U+0000` retirés (`OI-9`).
+fn rendu_titre(texte: &Text) -> String {
+    retirer_nuls(&texte.content)
+}
+
+/// Rendu d'un résumé : un texte `text/plain` est échappé (il sera affiché comme du HTML sûr) ;
+/// les autres types ont déjà été assainis par `feed-rs` (`./parse.sdd`, `Must`). Les caractères
+/// `U+0000` sont retirés avant l'échappement (`OI-9`).
 fn rendu_texte(texte: &Text) -> String {
+    let contenu = retirer_nuls(&texte.content);
     if est_texte_brut(texte.content_type.as_str()) {
-        echapper(&texte.content)
+        echapper(&contenu)
     } else {
-        texte.content.clone()
+        contenu
     }
 }
 
@@ -158,11 +169,17 @@ fn est_texte_brut(type_contenu: &str) -> bool {
 }
 
 /// Contenu gardé : `text/html` ou `application/xhtml+xml` seulement, assaini par `feed-rs` ;
-/// tout autre type est écarté (`./parse.sdd`, `Must`).
+/// tout autre type est écarté (`./parse.sdd`, `Must`). Les caractères `U+0000` sont retirés
+/// (`OI-9` : l'assainissement de `feed-rs` en ôte la plupart en parsant le HTML, le retrait
+/// verrouille le contrat quel que soit le type).
 fn contenu_sur(contenu: &Content) -> Option<String> {
     let type_contenu = contenu.content_type.as_str();
     let sur = est_contenu_html(type_contenu);
-    if sur { contenu.body.clone() } else { None }
+    if sur {
+        contenu.body.as_ref().map(|b| retirer_nuls(b))
+    } else {
+        None
+    }
 }
 
 /// Le type de contenu est-il `text/html` ou `application/xhtml+xml` ? (`./parse.sdd`, `Must`)
@@ -172,7 +189,9 @@ fn est_contenu_html(type_contenu: &str) -> bool {
 }
 
 /// Lien d'une entrée : le premier sans `rel` ou de `rel="alternate"`, sinon le premier ; gardé
-/// s'il est `http` ou `https` et tient en 2048 octets (`./parse.sdd`, `Must`).
+/// s'il est `http` ou `https` et tient en 2048 octets (`./parse.sdd`, `Must`). Les caractères
+/// `U+0000` sont retirés **avant** la garde : `Url::parse` refuse un hôte portant un nul, et un
+/// lien réduit à rien par le retrait ne rend aucune URL (`OI-9`).
 fn lien_retenu(liens: &[Link]) -> Option<String> {
     let retenu = liens
         .iter()
@@ -182,7 +201,7 @@ fn lien_retenu(liens: &[Link]) -> Option<String> {
                 .is_none_or(|rel| rel.eq_ignore_ascii_case("alternate"))
         })
         .or_else(|| liens.first())?;
-    let retenu = reqwest::Url::parse(&retenu.href).ok()?;
+    let retenu = reqwest::Url::parse(&retirer_nuls(&retenu.href)).ok()?;
     let scheme = retenu.scheme();
     if !(scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")) {
         return None;
@@ -216,6 +235,14 @@ fn identite(
     };
     let empreinte = <sha2::Sha256 as sha2::Digest>::digest(source.as_bytes());
     hex::encode(empreinte)
+}
+
+/// Retirer tout caractère `U+0000` d'un champ rendu (`./parse.sdd`, `Must`, amendement
+/// 2026-11-29, DSD `feeds` `OI-9`) : PostgreSQL refuse ce caractère et un seul flux qui en
+/// porterait couperait les cycles d'interrogation. Le retrait précède les bornes et le calcul
+/// de l'identité ; le reste du texte est intact.
+fn retirer_nuls(texte: &str) -> String {
+    texte.replace('\u{0}', "")
 }
 
 /// Échappement HTML des cinq caractères sensibles d'un texte brut (`./parse.sdd`, `Must`).
@@ -624,5 +651,188 @@ mod tests {
             parse_feed(flux_vide, &url_du_flux(), 10).expect("un flux sans entrée est un flux valide");
         assert_eq!(rendu.title.as_deref(), Some("Flux vide"), "le titre est rendu");
         assert!(rendu.entries.is_empty(), "aucune entrée");
+    }
+
+    /// Aucun des champs rendus d'une entrée ne contient `U+0000`.
+    fn entree_sans_nul(entree: &super::ParsedEntry, index: usize) {
+        for (champ, valeur) in [
+            ("titre", &entree.title),
+            ("lien", &entree.link),
+            ("auteur", &entree.author),
+            ("résumé", &entree.summary),
+            ("contenu", &entree.content),
+        ] {
+            assert!(
+                valeur.as_ref().is_none_or(|v| !v.contains('\u{0}')),
+                "le {champ} de l'entrée {index} ne doit porter aucun U+0000 : {valeur:?}"
+            );
+        }
+    }
+
+    /// Scenario « aucun octet nul ne sort de l'analyse » (amendement 2026-11-29 de
+    /// `./parse.sdd`, DSD `feeds` `OI-9`) : un JSON Feed portant `\u0000` dans le titre du
+    /// flux, le titre, l'auteur, le résumé, le contenu HTML et l'URL d'une entrée, puis un
+    /// Atom portant un octet nul brut dans ses titres. Aucun champ rendu ne contient `U+0000`,
+    /// le reste du texte est intact et une seconde analyse rend les mêmes identités.
+    #[test]
+    fn scenario_aucun_octet_nul_ne_sort_de_l_analyse() {
+        // Le nul de l'URL est posé dans l'hôte : `Url::parse` refuse un hôte portant un nul
+        // et `feed-rs` rend alors l'href brut, nul inclus — le retrait doit donc avoir lieu
+        // avant la garde `http`/`https`, et un lien réduit à rien n'est pas retenu.
+        let json = "{\"version\":\"https://jsonfeed.org/version/1\",\
+                    \"title\":\"Flux\\u0000 des tests\",\
+                    \"items\":[\
+{\"id\":\"nul-1\",\"title\":\"Entrée\\u0000 une\",\"author\":{\"name\":\"Alice\\u0000 Martin\"},\
+\"summary\":\"Un résumé\\u0000\",\"content_html\":\"<p>ab\\u0000cd</p>\",\
+\"url\":\"https://exa\\u0000mple.org/nul\"},\
+{\"id\":\"nul-2\",\"url\":\"\\u0000\"}\
+                    ]}";
+        let flux =
+            parse_feed(json.as_bytes(), &url_du_flux(), 10).expect("le JSON Feed est un flux analysable");
+        assert_eq!(
+            flux.title.as_deref(),
+            Some("Flux des tests"),
+            "le nul du titre du flux est retiré, le reste est intact"
+        );
+        assert_eq!(flux.entries.len(), 2, "deux entrées");
+        let entree = &flux.entries[0];
+        assert_eq!(
+            entree.title.as_deref(),
+            Some("Entrée une"),
+            "le nul du titre de l'entrée est retiré"
+        );
+        assert_eq!(
+            entree.author.as_deref(),
+            Some("Alice Martin"),
+            "le nul de l'auteur est retiré"
+        );
+        assert_eq!(
+            entree.summary.as_deref(),
+            Some("Un résumé"),
+            "le nul du résumé est retiré"
+        );
+        assert_eq!(
+            entree.content.as_deref(),
+            Some("<p>abcd</p>"),
+            "le nul du contenu HTML est retiré, le texte et le balisage sains subsistent"
+        );
+        assert_eq!(
+            entree.link.as_deref(),
+            Some("https://example.org/nul"),
+            "le nul du lien est retiré avant la garde http/https"
+        );
+        assert_eq!(
+            flux.entries[1].link, None,
+            "un lien réduit à rien par le retrait des nuls n'est pas retenu"
+        );
+        assert!(
+            flux.title.as_ref().is_none_or(|t| !t.contains('\u{0}')),
+            "le titre du flux ne doit porter aucun U+0000"
+        );
+        for (index, entree) in flux.entries.iter().enumerate() {
+            entree_sans_nul(entree, index);
+        }
+        let seconde =
+            parse_feed(json.as_bytes(), &url_du_flux(), 10).expect("la seconde analyse du JSON Feed aboutit");
+        assert_eq!(flux, seconde, "une seconde analyse rend les mêmes identités");
+
+        // Un octet nul brut dans les titres d'un Atom : le nul est retiré, le reste intact.
+        let atom = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n\
+                    <feed xmlns=\"http://www.w3.org/2005/Atom\">\n  \
+                    <title>Flux\u{0} atome</title>\n  \
+                    <updated>2026-11-01T00:00:00Z</updated>\n  \
+                    <entry>\n    \
+                    <title>Entrée\u{0} deux</title>\n    <id>atome-nul</id>\n    \
+                    <updated>2026-11-01T00:00:00Z</updated>\n  </entry>\n</feed>";
+        let flux = parse_feed(atom.as_bytes(), &url_du_flux(), 10).expect("l'Atom est un flux analysable");
+        assert_eq!(
+            flux.title.as_deref(),
+            Some("Flux atome"),
+            "le nul brut du titre du flux est retiré"
+        );
+        assert_eq!(
+            flux.entries[0].title.as_deref(),
+            Some("Entrée deux"),
+            "le nul brut du titre de l'entrée est retiré"
+        );
+        assert!(
+            flux.title.as_ref().is_none_or(|t| !t.contains('\u{0}')),
+            "le titre du flux ne doit porter aucun U+0000"
+        );
+        for (index, entree) in flux.entries.iter().enumerate() {
+            entree_sans_nul(entree, index);
+        }
+        let seconde =
+            parse_feed(atom.as_bytes(), &url_du_flux(), 10).expect("la seconde analyse de l'Atom aboutit");
+        assert_eq!(flux, seconde, "une seconde analyse rend les mêmes identités");
+    }
+
+    /// Scenario « un titre reste du texte » (amendement 2026-11-29 de `./parse.sdd`, DSD
+    /// `feeds` `OI-12`) : un Atom et un RSS dont le titre du flux et d'une entrée valent
+    /// `L'été & <la> "mer"` une fois décodés, et un résumé texte identique. Les titres valent
+    /// exactement ce texte — jamais échappés —, le résumé est échappé.
+    #[test]
+    fn scenario_un_titre_reste_du_texte() {
+        let titre_attendu = "L'été & <la> \"mer\"";
+        let resume_attendu = "L&#39;été &amp; &lt;la&gt; &quot;mer&quot;";
+        // En XML, `<` ne peut apparaître brut : le document écrit la valeur échappée, que
+        // l'analyseur décode pour donner `L'été & <la> "mer"`.
+        let titre_ecrit = "L'été &amp; &lt;la&gt; \"mer\"";
+        let atom = format!(
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n\
+             <feed xmlns=\"http://www.w3.org/2005/Atom\">\n  <title>{titre_ecrit}</title>\n\
+             \x20 <updated>2026-11-01T00:00:00Z</updated>\n  <entry>\n    \
+             <title>{titre_ecrit}</title>\n    <id>texte-1</id>\n    \
+             <updated>2026-11-01T00:00:00Z</updated>\n    \
+             <summary type=\"text\">{titre_ecrit}</summary>\n  </entry>\n</feed>"
+        );
+        let flux = parse_feed(atom.as_bytes(), &url_du_flux(), 10).expect("l'Atom est un flux analysable");
+        assert_eq!(
+            flux.title.as_deref(),
+            Some(titre_attendu),
+            "le titre du flux est du texte, jamais échappé"
+        );
+        assert_eq!(
+            flux.entries[0].title.as_deref(),
+            Some(titre_attendu),
+            "le titre de l'entrée est du texte, jamais échappé"
+        );
+        assert_eq!(
+            flux.entries[0].summary.as_deref(),
+            Some(resume_attendu),
+            "un résumé text/plain reste échappé"
+        );
+
+        // RSS 1.0 : le `description` d'un item y est rendu comme un texte brut, la règle du
+        // résumé échappé y a donc cours ; le titre y suit le même chemin texte que l'Atom.
+        // (En RSS 2.0, `feed-rs` traite `description` comme du HTML — l'échappement d'un
+        // résumé texte n'y est pas observable.)
+        let rss = format!(
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n\
+             <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"\n\
+             \x20         xmlns=\"http://purl.org/rss/1.0/\">\n  \
+             <channel rdf:about=\"https://example.org\">\n    <title>{titre_ecrit}</title>\n    \
+             <link>https://example.org</link>\n    <description>Un flux de test</description>\n  \
+             </channel>\n  \
+             <item rdf:about=\"https://example.org/1\">\n    \
+             <title>{titre_ecrit}</title>\n    <link>https://example.org/1</link>\n    \
+             <description>{titre_ecrit}</description>\n  </item>\n</rdf:RDF>"
+        );
+        let flux = parse_feed(rss.as_bytes(), &url_du_flux(), 10).expect("le RSS est un flux analysable");
+        assert_eq!(
+            flux.title.as_deref(),
+            Some(titre_attendu),
+            "le titre du flux est du texte, jamais échappé"
+        );
+        assert_eq!(
+            flux.entries[0].title.as_deref(),
+            Some(titre_attendu),
+            "le titre de l'entrée est du texte, jamais échappé"
+        );
+        assert_eq!(
+            flux.entries[0].summary.as_deref(),
+            Some(resume_attendu),
+            "un résumé texte reste échappé"
+        );
     }
 }
