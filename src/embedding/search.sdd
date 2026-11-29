@@ -42,7 +42,17 @@ Depends on:
   ./config.sdd, ./target.sdd, ./provider.sdd, ./reconcile.sdd, ./source.sdd, ./error.sdd, /src/rbac.sdd, /src/users/user.sdd, /src/auth/principal.sdd, @sea_orm, @tokio, @tracing, @serde.
 
 Tasks:
-  [ ] Lot 3, case E12 : paramètres, accès et voie vectorielle — tests d'abord (`Scenario` 1 à 5), puis ./search.rs ; déclarer `pub mod search;` dans ./mod.rs. Si sea-orm ne permet pas la requête décrite avec des paramètres liés, STOP et question.
+  [x] Lot 3, case E12 : paramètres, accès et voie vectorielle — tests d'abord (`Scenario` 1 à 5), puis ./search.rs ; déclarer `pub mod search;` dans ./mod.rs. Si sea-orm ne permet pas la requête décrite avec des paramètres liés, STOP et question.
+      Validé 2026-11-29 (synthèse validator PASS : banc S2–S5 joués par le primary —
+      4 passed rc 0 — et S1 sur MockDatabase sans attente ; une seule requête portant
+      condition d'accès + `IS NOT NULL` + modèle + `vector_dims` dans le même WHERE,
+      `CASE` sans `ELSE`, paramètres liés partout hors noms contrôlés, ordre distance
+      puis clé ; le conditionnel sea-orm ne s'est pas présenté).
+      [?] S3 « sans autre requête » : impossible à asserter sur une base réelle ; la
+          fidélité repose sur le retour anticipé structurel avant toute requête. Choix
+          provisoire : assertion du compteur fournisseur inchangé, suffsante.
+      [?] Les six marques « case E13 » (repli, `not_up_to_date` à 0) sont le
+          périmètre reporté : rien de mordu ici. Choix provisoire : E13 les mord.
   [ ] Lot 3, case E13 : repli et compte — tests d'abord (`Scenario` 6 à 8), puis le repli et `not_up_to_date`.
 
 Done when:

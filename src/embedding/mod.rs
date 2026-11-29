@@ -5,6 +5,7 @@ pub mod lymaille_provider;
 pub mod migration;
 pub mod provider;
 pub mod reconcile;
+pub mod search;
 pub mod source;
 pub mod step;
 pub(crate) mod target;
