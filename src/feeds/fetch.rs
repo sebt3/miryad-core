@@ -236,50 +236,68 @@ impl Fetcher {
     /// jugées, connexion épinglée sur les seules adresses jugées (`resolve_to_addrs`),
     /// mandataire désactivé, redirections automatiques désactivées.
     async fn client_for(&self, url: &reqwest::Url) -> Result<reqwest::Client, FeedsError> {
-        let Some(host) = url.host_str().filter(|host| !host.is_empty()) else {
-            tracing::debug!("feeds fetch: url");
-            return Err(FeedsError::FeedUnavailable);
+        // Amendement 2026-11-29 (`./fetch.sdd`, `OI-8`) : l'hôte littéral se reconnaît à la
+        // forme typée de l'URL — `Url::domain()` n'est `Some` que pour un `Host::Domain`, jamais
+        // pour `Host::Ipv4` ou `Host::Ipv6` (le seul cas où `host_str()` crochète l'adresse).
+        let (host, literal): (String, Option<IpAddr>) = if let Some(domain) = url.domain() {
+            (domain.to_owned(), None)
+        } else {
+            // Forme sérialisée : IPv4 en pointillé, IPv6 entre crochets ; le nom comparé
+            // aux listes est l'adresse rendue **sans crochets** par le `Display` de `IpAddr`.
+            let Some(address) = url
+                .host()
+                .map(|host| host.to_string())
+                .as_deref()
+                .map(|serialized| {
+                    serialized
+                        .strip_prefix('[')
+                        .and_then(|inner| inner.strip_suffix(']'))
+                        .unwrap_or(serialized)
+                })
+                .and_then(|name| name.parse::<IpAddr>().ok())
+            else {
+                tracing::debug!("feeds fetch: url");
+                return Err(FeedsError::FeedUnavailable);
+            };
+            (address.to_string(), Some(address))
         };
         let Some(port) = url.port_or_known_default() else {
             tracing::debug!("feeds fetch: url");
             return Err(FeedsError::FeedUnavailable);
         };
-        let addresses: Vec<SocketAddr> = match host.parse::<IpAddr>() {
-            Ok(address) => {
-                // Hôte littéral IP : jugé directement, sans résolution.
-                if !address_allowed(&self.policy, host, address) {
-                    tracing::debug!("feeds fetch: address");
-                    return Err(FeedsError::FeedUnavailable);
-                }
-                vec![SocketAddr::new(address, port)]
+        let addresses: Vec<SocketAddr> = if let Some(address) = literal {
+            // Hôte littéral IPv4 ou IPv6 : jugé directement, sans résolution.
+            if !address_allowed(&self.policy, &host, address) {
+                tracing::debug!("feeds fetch: address");
+                return Err(FeedsError::FeedUnavailable);
             }
-            Err(_not_literal) => {
-                let Ok(found) = self.resolver.resolve(host, port).await else {
-                    tracing::debug!("feeds fetch: resolve");
-                    return Err(FeedsError::FeedUnavailable);
-                };
-                if found.is_empty() {
-                    tracing::debug!("feeds fetch: resolve");
-                    return Err(FeedsError::FeedUnavailable);
-                }
-                if found
-                    .iter()
-                    .any(|address| !address_allowed(&self.policy, host, *address))
-                {
-                    tracing::debug!("feeds fetch: address");
-                    return Err(FeedsError::FeedUnavailable);
-                }
-                found
-                    .into_iter()
-                    .map(|address| SocketAddr::new(address, port))
-                    .collect()
+            vec![SocketAddr::new(address, port)]
+        } else {
+            let Ok(found) = self.resolver.resolve(&host, port).await else {
+                tracing::debug!("feeds fetch: resolve");
+                return Err(FeedsError::FeedUnavailable);
+            };
+            if found.is_empty() {
+                tracing::debug!("feeds fetch: resolve");
+                return Err(FeedsError::FeedUnavailable);
             }
+            if found
+                .iter()
+                .any(|address| !address_allowed(&self.policy, &host, *address))
+            {
+                tracing::debug!("feeds fetch: address");
+                return Err(FeedsError::FeedUnavailable);
+            }
+            found
+                .into_iter()
+                .map(|address| SocketAddr::new(address, port))
+                .collect()
         };
         let Ok(client) = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
             .user_agent(USER_AGENT)
-            .resolve_to_addrs(host, &addresses)
+            .resolve_to_addrs(&host, &addresses)
             .build()
         else {
             tracing::debug!("feeds fetch: transport");
@@ -306,6 +324,7 @@ mod tests {
     use crate::feeds::error::FeedsError;
     use crate::feeds::policy::{FeedsNetPolicy, IpNet};
     use async_trait::async_trait;
+    use std::collections::BTreeSet;
     use std::net::IpAddr;
     use std::sync::Arc;
     use std::sync::Mutex;
@@ -324,6 +343,19 @@ mod tests {
     impl Resolver for FixedResolver {
         async fn resolve(&self, _host: &str, _port: u16) -> std::io::Result<Vec<IpAddr>> {
             Ok(self.0.clone())
+        }
+    }
+
+    /// Résolveur qui échoue toujours : prouve qu'aucune résolution n'est demandée (les deux
+    /// `Scenario` IPv6 de l'amendement 2026-11-29, `OI-8`).
+    struct FailResolver;
+
+    #[async_trait]
+    impl Resolver for FailResolver {
+        async fn resolve(&self, _host: &str, _port: u16) -> std::io::Result<Vec<IpAddr>> {
+            Err(std::io::Error::other(
+                "aucune resolution ne doit etre demandee pour une adresse litterale",
+            ))
         }
     }
 
@@ -365,9 +397,17 @@ mod tests {
         where
             F: Fn(&Captured) -> Reply + Send + Sync + 'static,
         {
-            let listener = TcpListener::bind("127.0.0.1:0")
+            Self::spawn_on("127.0.0.1:0", respond).await
+        }
+
+        /// Serveur lié sur l'adresse demandée, par exemple `[::1]:0` (Scenario IPv6).
+        async fn spawn_on<F>(bind: &str, respond: F) -> Stub
+        where
+            F: Fn(&Captured) -> Reply + Send + Sync + 'static,
+        {
+            let listener = TcpListener::bind(bind)
                 .await
-                .expect("écouteur TCP libre sur 127.0.0.1");
+                .expect("écouteur TCP libre sur l'adresse demandée");
             let port = listener
                 .local_addr()
                 .expect("adresse locale de l'écouteur")
@@ -781,6 +821,96 @@ mod tests {
                 "le journal ne doit pas contenir {forbidden:?} : {journal}"
             );
         }
+    }
+
+    /// Scenario « une adresse IPv6 littérale autorisée est jointe » (amendement 2026-11-29,
+    /// `OI-8`) : serveur factice lié à `[::1]`, résolveur qui échoue toujours pour prouver le
+    /// « sans résolution » ; la plage `::1/128` puis la liste d'hôtes portant `::1` — sans
+    /// crochets — rendent chacune le corps.
+    #[tokio::test]
+    async fn scenario_une_adresse_ipv6_litterale_autorisee_est_jointe() {
+        let stub = Stub::spawn_on("[::1]:0", |_| Reply::Done(ok_body(b"<feed/>"))).await;
+        let by_cidr = Fetcher::new(
+            FeedsNetPolicy {
+                allowed_cidrs: vec![net("::1/128")],
+                ..Default::default()
+            },
+            Arc::new(FailResolver),
+        );
+        let outcome = by_cidr
+            .fetch(&stub.url("[::1]", "/"), &Validators::default())
+            .await;
+        match outcome {
+            Ok(FetchOutcome::Fetched { body, .. }) => {
+                assert_eq!(
+                    body, b"<feed/>",
+                    "la plage ::1/128 doit joindre le serveur lie a [::1] sans resolution"
+                );
+            }
+            other => panic!("l'adresse litterale ::1 ne doit passer par aucune resolution : {other:?}"),
+        }
+        let by_host = Fetcher::new(
+            FeedsNetPolicy {
+                allowed_hosts: BTreeSet::from(["::1".to_string()]),
+                ..Default::default()
+            },
+            Arc::new(FailResolver),
+        );
+        let outcome = by_host
+            .fetch(&stub.url("[::1]", "/"), &Validators::default())
+            .await;
+        match outcome {
+            Ok(FetchOutcome::Fetched { body, .. }) => {
+                assert_eq!(
+                    body, b"<feed/>",
+                    "la liste d'hotes doit recevoir ::1 sans crochets comme nom d'hote"
+                );
+            }
+            other => panic!("le nom d'hote compare aux listes est l'adresse sans crochets : {other:?}"),
+        }
+        assert_eq!(
+            stub.requests().len(),
+            2,
+            "une requête par récupération, aucune résolution"
+        );
+    }
+
+    /// Scenario « une adresse IPv6 littérale refusée n'est pas contactée » (amendement
+    /// 2026-11-29, `OI-8`) : la politique par défaut visée sur l'adresse littérale, puis un
+    /// serveur autorisé qui redirige vers `http://[::1]:port/` — `002` deux fois et le serveur
+    /// lié à `[::1]` ne reçoit aucune requête, par la redirection non plus.
+    #[tokio::test]
+    async fn scenario_une_adresse_ipv6_litterale_refusee_n_est_pas_contactee() {
+        let v6 = Stub::spawn_on("[::1]:0", |_| Reply::Done(ok_body(b"<v6/>"))).await;
+        let location = format!("http://[::1]:{}/", v6.port);
+        let relay = Stub::spawn(move |request| {
+            if request.uri == "/via" {
+                return Reply::Done(redirect(&location));
+            }
+            Reply::Done(ok_body(b"<relay/>"))
+        })
+        .await;
+        let strict = Fetcher::new(
+            FeedsNetPolicy::default(),
+            Arc::new(FixedResolver(vec![ip("127.0.0.1")])),
+        );
+        let outcome = strict.fetch(&v6.url("[::1]", "/"), &Validators::default()).await;
+        assert!(
+            matches!(outcome, Err(FeedsError::FeedUnavailable)),
+            "la politique par défaut doit refuser l'adresse littérale ::1 : {outcome:?}"
+        );
+        let relayed = Fetcher::new(loopback_policy(), Arc::new(FixedResolver(vec![ip("127.0.0.1")])));
+        let outcome = relayed
+            .fetch(&relay.url("127.0.0.1", "/via"), &Validators::default())
+            .await;
+        assert!(
+            matches!(outcome, Err(FeedsError::FeedUnavailable)),
+            "une redirection vers l'adresse littérale ::1 doit être refusée sans la contacter : {outcome:?}"
+        );
+        assert!(
+            v6.requests().is_empty(),
+            "le serveur lié à [::1] ne doit avoir reçu aucune requête, ni par la littérale ni par la redirection"
+        );
     }
 
     // ——— Capture des traces (patron de `tests/events_config.rs`) ———
