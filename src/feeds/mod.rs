@@ -46,6 +46,11 @@ mod parse;
 /// Règles pures de la garde réseau (`./policy.sdd`, case F5) : URL, adresses, plafonds,
 /// environnement. Appliquées par `./fetch.rs` (case F6).
 pub mod policy;
+/// Interrogation des flux dus (`./poll.sdd`, cases F14 et F15) : réservation par mise à jour
+/// conditionnelle, récupération hors transaction avec les validateurs stockés, écriture des
+/// entrées, replanification et recul borné en cas d'échec. Le step de workflow qui l'enveloppe
+/// est la case F16 (`./step.sdd`).
+pub mod poll;
 /// Vie des abonnements et des flux (`./subscriptions.sdd`, case F11) : s'abonner, se
 /// désabonner, lister — plafond double-vérifié, verrous ordonnés, création hors transaction.
 pub mod subscriptions;
