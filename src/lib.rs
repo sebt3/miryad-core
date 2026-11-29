@@ -115,6 +115,7 @@
 //! | `events` | Journal d'événements : boîte d'envoi `emit` transactionnelle et dispatcher vers les consommateurs — **aucune** route, aucune surface montée ; hors défaut, implique `workflow` (donc `db`) | aucune de plus (via `workflow`) |
 //! | `triggers` | Déclencheurs de workflow : liaisons paramétrées par horaire ou par événement, réveillées par l'objet périodique de `workflow`, consommées via le journal d'événements ; hors défaut, implique `events` (donc `workflow` et `db`) | aucune de plus (via `events`) |
 //! | `notifications` | Boîte de réception : notifications créées à la remise des événements, lecture groupée, marquage, coupures, purge par l'objet périodique de `workflow` ; surfaces REST et MCP fournies par la crate ; hors défaut, implique `events` (donc `workflow` et `db`) | aucune de plus (via `events`) |
+//! | `feeds` | Flux Atom et RSS : abonnements, récupération gardée, entrées dédoublonnées ; surfaces REST et MCP fournies par la crate ; hors défaut, implique `triggers` (donc `events`, `workflow` et `db`) | `feed-rs`, `ipnet` |
 //!
 //! Voir aussi la bibliothèque [`dsd/`](https://github.com/sebt3/miryad-core/tree/main/dsd) : le Domain
 //! [`miryad-core`](https://github.com/sebt3/miryad-core/blob/main/dsd/miryad-core.md) et une Solution par
@@ -618,6 +619,150 @@ mod tests {
         );
     }
 
+    /// Scénario verrouillé : « la surface plate existe sous feeds » (`./feeds/mod.sdd`, case
+    /// F20) et « surface sous feeds » (`./lib.sdd`, amendement 2026-11-27). Sous
+    /// `--no-default-features --features feeds` (qui implique `triggers`, donc `events`,
+    /// `workflow` et `db`, dans `[features]`), le module gate résout par les chemins plats
+    /// `miryad_core::feeds::…` — types en position `Option`, items de fonction référencés sans
+    /// appel — et la doc de crate honore le paragraphe amendé du `Must` : le tableau nomme la
+    /// feature `feeds` hors `default`, impliquant `triggers`, et le `///` de la déclaration
+    /// porte la même implication. Sous les features additionnelles, `register_feed_tools`
+    /// (`mcp`) et `FeedsHostModule` (`lymaille`) s'ajoutent à la surface, au `cfg` près de
+    /// l'`Exposes` de `./feeds/mod.sdd`.
+    #[cfg(feature = "feeds")]
+    #[test]
+    fn feeds_gated_surface() {
+        // Témoins en position de type, groupés par tranche de sept paramètres ou moins (seuil
+        // `clippy::too_many_arguments`, harnais `pedantic`) — jamais instanciés.
+        fn witness_error_policy(
+            _: Option<crate::feeds::FeedsError>,
+            _: Option<crate::feeds::FeedsFailure>,
+            _: Option<crate::feeds::FeedsNetPolicy>,
+            _: Option<crate::feeds::IpNet>,
+        ) {
+        }
+        fn witness_service(
+            _: Option<crate::feeds::FeedsLimits>,
+            _: Option<crate::feeds::FeedsService>,
+            _: Option<crate::feeds::FeedAudience>,
+        ) {
+        }
+        fn witness_views(
+            _: Option<crate::feeds::SubscriptionView>,
+            _: Option<crate::feeds::EntryItem>,
+            _: Option<crate::feeds::EntryDetail>,
+            _: Option<crate::feeds::EntryFilter>,
+            _: Option<crate::feeds::EntryStateChange>,
+        ) {
+        }
+        fn witness_poll(_: Option<crate::feeds::PollReport>, _: Option<crate::feeds::FeedsPollStep>) {}
+        // `feeds_router` est générique sur l'état de l'hôte : résolu sous les bornes `where`
+        // qu'il exige, jamais instancié (patron de `all_features_surface`).
+        fn _feeds_router_resolves<S>()
+        where
+            S: Clone + Send + Sync + 'static,
+            crate::auth::MiryadAuthState: axum::extract::FromRef<S>,
+        {
+            std::hint::black_box(crate::feeds::feeds_router::<S>);
+        }
+        #[cfg(feature = "mcp")]
+        fn _register_feed_tools_resolves() {
+            std::hint::black_box(crate::feeds::register_feed_tools);
+        }
+        // `FeedsHostModule` n'existe que sous `lymaille` en plus de `feeds` (`Exposes` de
+        // `./feeds/mod.sdd`) ; en position de type, jamais instancié.
+        #[cfg(feature = "lymaille")]
+        fn witness_host(_: Option<crate::feeds::FeedsHostModule>) {}
+        witness_error_policy(None, None, None, None);
+        witness_service(None, None, None);
+        witness_views(None, None, None, None, None);
+        witness_poll(None, None);
+        // Fonctions et constante référencées en valeur sans être appelées — leur sémantique est
+        // prouvée dans les tests inline de leurs fichiers (patron de
+        // `notifications_gated_surface`).
+        std::hint::black_box(crate::feeds::FEED_ENTRY_CREATED);
+        std::hint::black_box(crate::feeds::feed_scope);
+        std::hint::black_box(crate::feeds::register_feed_events);
+        std::hint::black_box(crate::feeds::subscribe);
+        std::hint::black_box(crate::feeds::unsubscribe);
+        std::hint::black_box(crate::feeds::list_subscriptions);
+        std::hint::black_box(crate::feeds::list_entries);
+        std::hint::black_box(crate::feeds::get_entry);
+        std::hint::black_box(crate::feeds::set_entry_state);
+        std::hint::black_box(crate::feeds::mark_all_read);
+        std::hint::black_box(crate::feeds::poll_due);
+        std::hint::black_box(crate::feeds::feeds_poll_binding);
+        #[cfg(feature = "lymaille")]
+        witness_host(None);
+        let lib = crate_source();
+        let doc = crate_doc_block(lib);
+        let feeds_row = doc
+            .lines()
+            .find(|line| line.trim_start().starts_with("//! | `feeds`"))
+            .expect(
+                "le tableau des features de la doc de crate doit nommer `feeds` \
+                 (`Must` de `./lib.sdd`, amendement 2026-11-27)",
+            );
+        assert!(
+            feeds_row.contains("hors défaut") && feeds_row.contains("implique `triggers`"),
+            "la ligne `feeds` doit dire la feature hors défaut et impliquant `triggers` : \
+             `{feeds_row}`"
+        );
+        let decl_at = lib
+            .find("pub mod feeds;")
+            .expect("`pub mod feeds` est déclaré à la racine");
+        // Même collecte que `notifications_gated_surface` : saut des lignes d'attribut avant le
+        // bloc `///`, garde anti-vacuité.
+        let mod_doc: String = lib[..decl_at]
+            .lines()
+            .rev()
+            .skip_while(|line| {
+                let trimmed = line.trim_start();
+                trimmed.is_empty() || trimmed.starts_with("#[")
+            })
+            .take_while(|line| line.trim_start().starts_with("///"))
+            .map(str::trim)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            !mod_doc.is_empty(),
+            "la collecte du `///` de `pub mod feeds` doit trouver un bloc de doc non vide \
+             (garde anti-vacuité) : `{mod_doc}`"
+        );
+        assert!(
+            mod_doc.contains("implique `triggers`"),
+            "le `///` de `pub mod feeds` doit dire l'implication de `triggers` (`Must` de \
+             `./lib.sdd`, amendement 2026-11-27) : `{mod_doc}`"
+        );
+    }
+
+    /// Verrou de la description du type `feeds.entry.created` (solde du `[?]` de
+    /// `src/feeds/audience.sdd`, case F9) : la description portée par le
+    /// registre — celle qu'affiche le catalogue notifiable de
+    /// `src/notifications/preferences.rs` — est exactement `"New entry in a subscribed feed"`.
+    /// Patron « catalogue » des tests de `src/events/config.rs` : `notifiable()` est
+    /// l'accesseur `pub(crate)` de `src/events/config.rs` qui alimente ce catalogue, atteint
+    /// ici depuis les tests de la même crate. Tranche consignée : `notifiable()` n'existe que
+    /// sous la feature `notifications` (le `cfg` de son graphe dans `events/config.rs`) — sous
+    /// `feeds` seul, aucune surface publique n'expose la description stockée ; le verrou tourne
+    /// donc sous `feeds` + `notifications`, couvert par les profils `vanyline` et `complet` de
+    /// `/tooling.sdd`.
+    #[cfg(all(feature = "feeds", feature = "notifications"))]
+    #[test]
+    fn feeds_entry_created_porte_sa_description() {
+        let mut kinds = crate::events::EventKinds::default();
+        crate::feeds::register_feed_events(&mut kinds).expect("la déclaration du type des flux réussit");
+        assert_eq!(
+            kinds.notifiable(),
+            vec![(crate::feeds::FEED_ENTRY_CREATED, "New entry in a subscribed feed")],
+            "le type `feeds.entry.created` porté par le registre alimentant le catalogue \
+             notifiable porte exactement la description de `src/feeds/audience.sdd`"
+        );
+    }
+
     // Les six tests de contrat documentaire (`test_lint_exemption_alignment`,
     // `query_doc_matches_reality`, `hook_error_doc`, `doc_links_feature_stable`,
     // `documented_paths_resolve`, `bin_target_unaffected`) comparent le contrat racine au source
@@ -967,7 +1112,7 @@ mod tests {
     /// modules toujours compilés par témoins de types, `workflow` par ses quatre items promis,
     /// `frontend` et `mcp` par l'item de leur routeur sous bornes, jamais appelé ; `dashboards`,
     /// `events` et `triggers` s'y ajoutent depuis l'amendement 2026-11-24 par des témoins de
-    /// leurs modules gates, `notifications` depuis l'amendement 2026-11-27.
+    /// leurs modules gates, `notifications` et `feeds` depuis l'amendement 2026-11-27.
     #[cfg(all(feature = "static-frontend", feature = "mcp", feature = "workflow"))]
     #[test]
     fn all_features_surface() {
@@ -1026,6 +1171,10 @@ mod tests {
             _: Option<crate::notifications::NotificationsConsumer>,
         ) {
         }
+        // Amendement 2026-11-27 (`feeds`) : même contrat pour le module gated de plus —
+        // témoins de types, jamais instanciés.
+        #[cfg(feature = "feeds")]
+        fn witness_feeds(_: Option<crate::feeds::FeedsError>, _: Option<crate::feeds::FeedsService>) {}
         witness(None, None, None, None);
         witness_always(None, None, None, None);
         witness_workflow(None, None, None, None);
@@ -1037,6 +1186,8 @@ mod tests {
         witness_triggers(None, None);
         #[cfg(feature = "notifications")]
         witness_notifications(None, None);
+        #[cfg(feature = "feeds")]
+        witness_feeds(None, None);
     }
 
     /// Scénario verrouillé : « l'exécutable miryad reste hors de l'exemption racine »

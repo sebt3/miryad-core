@@ -1,9 +1,22 @@
-//! Flux Atom et RSS (feature `feeds`) : abonnements, récupération gardée, entrées
-//! dédoublonnées (DSD `dsd/miryad-core/feeds.md`).
+//! Flux Atom et RSS (feature `feeds`, désactivée par défaut, implique `triggers`, donc
+//! `events`, `workflow` et `db`) — agrégation contractuelle portée par `./mod.sdd` :
+//! déclarations, gating et ré-exports plats ; tout le comportement est chez les enfants
+//! (`./error.sdd` `./migration.sdd` `./entity.sdd` `./policy.sdd` `./fetch.sdd` `./parse.sdd`
+//! `./config.sdd` `./audience.sdd` `./ingest.sdd` `./subscriptions.sdd` `./entries.sdd`
+//! `./poll.sdd` `./step.sdd` `./rest.sdd` `./mcp.sdd` `./host.sdd`). DSD
+//! `dsd/miryad-core/feeds.md`.
 //!
-//! Périmètre des cases F1 et F2 : [`error`] et [`migration`] seuls. L'agrégation de la surface
-//! du module (ré-exports, service, surfaces REST/MCP) relève de la case F20 (`./mod.sdd`) et
-//! n'est pas amorcée ici.
+//! Le câblage est à l'hôte : appeler [`register_feed_events`] sur son `EventKinds` pour y
+//! déclarer le type `feeds.entry.created` et sa règle d'audience ; construire une fois le
+//! [`FeedsService`] (base, bornes et politique lues des variables `MIRYAD_FEEDS_*`) et le passer
+//! à toutes les surfaces ; enregistrer le [`FeedsPollStep`] dans son `StepRegistry` et lier
+//! `feeds_poll_binding` dans son registre de liaisons internes ; fusionner `feeds_router` dans
+//! son `axum::Router` ; appeler [`register_feed_tools`] sur son `McpToolRegistry` (feature
+//! `mcp`) ; enregistrer le [`FeedsHostModule`] (feature `lymaille`).
+//!
+//! Deux bornes de cette version : les entrées ne sont jamais purgées — la table ne connait
+//! aucune rétention ; et `title` s'affiche comme texte, `summary` et `content` sont du HTML
+//! assaini.
 
 /// Événement « nouvelle entrée » et sa règle d'audience (`./audience.sdd`, case F9) : type
 /// `feeds.entry.created`, portée `feeds/{id}`, abonnés courants du flux.
@@ -13,26 +26,24 @@ pub mod audience;
 /// Aucune cellule globale, aucune requête à la construction.
 pub mod config;
 pub mod entity;
-/// Lecture des entrées et de leur état personnel (`./entries.sdd`, case F12) : liste suivie
-/// des abonnements et filtres en base, détail avec le contenu et l'état de l'appelant.
-/// L'écriture de l'état (`set_entry_state`, `mark_all_read`) relève de la case F13.
+/// Lecture des entrées et de leur état personnel (`./entries.sdd`, cases F12 et F13) : liste
+/// suivie des abonnements et filtres en base, détail avec le contenu et l'état de l'appelant,
+/// écriture de l'état (`set_entry_state`, `mark_all_read`).
 pub mod entries;
 pub mod error;
 /// Récupération HTTP sous garde réseau (`./fetch.sdd`, case F6) : la seule sortie réseau du
-/// module. Module privé ; ses items `pub(crate)` restent atteignables par les enfants de
-/// `feeds`. Appelants : ./subscriptions.rs (case F11, `Fetcher::fetch` et `FetchOutcome`),
-/// ./config.rs (le `Fetcher`, le `Resolver` et le `SystemResolver`) et ./poll.rs (cases F14 et
-/// F15). L'`allow(dead_code)` que la case F20 (`./mod.sdd`, Tasks) devait retirer est levé dès
-/// la case F16 : `./poll.rs` atteint le module, plus aucun item n'y est mort.
+/// module. Module privé ; ses appelants sont ./subscriptions.rs (case F11), ./config.rs (case
+/// F8) et ./poll.rs (cases F14 à F16).
 mod fetch;
 /// Module d'hôte Rhai `feed_reader` (`./host.sdd`, case F19) : lecture des flux de l'appelant
-/// pour les sessions et scripts, compilé seulement sous la feature `lymaille` en plus de `feeds`.
+/// pour les sessions et scripts, compilé seulement sous la feature `lymaille` en plus de
+/// `feeds`.
 #[cfg(feature = "lymaille")]
 pub mod host;
 /// Écriture dédupliquée des entrées (`./ingest.sdd`, case F10) : la seule écriture de la table
 /// des entrées, insertions en ordre inverse du document, `ON CONFLICT (feed_id, identity) DO
-/// NOTHING`. Module privé ; ses appelants sont ./subscriptions.rs (case F11) et le step de
-/// poll (case F14).
+/// NOTHING`. Module privé ; ses appelants sont ./subscriptions.rs (case F11) et ./poll.rs
+/// (cases F14 et F15).
 mod ingest;
 /// Outils MCP des flux (`./mcp.sdd`), compilés seulement sous la feature `mcp`.
 #[cfg(feature = "mcp")]
@@ -41,18 +52,16 @@ pub mod mcp;
 /// (case F3). Jamais `pub`.
 pub(crate) mod migration;
 /// Analyse des documents de flux (`./parse.sdd`, case F7) : octets bruts vers entrées bornées,
-/// assainies, à identité stable. Module privé ; ses appelants sont `./subscriptions.rs`
-/// (case F11, `parse_feed` et `ParsedFeed`), `./ingest.rs` (case F10, `ParsedEntry`) et
-/// `./poll.rs` (cases F14 et F15). L'`allow(dead_code)` que la case F20 (`./mod.sdd`, Tasks)
-/// devait retirer est levé dès la case F16 : plus aucun item n'y est mort.
+/// assainies, à identité stable. Module privé ; ses appelants sont ./subscriptions.rs (case
+/// F11), ./ingest.rs (case F10) et ./poll.rs (cases F14 et F15).
 mod parse;
 /// Règles pures de la garde réseau (`./policy.sdd`, case F5) : URL, adresses, plafonds,
-/// environnement. Appliquées par `./fetch.rs` (case F6).
+/// environnement. Appliquées par ./fetch.rs (case F6).
 pub mod policy;
 /// Interrogation des flux dus (`./poll.sdd`, cases F14 et F15) : réservation par mise à jour
 /// conditionnelle, récupération hors transaction avec les validateurs stockés, écriture des
 /// entrées, replanification et recul borné en cas d'échec. Le step de workflow qui l'enveloppe
-/// est la case F16 (`./step.sdd`).
+/// est ./step.rs (case F16).
 pub mod poll;
 /// Surface REST du module (`./rest.sdd`, case F17) : le routeur que l'hôte fusionne, sept
 /// routes sous `/api/v1/feeds`, aucune logique — `resolve_user`, ./subscriptions.rs et
@@ -65,6 +74,29 @@ pub mod step;
 /// désabonner, lister — plafond double-vérifié, verrous ordonnés, création hors transaction.
 pub mod subscriptions;
 
+// Ré-exports à plat, par sous-module (ordre alphabétique des sous-modules), exactement la liste
+// de l'`Exposes` de ./mod.sdd. À l'intérieur des accolades, rustfmt impose son tri des noms —
+// pure cosmetique.
+pub use audience::{FEED_ENTRY_CREATED, FeedAudience, feed_scope, register_feed_events};
+pub use config::{FeedsLimits, FeedsService};
+pub use entries::{
+    EntryDetail, EntryFilter, EntryItem, EntryStateChange, get_entry, list_entries, mark_all_read,
+    set_entry_state,
+};
+pub use error::{FeedsError, FeedsFailure};
+#[cfg(feature = "lymaille")]
+pub use host::FeedsHostModule;
+#[cfg(feature = "mcp")]
+pub use mcp::register_feed_tools;
+pub use policy::{FeedsNetPolicy, IpNet};
+pub use poll::{PollReport, poll_due};
+pub use rest::feeds_router;
+pub use step::{FeedsPollStep, feeds_poll_binding};
+pub use subscriptions::{SubscriptionView, list_subscriptions, subscribe, unsubscribe};
 // ./mod.sdd `Exposes` : ré-export consommé par `/src/migration/mod.rs` depuis le clos de la
 // case d'assemblage (`/src/migration/mod.sdd`, amendement 2026-11-27).
 pub(crate) use migration::migrations;
+
+// Le Scenario « la surface plate existe sous feeds » (`./mod.sdd`) est verrouillé par le témoin
+// `feeds_gated_surface` de `/src/lib.rs`, sous le même gating que ce module (patron des cases
+// `notifications` et `triggers` de la racine) — aucun témoin inline ne s'ajoute ici.
