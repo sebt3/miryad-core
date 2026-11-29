@@ -5,9 +5,9 @@
 //! le lot ; un `DbErr` interrompt l'appel et remonte. `./step.sdd` (case F16) en fait un step
 //! de workflow.
 //!
-//! Case F14 : réservation, échecs, recul et `304`. La transaction de succès est posée ici dans
-//! sa structure (verrou, `store_entries`, dates, compteur, échéance) ; l'**émission** de
-//! `FEED_ENTRY_CREATED` pour les entrées nouvelles relève de la case F15.
+//! Case F14 : réservation, échecs, recul et `304`. Case F15 : la transaction de succès —
+//! verrou, `store_entries`, émission des `FEED_ENTRY_CREATED` des entrées nouvelles d'un flux
+//! déjà lu, dates, compteur et échéance.
 
 use sea_orm::ColumnTrait as _;
 use sea_orm::ConnectionTrait;
@@ -22,6 +22,7 @@ use sea_orm::entity::prelude::DateTimeUtc;
 use sea_orm::sea_query::Expr;
 
 use super::audience::FEED_ENTRY_CREATED;
+use super::audience::feed_scope;
 use super::config::FeedsLimits;
 use super::config::FeedsService;
 use super::entity::feed;
@@ -34,6 +35,9 @@ use super::parse::ParsedFeed;
 use super::parse::parse_feed;
 use crate::events::config::EventsConfig;
 use crate::events::config::current;
+use crate::events::emit::emit_once_avec;
+use crate::events::error::EventsFailure;
+use crate::events::model::NewEvent;
 
 /// Bilan d'un cycle d'interrogation (`./poll.sdd`, `Exposes`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
@@ -109,7 +113,7 @@ pub(crate) async fn poll_due_avec(
             continue;
         }
         rapport.claimed = rapport.claimed.saturating_add(1);
-        match traiter_flux(service, &flux, now, &bornes).await? {
+        match traiter_flux(service, events, &flux, now, &bornes).await? {
             Issue::Lu(ajoutees) => {
                 rapport.fetched = rapport.fetched.saturating_add(1);
                 rapport.new_entries = rapport.new_entries.saturating_add(ajoutees);
@@ -134,6 +138,7 @@ enum Issue {
 /// ne remonte pas ; seul un `DbErr` remonte (`Must`).
 async fn traiter_flux(
     service: &FeedsService,
+    events: &EventsConfig,
     flux: &feed::Model,
     now: DateTimeUtc,
     bornes: &FeedsLimits,
@@ -178,7 +183,7 @@ async fn traiter_flux(
                 }
             };
             let tx = db.begin().await?;
-            match succes_dans_tx(&tx, flux, &analyse, &validators, now, bornes).await {
+            match succes_dans_tx(&tx, events, flux, &analyse, &validators, now, bornes).await {
                 Ok(ajoutees) => {
                     tx.commit().await?;
                     Ok(Issue::Lu(ajoutees))
@@ -192,27 +197,51 @@ async fn traiter_flux(
     }
 }
 
-/// La transaction de succès (`./poll.sdd`, `Must`) : verrou exclusif de la ligne du flux,
-/// `store_entries`, puis titre, validateurs, dates, compteur à 0 et prochaine échéance.
+/// La transaction de succès (`./poll.sdd`, `Must`, case F15) : verrou exclusif de la ligne du
+/// flux, `store_entries`, puis — pour chaque entrée ajoutée, **seulement si le flux avait déjà
+/// un `last_success_at`** (relu sur la ligne verrouillée, avant `store_entries`) — émission de
+/// `FEED_ENTRY_CREATED` par `emit_once_avec` (`../events/emit.rs`) : portée [`feed_scope`],
+/// charge utile `{"feed_id", "entry_id"}`, clé `feeds-entry:{entry_id}`, dans l'ordre croissant
+/// des identifiants rendus par `store_entries`. Un refus d'émission qui n'est pas un `DbErr`
+/// devient [`FeedsError::NotConfigured`] (`005`) et interrompt l'appel ; le `DbErr` remonte nu.
 /// Flux disparu sous le verrou : rien n'est écrit.
-///
-/// Case F15 (`./poll.sdd`, `Tasks`) : c'est ici, entre `store_entries` et la mise à jour du
-/// flux, que s'émettront les `FEED_ENTRY_CREATED` des entrées ajoutées quand le flux avait déjà
-/// un `last_success_at` — `emit_once_avec(events, tx, NewEvent { kind, scope: feed_scope(id),
-/// payload {"feed_id", "entry_id"} }, "feeds-entry:{entry_id}")`, dans l'ordre croissant des
-/// identifiants. La case F14 n'émet rien.
 async fn succes_dans_tx<C: ConnectionTrait>(
     tx: &C,
+    events: &EventsConfig,
     flux: &feed::Model,
     analyse: &ParsedFeed,
     validateurs: &Validators,
     now: DateTimeUtc,
     bornes: &FeedsLimits,
 ) -> Result<u64, FeedsFailure> {
-    let Some(_verrou) = feed::Entity::find_by_id(flux.id).lock_exclusive().one(tx).await? else {
+    let Some(ligne) = feed::Entity::find_by_id(flux.id).lock_exclusive().one(tx).await? else {
         return Ok(0);
     };
+    // La condition d'émission s'évalue sur la ligne **verrouillée**, avant toute écriture :
+    // un premier succès (`last_success_at` nul) n'émet pas ses entrées initiales (`Must`).
+    let deja_lu = ligne.last_success_at.is_some();
     let ajoutees = store_entries(tx, flux.id, &analyse.entries, now).await?;
+    if deja_lu {
+        // `store_entries` rend ses identifiants triés : cette boucle est l'ordre croissant
+        // (`Must`). La déduplication par clé (`emit_once_avec`) rend le poll rejouable.
+        for entry_id in &ajoutees {
+            emit_once_avec(
+                events,
+                tx,
+                NewEvent {
+                    kind: FEED_ENTRY_CREATED.to_string(),
+                    scope: feed_scope(flux.id),
+                    payload: serde_json::json!({ "feed_id": flux.id, "entry_id": entry_id }),
+                },
+                &format!("feeds-entry:{entry_id}"),
+            )
+            .await
+            .map_err(|refus| match refus {
+                EventsFailure::Db(err) => FeedsFailure::Db(err),
+                EventsFailure::Invalid(_) => FeedsError::NotConfigured.into(),
+            })?;
+        }
+    }
     let ecrites = u64::try_from(ajoutees.len()).unwrap_or(u64::MAX);
     feed::Entity::update_many()
         .col_expr(feed::Column::Title, Expr::value(analyse.title.clone()))
@@ -302,10 +331,14 @@ mod tests {
     use super::poll_due_avec;
     use crate::events::config::EventKinds;
     use crate::events::config::EventsConfig;
+    use crate::feeds::audience::FEED_ENTRY_CREATED;
+    use crate::feeds::audience::feed_scope;
     use crate::feeds::audience::register_feed_events;
     use crate::feeds::config::FeedsLimits;
     use crate::feeds::config::FeedsService;
-    use crate::feeds::entity::{entry, feed};
+    use crate::feeds::entity::entry;
+    use crate::feeds::entity::feed;
+    use crate::feeds::entity::subscription;
     use crate::feeds::error::FeedsFailure;
     use crate::feeds::fetch::Resolver;
     use crate::feeds::policy::FeedsNetPolicy;
@@ -602,13 +635,40 @@ mod tests {
         recues.lock().expect("verrou de test").clone()
     }
 
+    /// Relecture du journal `miryad_events` dans l'ordre d'insertion : l'identifiant de la
+    /// table est auto-incrémenté, l'ordre croissant de ses `id` **est** l'ordre d'insertion
+    /// (la morsure de l'ordre d'émission des `Scenario` de la case F15).
+    async fn journal_evenements(db: &DatabaseConnection) -> Vec<crate::events::entity::Model> {
+        let mut lignes = crate::events::entity::Entity::find()
+            .all(db)
+            .await
+            .expect("le journal des événements se relit");
+        lignes.sort_by_key(|ligne| ligne.id);
+        lignes
+    }
+
+    /// Abonnement de fixture (patron de ./audience.rs) : la table ne porte aucune clé
+    /// étrangère, aucun compte `miryad_users` n'est nécessaire.
+    async fn abonner(db: &DatabaseConnection, user_id: i32, feed_id: i32) {
+        subscription::ActiveModel {
+            id: NotSet,
+            user_id: Set(user_id),
+            feed_id: Set(feed_id),
+            created_at: Set(t0()),
+        }
+        .insert(db)
+        .await
+        .expect("l'abonnement de fixture s'insère");
+    }
+
     // ── Scenario « seuls les flux échus sont lus, dans la limite du lot » ─────────────
 
     /// Trois flux échus à des échéances distinctes, un à échéance future, `poll_batch` 2 :
     /// au premier appel deux requêtes, les deux plus anciennes échéances d'abord ; au second
     /// appel au même instant une seule (la troisième échéance) ; le flux futur jamais. Le
     /// succès pose le titre, les validateurs, les dates, le compteur à 0 et l'échéance à
-    /// `now + intervalle` (l'émission est la case F15).
+    /// `now + intervalle` ; un flux nouveau (premier succès) n'émet rien (condition d'émission,
+    /// case F15).
     #[tokio::test]
     async fn scenario_seuls_les_flux_echus_sont_lus_dans_la_limite_du_lot() {
         let (port, recues) = ecouteur_atomique().await;
@@ -684,7 +744,12 @@ mod tests {
         );
         assert_eq!(a_relu.last_success_at, Some(maintenant));
         assert_eq!(entrees_du_flux(&db, a.id).await.len(), 2, "entrées écrites");
-        assert_eq!(compter_evenements(&db).await, 0, "l'émission est la case F15");
+        assert_eq!(
+            compter_evenements(&db).await,
+            0,
+            "premier succès d'un flux nouveau (`last_success_at` nul avant) : ses entrées \
+             initiales n'émettent rien (condition d'émission de la case F15, ./poll.sdd `Must`)"
+        );
     }
 
     /// Replanifie la fixture : `next_fetch_at = t0 - secondes` (négatif : `t0 + |secondes|`).
@@ -862,6 +927,189 @@ mod tests {
         assert_eq!(compter_evenements(&db).await, 0, "aucun événement");
     }
 
+    // ── Scenario « une entrée apparue émet une fois » ─────────────────────────────────
+
+    /// Case F15. Le flux est d'abord lu une fois : premier succès, `last_success_at` nul
+    /// avant — la condition d'émission est fermée et **aucune** de ses entrées initiales
+    /// n'émet (le test 1 de la case F14 le verrouille aussi, « 0 événement »). Le serveur
+    /// ajoute alors deux entrées : le poll à l'échéance suivante en ajoute deux et émet deux
+    /// `FEED_ENTRY_CREATED` de portée `feeds/{id}`, charge utile `{"feed_id","entry_id"}`,
+    /// clé `feeds-entry:{entry_id}`, dans l'ordre croissant des identifiants d'entrée (l'ordre
+    /// d'insertion au journal). Second poll sans autre changement : rien de de plus, aucune
+    /// re-émission.
+    #[tokio::test]
+    async fn scenario_une_entree_apparue_emet_une_fois() {
+        let nombre = Arc::new(Mutex::new(2usize));
+        let script_nombre = Arc::clone(&nombre);
+        let script: FacteurReponse = Arc::new(move |chemin, _tete| {
+            let suffixe = chemin.trim_start_matches('/').trim_end_matches(".xml");
+            let rendu = *script_nombre.lock().expect("verrou de test");
+            Some(reponse_atomique(
+                atome(&format!("Flux {suffixe}"), suffixe, rendu).as_bytes(),
+            ))
+        });
+        let (port, _recues) = ecouteur_script(script).await;
+        let db = base().await;
+        let maintenant = t0();
+        let flux = inserer_flux(
+            &db,
+            &format!("http://localhost:{port}/e.xml"),
+            maintenant,
+            0,
+            None,
+            None,
+        )
+        .await;
+        let service = service(db.clone(), FeedsLimits::default());
+        let events = config_evenements();
+
+        // Premier succès du flux : `last_success_at` nul avant, aucune émission (`Must` de
+        // ./poll.sdd : émettre « si le flux avait déjà un last_success_at »).
+        let tour1 = poll_due_avec(&service, &events, maintenant)
+            .await
+            .expect("le premier tour réussit");
+        assert_eq!(tour1.new_entries, 2, "les deux entrées initiales sont écrites");
+        assert_eq!(
+            recharger_flux(&db, flux.id).await.last_success_at,
+            Some(maintenant)
+        );
+        assert_eq!(
+            compter_evenements(&db).await,
+            0,
+            "un flux nouveau n'émet pas ses entrées initiales"
+        );
+
+        // Le serveur ajoute deux entrées ; le flux est relu à son échéance suivante.
+        let avant: Vec<i64> = entrees_du_flux(&db, flux.id)
+            .await
+            .into_iter()
+            .map(|entree| entree.id)
+            .collect();
+        *nombre.lock().expect("verrou de test") = 4;
+        let tour2_instant = apres(maintenant, 900);
+        let tour2 = poll_due_avec(&service, &events, tour2_instant)
+            .await
+            .expect("le second tour réussit");
+        assert_eq!(tour2.fetched, 1);
+        assert_eq!(tour2.new_entries, 2, "deux entrées ajoutées");
+
+        let entrees = entrees_du_flux(&db, flux.id).await;
+        assert_eq!(entrees.len(), 4, "quatre entrées au total");
+        let mut ajoutees: Vec<i64> = entrees
+            .iter()
+            .map(|entree| entree.id)
+            .filter(|id| !avant.contains(id))
+            .collect();
+        ajoutees.sort_unstable();
+        assert_eq!(ajoutees.len(), 2, "les deux entrées neuves ont un identifiant");
+
+        let journal = journal_evenements(&db).await;
+        assert_eq!(journal.len(), 2, "deux événements, un par entrée ajoutée");
+        let mut entry_ids_emis: Vec<i64> = Vec::new();
+        for (index, ligne) in journal.iter().enumerate() {
+            assert_eq!(ligne.kind, FEED_ENTRY_CREATED, "le type est FEED_ENTRY_CREATED");
+            assert_eq!(ligne.scope, feed_scope(flux.id), "portée feeds/<id>");
+            let cle = format!("feeds-entry:{}", ajoutees[index]);
+            assert_eq!(
+                ligne.dedup_key.as_deref(),
+                Some(cle.as_str()),
+                "clé de déduplication feeds-entry:<entry_id>"
+            );
+            assert_eq!(
+                ligne.payload.get("feed_id").and_then(serde_json::Value::as_i64),
+                Some(i64::from(flux.id)),
+                "charge utile portant feed_id"
+            );
+            let emis = ligne.payload.get("entry_id").and_then(serde_json::Value::as_i64);
+            assert_eq!(emis, Some(ajoutees[index]), "charge utile portant entry_id");
+            entry_ids_emis.push(emis.unwrap_or(ajoutees[index]));
+        }
+        assert!(
+            entry_ids_emis.is_sorted(),
+            "émission dans l'ordre croissant des entry_id : {entry_ids_emis:?} \
+             (journal trié par id, auto-incrémenté = ordre d'insertion)"
+        );
+
+        // Second poll sans autre changement : rien de de plus, aucune re-émission.
+        let tour3_instant = apres(maintenant, 1_800);
+        let tour3 = poll_due_avec(&service, &events, tour3_instant)
+            .await
+            .expect("le troisième tour réussit");
+        assert_eq!(tour3.fetched, 1);
+        assert_eq!(tour3.new_entries, 0, "aucune entrée nouvelle");
+        assert_eq!(entrees_du_flux(&db, flux.id).await.len(), 4, "rien d'ajouté");
+        assert_eq!(compter_evenements(&db).await, 2, "puis rien : aucune re-émission");
+    }
+
+    // ── Scenario « une entrée modifiée n'émet pas » ───────────────────────────────────
+
+    /// Case F15. Le flux est lu une première fois (premier succès, une entrée), puis le
+    /// serveur rend la **même identité** sous un titre différent : `store_entries` met à jour
+    /// sans retour d'ajoutée — le titre est mis à jour, **aucun** événement n'est écrit,
+    /// quand bien même le flux a désormais un `last_success_at` préexistant.
+    #[tokio::test]
+    async fn scenario_une_entree_modifiee_n_emet_pas() {
+        let changement = Arc::new(Mutex::new(false));
+        let script_changement = Arc::clone(&changement);
+        let script: FacteurReponse = Arc::new(move |_chemin, _tete| {
+            let titre = if *script_changement.lock().expect("verrou de test") {
+                "Titre changé"
+            } else {
+                "Entrée d'origine"
+            };
+            let corps = format!(
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?><feed xmlns=\"http://www.w3.org/2005/Atom\"><title>Flux m</title><updated>2026-11-01T10:00:00Z</updated><entry><title>{titre}</title><id>m-1</id><link href=\"https://exemple.org/m-1\"/><updated>2026-11-01T11:00:00Z</updated></entry></feed>"
+            );
+            Some(reponse_atomique(corps.as_bytes()))
+        });
+        let (port, _recues) = ecouteur_script(script).await;
+        let db = base().await;
+        let maintenant = t0();
+        let flux = inserer_flux(
+            &db,
+            &format!("http://localhost:{port}/m.xml"),
+            maintenant,
+            0,
+            None,
+            None,
+        )
+        .await;
+        let service = service(db.clone(), FeedsLimits::default());
+        let events = config_evenements();
+
+        // Premier succès : l'entrée est ajoutée, le flux a désormais un `last_success_at`.
+        let tour1 = poll_due_avec(&service, &events, maintenant)
+            .await
+            .expect("le premier tour réussit");
+        assert_eq!(tour1.new_entries, 1, "l'entrée est d'abord ajoutée");
+        assert_eq!(compter_evenements(&db).await, 0, "premier succès, rien n'émet");
+
+        // Le serveur rend la même identité sous un titre nouveau ; le `last_success_at`
+        // préexiste désormais.
+        *changement.lock().expect("verrou de test") = true;
+        let tour2 = poll_due_avec(&service, &events, apres(maintenant, 900))
+            .await
+            .expect("le second tour réussit");
+        assert_eq!(tour2.fetched, 1);
+        assert_eq!(tour2.new_entries, 0, "mise à jour, pas ajout");
+
+        let entrees = entrees_du_flux(&db, flux.id).await;
+        assert_eq!(entrees.len(), 1, "toujours la même entrée");
+        assert_eq!(
+            entrees.first().and_then(|entree| entree.title.as_deref()),
+            Some("Titre changé"),
+            "le titre est mis à jour"
+        );
+        assert_eq!(
+            compter_evenements(&db).await,
+            0,
+            "store_entries met à jour sans retour d'ajoutée : aucun événement"
+        );
+        let relu = recharger_flux(&db, flux.id).await;
+        assert_eq!(relu.last_success_at, Some(apres(maintenant, 900)), "succès suivi");
+        assert_eq!(relu.title.as_deref(), Some("Flux m"), "titre du flux constaté");
+    }
+
     // ── Scenario « sans configuration, rien n'est réservé » ───────────────────────────
 
     /// Registre d'`events` sans `FEED_ENTRY_CREATED` : `005`, aucune requête au serveur et les
@@ -910,6 +1158,84 @@ mod tests {
         assert!(uris(&recues).is_empty(), "toujours aucune requête");
         assert_eq!(recharger_flux(&db, un.id).await.next_fetch_at, maintenant);
         assert_eq!(recharger_flux(&db, deux.id).await.next_fetch_at, maintenant);
+    }
+
+    // ── Scenario « un flux supprimé pendant sa lecture ne laisse rien » ────────────────
+
+    /// Case F15. Serveur factice qui, **pendant sa réponse** — après avoir lu la requête,
+    /// avant de la rendre — supprime le flux et son abonnement : la suppression tombe entre
+    /// la récupération hors transaction et la transaction de succès. Le verrou exclusif ne
+    /// trouve plus la ligne : aucune écriture — ni entrée, ni événement — et le flux reste
+    /// absent.
+    #[tokio::test]
+    async fn scenario_un_flux_supprime_pendant_sa_lecture_ne_laisse_rien() {
+        let db = base().await;
+        let maintenant = t0();
+        let ecouteur = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("écouteur TCP libre sur 127.0.0.1");
+        let port = ecouteur.local_addr().expect("port de l'écouteur").port();
+        let flux = inserer_flux(
+            &db,
+            &format!("http://localhost:{port}/r.xml"),
+            maintenant,
+            0,
+            None,
+            None,
+        )
+        .await;
+        abonner(&db, 7, flux.id).await;
+        let feed_id = flux.id;
+        let db_serveur = db.clone();
+        // La suppression est faite par le serveur lui-même sur sa connexion — la sienne est
+        // libre pendant que le poll attend le corps HTTP — et **précède** la réponse, donc
+        // toute transaction de succès du poll.
+        tokio::spawn(async move {
+            let Ok((flux_tcp, _)) = ecouteur.accept().await else {
+                return;
+            };
+            let Some((mut flux_tcp, _tete)) = lire(flux_tcp).await else {
+                return;
+            };
+            let _ = subscription::Entity::delete_many()
+                .filter(subscription::Column::FeedId.eq(feed_id))
+                .exec(&db_serveur)
+                .await;
+            let _ = feed::Entity::delete_by_id(feed_id).exec(&db_serveur).await;
+            let corps = reponse_atomique(atome("Flux r", "r", 2).as_bytes());
+            let _ = flux_tcp.write_all(&corps).await;
+            let _ = flux_tcp.flush().await;
+        });
+        let service = service(db.clone(), FeedsLimits::default());
+        let events = config_evenements();
+
+        let rapport = poll_due_avec(&service, &events, maintenant)
+            .await
+            .expect("la suppression en cours de lecture n'interrompt pas l'appel");
+        assert_eq!(rapport.claimed, 1, "le flux avait bien été réservé");
+        assert_eq!(rapport.new_entries, 0, "aucune entrée écrite");
+        assert!(
+            feed::Entity::find_by_id(flux.id)
+                .one(&db)
+                .await
+                .expect("la relecture du flux réussit")
+                .is_none(),
+            "le flux reste absent"
+        );
+        assert!(
+            subscription::Entity::find()
+                .filter(subscription::Column::FeedId.eq(flux.id))
+                .all(&db)
+                .await
+                .expect("la relecture des abonnements réussit")
+                .is_empty(),
+            "l'abonnement est resté absent"
+        );
+        assert!(
+            entrees_du_flux(&db, flux.id).await.is_empty(),
+            "aucune entrée écrite"
+        );
+        assert_eq!(compter_evenements(&db).await, 0, "aucun événement écrit");
     }
 
     // ── Scenario « deux interrogations simultanées ne partagent aucun flux (PostgreSQL) »
