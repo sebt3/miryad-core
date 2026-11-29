@@ -727,7 +727,7 @@ mod tests {
         let (clock, _offset) = test_clock();
         let cache = MemoryWidgetCache::new(clock);
         let gate = Arc::new(Notify::new());
-        gate.notify_one();
+        let release = Arc::clone(&gate);
         let (started_tx, started_rx) = oneshot::channel();
         let slow = Box::new(move |_token: CancelToken| {
             let g = Arc::clone(&gate);
@@ -740,10 +740,21 @@ mod tests {
         let k = key("ana", 1);
         let abandoned = cache.get_or_compute(k.clone(), 3600, false, slow);
         // L'inscription est synchrone à l'appel : abandonner la future suffit à retirer le
-        // seul demandeur, avant même que le calcul ne démarre.
+        // seul demandeur. La porte ne s'ouvre qu'ensuite : le calcul, qui peut courir sur un
+        // autre thread dès l'appel, ne doit pas s'achever tant qu'un demandeur attend.
         drop(abandoned);
         started_rx.await.expect("le calcul démarre");
-        // Son achèvement ne doit laisser aucune entrée : le preuve est que l'appel suivant
+        release.notify_one();
+        // Achèvement de l'exécution abandonnée : sa tâche rend alors sa référence à l'état
+        // partagé, seule détenue en dehors du cache.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while Arc::strong_count(&cache.inner) > 1 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("garde-fou : l'exécution abandonnée s'achève");
+        // Son achèvement n'a dû laisser aucune entrée : la preuve est que l'appel suivant
         // rappelle compute (le délai n'est qu'un garde-fou contre un blocage, jamais atteint
         // quand le comportement est correct).
         let (again_tx, again_rx) = oneshot::channel();
