@@ -250,6 +250,11 @@ pub mod triggers;
 #[cfg(feature = "notifications")]
 pub mod notifications;
 
+/// Plongaisons (feature `embedding`, désactivée par défaut, implique `triggers`, donc `events`,
+/// `workflow` et `db`, et `sea-orm/sqlx-postgres`) ; voir `dsd/miryad-core/embedding.md`.
+#[cfg(feature = "embedding")]
+pub mod embedding;
+
 #[cfg(test)]
 mod tests {
     /// Scénario verrouillé : « workflow gated par la feature workflow » (`./lib.sdd`, amendement

@@ -171,7 +171,7 @@ notifications = ["events"]
 feeds = ["triggers", "dep:feed-rs", "dep:ipnet", "tokio/net"]
 # Plongaisons (Solution `embedding`) : déclencheurs + `sqlx-postgres` (seule feature, hors
 # `lymaille-pg`, qui met `sqlx-postgres` dans le graphe — contrôle de graphe de tooling.sdd).
-embedding = ["triggers", "sea-orm/sqlx-postgres"]
+embedding = ["triggers", "sea-orm/sqlx-postgres", "lymaille?/embedder"]
 # Tableaux de bord (Solution `dashboards`) : registre à schéma JSON (`jsonschema`, déjà tirée par
 # `mcp`) et export des définitions (`ts-rs`, déjà tirée par `lymaille`) — aucune dépendance nouvelle.
 # Le widget `scripted` n'existe que sous `cfg(feature = "lymaille")`, sans sous-feature.

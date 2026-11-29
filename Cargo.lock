@@ -3354,6 +3354,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fc7a16c00a26a609ea2af3f01c1380bb43143ee4730c4b8446a97ae340800ccf"
 dependencies = [
  "base64 0.23.1",
+ "futures-core",
  "handlebars",
  "http",
  "jsonschema",
