@@ -30,6 +30,9 @@ mod fetch;
 /// NOTHING`. Module privé ; ses appelants sont ./subscriptions.rs (case F11) et le step de
 /// poll (case F14).
 mod ingest;
+/// Outils MCP des flux (`./mcp.sdd`), compilés seulement sous la feature `mcp`.
+#[cfg(feature = "mcp")]
+pub mod mcp;
 /// Migration interne du module (`./migration.sdd`), à assembler par `/src/migration/mod.rs`
 /// (case F3). Jamais `pub`.
 pub(crate) mod migration;
