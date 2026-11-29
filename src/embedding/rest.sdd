@@ -32,7 +32,17 @@ Depends on:
   ./search.sdd, ./config.sdd, ./error.sdd, /src/rest/error.sdd, /src/auth/mod.sdd, @axum.
 
 Tasks:
-  [ ] Lot 3, case E14 : tests d'abord (un par `Scenario`, service sans fournisseur ou `banc_pg`), puis ./rest.rs ; déclarer `pub mod rest;` dans ./mod.rs.
+  [x] Lot 3, case E14 : tests d'abord (un par `Scenario`, service sans fournisseur ou `banc_pg`), puis ./rest.rs ; déclarer `pub mod rest;` dans ./mod.rs.
+      Validé 2026-11-30 (synthèse validator PASS : banc « la route cherche sous le
+      principal » joué par le primary — 1 passed rc 0 — et trois Scenario sur Mock, 400
+      avant toute requête nommant le paramètre, 403 `MRD-REST-002`, panic au montage
+      hors catalogue, les deux gardes de surface jouées ; composant séparé fondu à côté,
+      jamais dans la liste des routes, aucun identifiant lu depuis la requête,
+      `rest_error` bras à bras, zéro OpenAPI ni IR).
+      [?] La consigne de trame « 404 sur schéma sans colonne » n'existe pas dans
+          rest.sdd : un schéma sans colonne est une InvalidDeclaration (001 → Internal)
+          ou un panic au montage. Choix provisoire : le chemin contractuel de la spec,
+          pas de 404 ici.
 
 Done when:
   Les `Scenario` sont verts sur `embedding` et `--all-features`, banc joué.
