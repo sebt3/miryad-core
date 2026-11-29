@@ -7,11 +7,9 @@
 //! toute transaction** par un seul appel `embed_checked` par lot, et chaque écriture est
 //! conditionnée à la clé et à la révision réservées — une ligne modifiée pendant l'appel est
 //! comptée `superseded`, jamais écrasée. Un texte vide ou blanc est soldé `NULL` sans fournisseur.
-//! `./step.sdd` en fait un step.
-//!
-//! Case E9 : la réservation, le succès, le texte vide, la révision et la concurrence. Les échecs
-//! du fournisseur peuvent encore remonter sans espacement ; la case E10 y installe l'espacement,
-//! le repli unitaire et l'arrêt du run (`Tasks` de `./reconcile.sdd`).
+//! `./step.sdd` en fait un step. Cases E9 et E10 : réservation, succès, texte vide, révision et
+//! concurrence, puis l'espacement après échec, le repli unitaire sur `Rejected` et l'arrêt du run
+//! sur `Unavailable` (`Tasks` de `./reconcile.sdd`).
 
 use std::collections::HashMap;
 
@@ -25,8 +23,9 @@ use sea_orm::entity::prelude::DateTimeUtc;
 
 use crate::embedding::config::EmbeddingLimits;
 use crate::embedding::config::EmbeddingService;
-use crate::embedding::error::EmbeddingError;
 use crate::embedding::error::EmbeddingFailure;
+use crate::embedding::provider::Embedding;
+use crate::embedding::provider::EmbeddingProvider;
 use crate::embedding::provider::ProviderError;
 use crate::embedding::provider::embed_checked;
 use crate::embedding::provider::vector_literal;
@@ -57,9 +56,6 @@ pub(crate) fn needs_work_sql(modele: &str, dimensions: i32, premier_param: usize
 
 /// Le recul avant la prochaine tentative d'une ligne (`./reconcile.sdd`, `Must`) :
 /// `retry_base_secs × 2^min(max(attempts, 1) − 1, 16)`, saturé, plafonné à `retry_max_secs`.
-// Pas encore d'appelant hors tests : consommé par ./reconcile.sdd case E10 (espacement, repli
-// unitaire, arrêt du run) — allow admis par ./mod.sdd (Must, cases E1 à E16) jusqu'à E17.
-#[allow(dead_code)]
 pub(crate) fn backoff_secs(limits: &EmbeddingLimits, attempts: i32) -> u64 {
     let exposure = u32::try_from(attempts.max(1).saturating_sub(1))
         .unwrap_or(16)
@@ -77,9 +73,7 @@ pub(crate) fn backoff_secs(limits: &EmbeddingLimits, attempts: i32) -> u64 {
 struct Reservation {
     cle: i64,
     revision: i64,
-    // Consommée par ./reconcile.sdd case E10 (`backoff_secs` sur la réservation suivante) —
-    // allow admis par ./mod.sdd (Must, cases E1 à E16) jusqu'à E17.
-    #[allow(dead_code)]
+    /// Essais vus à la réservation ; l'espacement pose `tentatives + 1` et le recul correspondant.
     tentatives: i32,
 }
 
@@ -185,6 +179,201 @@ async fn ecrire_ligne(
     Ok(execute.rows_affected())
 }
 
+/// Espacer une ligne (`./reconcile.sdd`, `Must`) : un essai de plus à la réservation, bail posé
+/// pour le recul `backoff_secs(tentatives + 1)` — sous la même condition de révision. `stale` et
+/// le vecteur restent : un échec n'efface rien. Les lignes dont la révision a changé ne sont pas
+/// touchées par l'`UPDATE` ; le compteur `failed` suit l'échec du fournisseur, pas l'écriture.
+async fn espacer(
+    db: &DatabaseConnection,
+    cible: &dyn Target,
+    reservation: Reservation,
+    limites: &EmbeddingLimits,
+    maintenant: DateTimeUtc,
+) -> Result<(), DbErr> {
+    let table = quote(cible.table());
+    let cle = quote(cible.id_column());
+    let suivantes = reservation.tentatives.saturating_add(1);
+    let recul = backoff_secs(limites, suivantes);
+    let secondes = i64::try_from(recul).unwrap_or(i64::MAX); // borne <= u64 (./config.sdd)
+    let duree = chrono::TimeDelta::try_seconds(secondes).unwrap_or_default();
+    let echeance = maintenant.checked_add_signed(duree).unwrap_or(maintenant);
+    let sql = format!(
+        "UPDATE {table} SET \"embedding_attempts\" = $1, \"embedding_claimed_until\" = $2 \
+         WHERE {cle} = $3::bigint AND \"embedding_revision\" = $4"
+    );
+    db.execute_raw(Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        sql,
+        vec![
+            Value::Int(Some(suivantes)),
+            Value::from(echeance),
+            Value::BigInt(Some(reservation.cle)),
+            Value::BigInt(Some(reservation.revision)),
+        ],
+    ))
+    .await?;
+    Ok(())
+}
+
+/// Tracer un espacement (`./reconcile.sdd`, `Must`) : table, identifiant et catégorie fixe
+/// seulement — jamais un texte ni un vecteur.
+fn tracer_espacement(table: &str, cle: i64, categorie: &str) {
+    tracing::warn!(table, cle, categorie, "embedding ligne espacee");
+}
+
+/// Le décor d'un run, fixe entre la réservation et l'écriture : base, modèle annoncé par le
+/// fournisseur et bornes (`./reconcile.sdd`).
+struct Decor<'a> {
+    db: &'a DatabaseConnection,
+    modele: &'a str,
+    limites: &'a EmbeddingLimits,
+}
+
+/// Écrire le rendu d'un texte sur sa ligne (`./reconcile.sdd`, `Must`) : vecteur conditionné à la
+/// révision, compteurs `embedded` / `superseded` / `truncated`. Un `DbErr` à l'écriture tente
+/// d'espacer la ligne (échec de cette tentative tracé et ignoré) puis remonte nu.
+async fn ecrire_rendu(
+    decor: &Decor<'_>,
+    cible: &dyn Target,
+    reservation: Reservation,
+    rendu: Embedding,
+    maintenant: DateTimeUtc,
+    rapport: &mut ReconcileReport,
+) -> Result<(), EmbeddingFailure> {
+    let litteral = vector_literal(&rendu.vector);
+    let touche = match ecrire_ligne(
+        decor.db,
+        cible,
+        reservation,
+        Some(&litteral),
+        decor.modele,
+        maintenant,
+    )
+    .await
+    {
+        Ok(touche) => touche,
+        Err(erreur) => {
+            // Un DbErr à l'écriture : tenter d'espacer la ligne, échec tracé et ignoré, puis
+            // rendre l'erreur d'origine (`./reconcile.sdd`, `Must`).
+            if espacer(decor.db, cible, reservation, decor.limites, maintenant)
+                .await
+                .is_err()
+            {
+                tracing::warn!(
+                    table = cible.table(),
+                    cle = reservation.cle,
+                    categorie = "erreur de base",
+                    "embedding espacement apres erreur de base"
+                );
+            }
+            return Err(EmbeddingFailure::Db(erreur));
+        }
+    };
+    if touche == 0 {
+        rapport.superseded = rapport.superseded.saturating_add(1);
+        return Ok(());
+    }
+    rapport.embedded = rapport.embedded.saturating_add(1);
+    if rendu.truncated {
+        rapport.truncated = rapport.truncated.saturating_add(1);
+        // La troncature se signale sans le texte (`./reconcile.sdd`, `Must`, FR-9).
+        tracing::warn!(
+            table = cible.table(),
+            cle = reservation.cle,
+            "embedding texte tronque"
+        );
+    }
+    Ok(())
+}
+
+/// Ce que le sort d'un lot impose au run (`./reconcile.sdd`, `Must`) : poursuivre le tour des
+/// lots, ou s'arrêter (Unavailable), le rapport partant en `Ok`.
+enum Suite {
+    Poursuite,
+    ArretDuRun,
+}
+
+/// Le sort d'un lot réservé face au fournisseur (`./reconcile.sdd`, `Must`) : un seul appel
+/// `embed_checked` pour tous les textes, hors de toute transaction. Succès : chaque rendu s'écrit.
+/// `Rejected` sur un lot de plus d'une ligne : renvoi des textes un par un — chaque succès
+/// s'écrit, chaque `Rejected` s'espace, le run continue ; sur un lot d'une ligne : espacement, le
+/// run continue. `Unavailable` : espacement de toutes les lignes réservées non encore écrites,
+/// arrêt du run.
+async fn vectoriser_lot(
+    decor: &Decor<'_>,
+    provider: &dyn EmbeddingProvider,
+    cible: &dyn Target,
+    maintenant: DateTimeUtc,
+    lignes: &[(Reservation, String)],
+    rapport: &mut ReconcileReport,
+) -> Result<Suite, EmbeddingFailure> {
+    let textes: Vec<String> = lignes.iter().map(|(_, texte)| texte.clone()).collect();
+    match embed_checked(provider, &textes).await {
+        Ok(rendus) => {
+            for ((reservation, _), rendu) in lignes.iter().zip(rendus) {
+                ecrire_rendu(decor, cible, *reservation, rendu, maintenant, rapport).await?;
+            }
+            Ok(Suite::Poursuite)
+        }
+        Err(ProviderError::Unavailable) => {
+            // Panne : espacer toutes les lignes réservées non encore écrites, arrêter le run,
+            // rendre le rapport en `Ok` (`./reconcile.sdd`, `Must`).
+            for (reservation, _) in lignes {
+                espacer(decor.db, cible, *reservation, decor.limites, maintenant).await?;
+                tracer_espacement(cible.table(), reservation.cle, "indisponible");
+                rapport.failed = rapport.failed.saturating_add(1);
+            }
+            Ok(Suite::ArretDuRun)
+        }
+        Err(ProviderError::Rejected) => {
+            if lignes.len() == 1 {
+                // Un `Rejected` sur un lot d'une ligne l'espace ; le run continue.
+                if let Some((reservation, _)) = lignes.first() {
+                    espacer(decor.db, cible, *reservation, decor.limites, maintenant).await?;
+                    tracer_espacement(cible.table(), reservation.cle, "refuse");
+                    rapport.failed = rapport.failed.saturating_add(1);
+                }
+                return Ok(Suite::Poursuite);
+            }
+            // Rejected sur un lot de plus d'une ligne : renvoyer les textes un par un.
+            let mut position: usize = 0;
+            while let Some((reservation, texte)) = lignes.get(position) {
+                let reservation = *reservation;
+                let texte = texte.clone();
+                position = position.saturating_add(1);
+                match embed_checked(provider, &[texte]).await {
+                    Ok(rendus) => {
+                        // embed_checked garantit un rendu par texte : le repli d'un texte porte
+                        // exactement un rendu ; un lot vide n'arrive pas ici.
+                        if let Some(rendu) = rendus.into_iter().next() {
+                            ecrire_rendu(decor, cible, reservation, rendu, maintenant, rapport).await?;
+                        }
+                    }
+                    Err(ProviderError::Rejected) => {
+                        espacer(decor.db, cible, reservation, decor.limites, maintenant).await?;
+                        tracer_espacement(cible.table(), reservation.cle, "refuse");
+                        rapport.failed = rapport.failed.saturating_add(1);
+                    }
+                    Err(ProviderError::Unavailable) => {
+                        // La ligne en cours et celles non encore retentées n'ont rien écrit :
+                        // toutes sont espacées, le run s'arrête.
+                        espacer(decor.db, cible, reservation, decor.limites, maintenant).await?;
+                        tracer_espacement(cible.table(), reservation.cle, "indisponible");
+                        rapport.failed = rapport.failed.saturating_add(1);
+                        for (restante, _) in lignes.get(position..).unwrap_or(&[]) {
+                            espacer(decor.db, cible, *restante, decor.limites, maintenant).await?;
+                            tracer_espacement(cible.table(), restante.cle, "indisponible");
+                            rapport.failed = rapport.failed.saturating_add(1);
+                        }
+                        return Ok(Suite::ArretDuRun);
+                    }
+                }
+            }
+            Ok(Suite::Poursuite)
+        }
+    }
+}
+
 /// Le résultat d'un run de réconciliation (`./reconcile.sdd`, `Exposes`) : compteurs par issue.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
 pub struct ReconcileReport {
@@ -217,9 +406,11 @@ pub async fn reconcile(service: &EmbeddingService) -> Result<ReconcileReport, Em
 ///
 /// # Errors
 ///
-/// [`EmbeddingFailure::Db`] pour tout `DbErr` nu levé par la base. À ce stade (case E9), un échec
-/// du fournisseur remonte sans espacement : un repli provisoire commenté dans le code le rend en
-/// `Invalid` ; la case E10 le remplace par l'espacement, le repli unitaire et l'arrêt du run.
+/// [`EmbeddingFailure::Db`] pour tout `DbErr` nu levé par la base — y compris une erreur de base
+/// survenue à l'écriture d'une ligne, après une tentative d'espacement de cette ligne. Un échec du
+/// fournisseur ne remonte jamais : `Rejected` s'espace (avec repli unitaire sur un lot de plus
+/// d'une ligne), `Unavailable` espace les lignes réservées non écrites puis arrête le run, le
+/// rapport partant en `Ok` (`./reconcile.sdd`, `Must`).
 pub(crate) async fn reconcile_with(
     service: &EmbeddingService,
     clock: &(dyn Fn() -> DateTimeUtc + Send + Sync),
@@ -232,8 +423,19 @@ pub(crate) async fn reconcile_with(
     let limites = service.limits();
     let modele = provider.model_id().to_owned();
     let dimensions = provider.dimensions();
+    let decor = Decor {
+        db,
+        modele: &modele,
+        limites: &limites,
+    };
     let mut rapport = ReconcileReport::default();
+    // Un `Unavailable` espace puis arrête tout le run (`./reconcile.sdd`, `Must`) : plus de
+    // réservation, plus de table, le rapport part en `Ok`.
+    let mut arret_du_run = false;
     for cible in service.targets() {
+        if arret_du_run {
+            break;
+        }
         for _ in 0..limites.max_batches_per_run {
             let maintenant = clock();
             let reservees = reserver(db, cible, &modele, dimensions, &limites, maintenant).await?;
@@ -251,11 +453,31 @@ pub(crate) async fn reconcile_with(
                     // Un identifiant disparu est ignoré (`./reconcile.sdd`, `Must`).
                     None => {}
                     Some(texte) if texte.trim().is_empty() => {
-                        let touche = ecrire_ligne(db, cible, reservation, None, &modele, maintenant).await?;
-                        if touche == 0 {
-                            rapport.superseded = rapport.superseded.saturating_add(1);
-                        } else {
-                            rapport.empty = rapport.empty.saturating_add(1);
+                        let ecriture = ecrire_ligne(db, cible, reservation, None, &modele, maintenant).await;
+                        match ecriture {
+                            Ok(touche) => {
+                                if touche == 0 {
+                                    rapport.superseded = rapport.superseded.saturating_add(1);
+                                } else {
+                                    rapport.empty = rapport.empty.saturating_add(1);
+                                }
+                            }
+                            // Un `DbErr` à l'écriture : espacer la ligne (échec tracé et ignoré),
+                            // puis rendre l'erreur d'origine (`./reconcile.sdd`, `Must`).
+                            Err(erreur) => {
+                                if espacer(db, cible, reservation, &limites, maintenant)
+                                    .await
+                                    .is_err()
+                                {
+                                    tracing::warn!(
+                                        table = cible.table(),
+                                        cle = reservation.cle,
+                                        categorie = "erreur de base",
+                                        "embedding espacement apres erreur de base"
+                                    );
+                                }
+                                return Err(EmbeddingFailure::Db(erreur));
+                            }
                         }
                     }
                     Some(texte) => a_vectoriser.push((reservation, texte.clone())),
@@ -264,45 +486,12 @@ pub(crate) async fn reconcile_with(
             if a_vectoriser.is_empty() {
                 continue;
             }
-            let textes: Vec<String> = a_vectoriser.iter().map(|(_, texte)| texte.clone()).collect();
-            let rendus = match embed_checked(provider, &textes).await {
-                Ok(rendus) => rendus,
-                Err(erreur) => {
-                    // [?] Case E9 : `EmbeddingFailure` n'a pas de variante portant un
-                    // `ProviderError` et le `Raises` de ./reconcile.sdd ne nomme que `Db`.
-                    // Choix provisoire : catégorie fixe tracée et `ExtensionUnavailable`, sans
-                    // espacement ni repli ; la case E10 remplace cette branche (espacement,
-                    // repli unitaire, arrêt du run).
-                    let categorie = match erreur {
-                        ProviderError::Rejected => "rejected",
-                        ProviderError::Unavailable => "unavailable",
-                    };
-                    tracing::warn!(
-                        table = cible.table(),
-                        categorie,
-                        "embedding reconcile provider failure"
-                    );
-                    return Err(EmbeddingFailure::Invalid(EmbeddingError::ExtensionUnavailable));
-                }
-            };
-            for ((reservation, _), rendu) in a_vectoriser.into_iter().zip(rendus) {
-                let litteral = vector_literal(&rendu.vector);
-                let touche =
-                    ecrire_ligne(db, cible, reservation, Some(&litteral), &modele, maintenant).await?;
-                if touche == 0 {
-                    rapport.superseded = rapport.superseded.saturating_add(1);
-                    continue;
-                }
-                rapport.embedded = rapport.embedded.saturating_add(1);
-                if rendu.truncated {
-                    rapport.truncated = rapport.truncated.saturating_add(1);
-                    // La troncature se signale sans le texte (`./reconcile.sdd`, `Must`, FR-9).
-                    tracing::warn!(
-                        table = cible.table(),
-                        cle = reservation.cle,
-                        "embedding texte tronque"
-                    );
-                }
+            // Les textes du lot partent en un seul appel, hors de toute transaction.
+            if let Suite::ArretDuRun =
+                vectoriser_lot(&decor, provider, cible, maintenant, &a_vectoriser, &mut rapport).await?
+            {
+                arret_du_run = true;
+                break;
             }
         }
     }
@@ -345,6 +534,23 @@ mod tests {
         );
     }
 
+    /// Scenario « le recul croît et plafonne » : sur les bornes par défaut, `backoff_secs` reçoit
+    /// 1, 2, 3 puis `i32::MAX` et rend 60, 120, 240, 3 600 — la formule est mordue ligne à ligne.
+    #[test]
+    fn scenario_le_recul_croit_et_plafonne() {
+        use super::backoff_secs;
+        use crate::embedding::config::EmbeddingLimits;
+        let limites = EmbeddingLimits::default();
+        assert_eq!(backoff_secs(&limites, 1), 60, "base a la premiere tentative");
+        assert_eq!(backoff_secs(&limites, 2), 120, "doublement a la seconde");
+        assert_eq!(backoff_secs(&limites, 3), 240, "doublement a la troisieme");
+        assert_eq!(
+            backoff_secs(&limites, i32::MAX),
+            3_600,
+            "l'exposant borne et le plafond arrestent la croissance"
+        );
+    }
+
     /// Tests exigeant PostgreSQL : convention de `./test_support.sdd`, chaque test son propre
     /// schéma (`pg_db`), filtre `banc_pg`, `#[ignore]` sans banc. Banc :
     /// `MIRYAD_TEST_PG_URL=… cargo test --all-features -- --ignored banc_pg`.
@@ -355,6 +561,8 @@ mod tests {
         use crate::embedding::config::EmbeddingLimits;
         use crate::embedding::config::EmbeddingService;
         use crate::embedding::migration::add_embedding_columns;
+        use crate::embedding::provider::ProviderError;
+        use crate::embedding::test_support::Comportement;
         use crate::embedding::test_support::ScriptedProvider;
         use sea_orm::ConnectOptions;
         use sea_orm::ConnectionTrait;
@@ -802,6 +1010,299 @@ mod tests {
                 assert_eq!(dims, Some(3));
                 assert_eq!(modele.as_deref(), Some("m1"));
             }
+        }
+
+        /// Scenario « une panne arrête le run et ne perd rien » : cinq lignes, lot de 2,
+        /// fournisseur indisponible puis rétabli. Premier run : un seul appel, `failed` 2, rien
+        /// d'écrit ni d'effacé, les trois lignes non réservées intactes. Second run à l'échéance
+        /// du recul (base par défaut, 60 s) : les cinq lignes vectorisées, `attempts` revenu à 0,
+        /// et la composition des lots — les lignes jamais réservées (attempts 0) avant les lignes
+        /// espacees (attempts 1) — mord le tri de réservation essais-puis-clé.
+        #[tokio::test]
+        #[ignore = "exige PostgreSQL (MIRYAD_TEST_PG_URL)"]
+        async fn scenario_une_panne_arrete_le_run_et_ne_perd_rien() {
+            let db = table_posee(&[
+                "texte un",
+                "texte deux",
+                "texte trois",
+                "texte quatre",
+                "texte cinq",
+            ])
+            .await;
+            let t0 = chrono::DateTime::parse_from_rfc3339("2030-01-01T00:00:00Z")
+                .expect("instant fixe")
+                .with_timezone(&chrono::Utc);
+            let panne = Arc::new(ScriptedProvider::nouveau("m1", 3).en_panne(ProviderError::Unavailable));
+            let limites = EmbeddingLimits {
+                batch_size: 2,
+                ..EmbeddingLimits::default()
+            };
+            let service = service_sur(&db, Arc::clone(&panne), limites);
+
+            let horloge_t0 = move || t0;
+            let premier = reconcile_with(&service, &horloge_t0)
+                .await
+                .expect("l'indisponibilite rend le rapport en Ok, jamais une erreur");
+            assert_eq!(premier.claimed, 2, "un seul lot de deux lignes est reserve");
+            assert_eq!(premier.failed, 2, "les deux lignes reservees sont espacees");
+            assert_eq!(premier.embedded, 0);
+            assert_eq!(premier.empty, 0);
+            assert_eq!(premier.superseded, 0);
+            assert_eq!(premier.truncated, 0);
+            assert_eq!(
+                panne.appels().len(),
+                1,
+                "un seul appel : Unavailable arrete le run"
+            );
+            for id in 1..=5 {
+                let (nul, dims, modele, embedded, stale, attempts, bail) = etat_crate(&db, id).await;
+                assert!(nul, "aucun vecteur n'est ecrit ni efface (ligne {id})");
+                assert_eq!(dims, None);
+                assert_eq!(modele, None, "aucune autre colonne n'est ecrite (ligne {id})");
+                assert!(!embedded);
+                assert!(
+                    stale,
+                    "l'echec ne change pas stale : la ligne reste a traiter ({id})"
+                );
+                if id <= 2 {
+                    assert_eq!(attempts, 1, "la ligne reservee {id} compte un essai");
+                    assert!(bail, "la ligne reservee {id} porte le recul");
+                } else {
+                    assert_eq!(attempts, 0, "la ligne {id} n'a pas ete reservee");
+                    assert!(!bail, "le run arrete ne reserve pas la ligne {id}");
+                }
+            }
+
+            // Le fournisseur « retabli » : un second service sain sur la meme base, meme modele.
+            // Ses lots sont captures pour mordre le tri de reservation (essais puis cle, `Must` de
+            // ./reconcile.sdd) : a l'echeance, les lignes jamais reservees (attempts 0) passent
+            // avant les lignes espacees (attempts 1).
+            let retabli_arc = Arc::new(ScriptedProvider::nouveau("m1", 3));
+            let retabli = service_sur(&db, Arc::clone(&retabli_arc), limites);
+            let t1 = t0 + chrono::Duration::try_seconds(61).expect("61 secondes");
+            let horloge_t1 = move || t1;
+            let second = reconcile_with(&retabli, &horloge_t1)
+                .await
+                .expect("le run a l'echeance du recul reussit");
+            assert_eq!(second.claimed, 5, "les cinq lignes sont reservees a l'echeance");
+            assert_eq!(second.embedded, 5, "les cinq lignes sont vectorisees");
+            assert_eq!(second.failed, 0);
+            // Composition determinee par `ORDER BY embedding_attempts, cle` et un lot de 2 :
+            // premier lot = les deux premieres lignes a attempts 0, SANS les lignes espacees ;
+            // les attempts 1 n'arrivent qu'ensuite, melees aux tentatives restantes. Chaque lot
+            // est trie avant comparaison : le `RETURNING` de l'UPDATE ne porte que l'ensemble
+            // reserve, la morsure du tri est dans la composition des lots, pas dans l'ordre
+            // interieur des textes d'un lot.
+            let mut lots: Vec<Vec<String>> = retabli_arc.appels();
+            for lot in &mut lots {
+                lot.sort();
+            }
+            assert_eq!(
+                lots,
+                vec![
+                    vec!["texte quatre".to_string(), "texte trois".to_string()],
+                    vec!["texte cinq".to_string(), "texte un".to_string()],
+                    vec!["texte deux".to_string()],
+                ],
+                "le premier lot du run 2 est compose des lignes jamais reservees (attempts 0) et \
+                 exclut les lignes espacees (attempts 1) : le tri essais-puis-cle est mordu"
+            );
+            for id in 1..=5 {
+                let (nul, dims, modele, embedded, stale, attempts, bail) = etat_crate(&db, id).await;
+                assert!(!nul, "la ligne {id} a son vecteur");
+                assert_eq!(dims, Some(3));
+                assert_eq!(modele.as_deref(), Some("m1"));
+                assert!(embedded);
+                assert!(!stale);
+                assert_eq!(attempts, 0, "les essais reviennent a zero (ligne {id})");
+                assert!(!bail, "le bail est libere (ligne {id})");
+            }
+        }
+
+        /// Scenario « un texte refusé n'empêche pas les autres » : un lot de trois lignes dont une
+        /// au texte `Rejected`. Un appel groupé puis trois unitaires, deux `embedded`, un `failed`,
+        /// la ligne refusée à `attempts` 1 avec son échéance, servie après les autres au run
+        /// suivant. Morsure : ce run 2 la reserve à l'échéance et l'envoie seule (les autres
+        /// n'ayant rien à traiter) — le « au run suivant » ; le « après les autres » — le tri de
+        /// réservation essais-puis-clé qui place une ligne espacée derrière les lignes neuves —
+        /// est mordu par la composition des lots du run 2 du scenario 7.
+        #[tokio::test]
+        #[ignore = "exige PostgreSQL (MIRYAD_TEST_PG_URL)"]
+        async fn scenario_un_texte_refuse_n_empeche_pas_les_autres() {
+            let db = table_posee(&["texte alpha", "texte beta", "texte refuse"]).await;
+            let fournisseur = Arc::new(
+                ScriptedProvider::nouveau("m1", 3).avec_comportement("texte refuse", Comportement::Rejected),
+            );
+            let service = service_sur(&db, Arc::clone(&fournisseur), EmbeddingLimits::default());
+            let t0 = chrono::DateTime::parse_from_rfc3339("2030-01-01T00:00:00Z")
+                .expect("instant fixe")
+                .with_timezone(&chrono::Utc);
+
+            let horloge_t0 = move || t0;
+            let premier = reconcile_with(&service, &horloge_t0)
+                .await
+                .expect("un Rejected ne remonte pas : le run rend son rapport");
+            assert_eq!(premier.claimed, 3, "les trois lignes sont reservees");
+            assert_eq!(premier.embedded, 2, "les deux textes acceptes sont vectorises");
+            assert_eq!(premier.failed, 1, "le texte refuse est espace");
+            assert_eq!(premier.superseded, 0);
+            let attendu = vec![
+                vec![
+                    "texte alpha".to_string(),
+                    "texte beta".to_string(),
+                    "texte refuse".to_string(),
+                ],
+                vec!["texte alpha".to_string()],
+                vec!["texte beta".to_string()],
+                vec!["texte refuse".to_string()],
+            ];
+            assert_eq!(
+                fournisseur.appels(),
+                attendu,
+                "un appel groupe puis trois unitaires, le refuse en dernier"
+            );
+            for id in 1..=2 {
+                let (nul, dims, ..) = etat_crate(&db, id).await;
+                assert!(!nul, "la ligne {id} acceptee a son vecteur");
+                assert_eq!(dims, Some(3));
+            }
+            let (nul, dims, modele, _, stale, attempts, bail) = etat_crate(&db, 3).await;
+            assert!(nul, "le texte refuse n'a pas de vecteur");
+            assert_eq!(dims, None);
+            assert_eq!(modele, None, "le refus n'ecrit aucune autre colonne");
+            assert!(
+                stale,
+                "l'espacement ne change pas stale : la ligne reste a traiter"
+            );
+            assert_eq!(attempts, 1, "le refus compte un essai");
+            assert!(bail, "le refus est espace jusqu'a l'echeance du recul");
+
+            let t1 = t0 + chrono::Duration::try_seconds(61).expect("61 secondes");
+            let horloge_t1 = move || t1;
+            let second = reconcile_with(&service, &horloge_t1)
+                .await
+                .expect("le run suivant reussit");
+            assert_eq!(second.claimed, 1, "seule la ligne espacee est reprise");
+            assert_eq!(
+                second.embedded, 0,
+                "le texte est toujours refuse, rien de nouveau ecrit"
+            );
+            assert_eq!(
+                second.failed, 1,
+                "rejete sur un lot d'une ligne, la ligne est espacee et le run continue"
+            );
+            let appels = fournisseur.appels();
+            assert_eq!(appels.len(), 5, "le run suivant n'appelle qu'une fois");
+            assert_eq!(
+                appels.last().expect("un cinquieme appel").clone(),
+                vec!["texte refuse".to_string()],
+                "la ligne refusee est servie au run suivant, seule (les autres n'ont rien a \
+                 traiter) : c'est le « au run suivant » du Then ; le « apres les autres » — le tri \
+                 de reservation essais-puis-cle — est mordu par la composition des lots du run 2 \
+                 du scenario 7"
+            );
+            let (nul, dims, modele, _, stale, attempts, bail) = etat_crate(&db, 3).await;
+            assert!(nul, "le texte refuse n'a toujours pas de vecteur");
+            assert_eq!(dims, None);
+            assert_eq!(modele, None, "le refus reitere n'ecrit aucune autre colonne");
+            assert!(stale, "la ligne reste a traiter");
+            assert_eq!(attempts, 2, "le second refus compte un deuxieme essai");
+            assert!(bail, "le second refus est espace avec un recul plus long");
+        }
+
+        /// Scenario « une troncature se signale sans le texte » : un fournisseur qui tronque un
+        /// texte contenant `secret`. `truncated` vaut 1, une trace warn porte la table et
+        /// l'identifiant, et `secret` ne parait dans aucune trace.
+        #[tokio::test]
+        #[ignore = "exige PostgreSQL (MIRYAD_TEST_PG_URL)"]
+        async fn scenario_une_troncation_se_signale_sans_le_texte() {
+            let texte = "ce texte contient secret et doit etre tronque par le fournisseur";
+            let db = table_posee(&[texte]).await;
+            let fournisseur = Arc::new(
+                ScriptedProvider::nouveau("m1", 3).avec_comportement(texte, Comportement::Truncated),
+            );
+            let service = service_sur(&db, fournisseur, EmbeddingLimits::default());
+
+            let (_garde, traces) = capturer_traces();
+            let rapport = reconcile_with(&service, &chrono::Utc::now)
+                .await
+                .expect("la troncature n'empeche pas l'ecriture");
+            assert_eq!(rapport.embedded, 1, "le vecteur tronque est ecrit");
+            assert_eq!(rapport.truncated, 1, "la troncature est comptee");
+            let lignes = traces.lignes();
+            assert!(
+                lignes.iter().any(|(niveau, ligne)| {
+                    *niveau == tracing::Level::WARN
+                        && ligne.contains("reconcile_notes")
+                        && ligne.contains("cle")
+                }),
+                "une trace warn porte la table et l'identifiant : {lignes:?}"
+            );
+            for (niveau, ligne) in &lignes {
+                assert!(
+                    !ligne.contains("secret"),
+                    "aucune trace ne doit porter le texte : [{niveau}] {ligne}"
+                );
+            }
+        }
+
+        // ─── Capture des traces (patron de `src/notifications/purge.rs`) ───
+
+        #[derive(Clone, Default)]
+        struct TracesCapturees(std::sync::Arc<std::sync::Mutex<Vec<(tracing::Level, String)>>>);
+
+        impl TracesCapturees {
+            fn lignes(&self) -> Vec<(tracing::Level, String)> {
+                self.0.lock().expect("mutex de test").clone()
+            }
+        }
+
+        struct CoucheCapture(std::sync::Arc<std::sync::Mutex<Vec<(tracing::Level, String)>>>);
+
+        impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for CoucheCapture {
+            fn on_event(&self, event: &tracing::Event<'_>, _ctx: tracing_subscriber::layer::Context<'_, S>) {
+                if !event.metadata().target().starts_with("miryad_core") {
+                    return;
+                }
+                let mut visiteur = VisiteurMessage::default();
+                event.record(&mut visiteur);
+                self.0
+                    .lock()
+                    .expect("mutex de test")
+                    .push((*event.metadata().level(), visiteur.finir()));
+            }
+        }
+
+        #[derive(Default)]
+        struct VisiteurMessage {
+            rendu: String,
+        }
+
+        impl VisiteurMessage {
+            fn finir(&self) -> String {
+                self.rendu.clone()
+            }
+        }
+
+        impl tracing::field::Visit for VisiteurMessage {
+            fn record_debug(&mut self, field: &tracing::field::Field, valeur: &dyn std::fmt::Debug) {
+                use std::fmt::Write as _;
+
+                if !self.rendu.is_empty() {
+                    self.rendu.push(' ');
+                }
+                let _ = write!(&mut self.rendu, "{} = {valeur:?}", field.name());
+            }
+        }
+
+        fn capturer_traces() -> (tracing::subscriber::DefaultGuard, TracesCapturees) {
+            use tracing_subscriber::layer::SubscriberExt as _;
+
+            let captured = TracesCapturees::default();
+            let subscriber = tracing_subscriber::registry::Registry::default()
+                .with(CoucheCapture(std::sync::Arc::clone(&captured.0)));
+            let garde = tracing::subscriber::set_default(subscriber);
+            (garde, captured)
         }
     }
 }
