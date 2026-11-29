@@ -29,11 +29,14 @@ Depends on:
   @sea_orm.
 
 Tasks:
-  [ ] Lot 2, case F1 : tests d'abord (un par `Scenario`), puis ./error.rs ; créer ./mod.rs réduit à `pub mod error;` et déclarer `#[cfg(feature = "feeds")] pub mod feeds;` dans /src/lib.rs (la doc de crate et les tests de surface relèvent de la case F20).
+  [x] Lot 2, case F1 : tests d'abord (un par `Scenario`), puis ./error.rs ; créer ./mod.rs réduit à `pub mod error;` et déclarer `#[cfg(feature = "feeds")] pub mod feeds;` dans /src/lib.rs (la doc de crate et les tests de surface relèvent de la case F20).
     Dans /Cargo.toml : `feeds = ["triggers", "dep:feed-rs", "dep:ipnet", "tokio/net"]` ; dépendances optionnelles `feed-rs = { version = "3.0", default-features = false, features = ["sanitize"], optional = true }` et `ipnet = { version = "2", optional = true }`.
     Delta de `Cargo.lock` attendu : `feed-rs`, `ammonia` et leurs dépendances ; tout paquet sans lien avec eux : STOP et question. Jouer les deux contrôles `cargo tree` `feed-rs` de /tooling.sdd.
     Inscrire ces deux contrôles dans /AGENTS.md, /.github/workflows/ci.yml et /.opencode/agents/validator.md (amendement `feeds` de /tooling.sdd).
     Sont modifiables pour cette case : /Cargo.toml, /Cargo.lock, /src/lib.rs, ./mod.rs et ces trois fichiers.
+    Validé 2026-11-28 (synthèse validator PASS : six codes @001 à @006 aux variantes exactes, @002 unifiée sans distinction adresse refusée/panne, aucun @DbErr dans @FeedsError, zéro @HookError ; @message() borné 200 octets à l'unisson du précédent notifications ; @mod.rs réduit à @pub mod error;, @lib.rs une ligne ; @delta @Cargo.lock audité — vingt-quatre paquets tous rattachés à @feed-rs/@ammonia, le bump @patch @regex 1.13.1→1.13.2 exigé par @feed-rs 3.1.0 et unifié dans le graphe ; les deux commandes @cargo tree inscrites au byte près dans @AGENTS.md/@ci.yml/@validator.md ; dix commandes jouées rc 0, non-fuite sans feature prouvée par @stdout vide).
+    [?] Le validator : @scenario_un_dberr_traverse_nu était vert d'emblée (le plumbage @From/@Display devait exister pour compiler) — il n'en asserte pas moins la variante @Db, l'identité textuelle avec l'erreur d'origine et l'absence de code @MRD-FEEDS ; verrou suffisant jugé, la morsure TDD portera sur les cases consommatrices de @FeedsFailure.
+    [?] Le validator : @feed-rs résolu en @3.1.0 sous la borne @« 3.0 » (caret, la spec écrit une borne pas une épingle) ; @3.1.0 fige le bump @regex audité. Choix provisoire : caret + lock, la norme du projet ; gélider en @=3.0 serait un amendement de la spec et de /tooling.sdd à demander explicitement.
 
 Done when:
   Les `Scenario` sont verts sur `feeds` et `--all-features`.

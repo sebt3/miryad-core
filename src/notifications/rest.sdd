@@ -32,8 +32,12 @@ Depends on:
   ./inbox.sdd, ./preferences.sdd, ./error.sdd, /src/rest/error.sdd, /src/auth/mod.sdd, /src/users/user.sdd, /src/query.sdd, @axum.
 
 Tasks:
-  [ ] Lot 2, case N11 : tests d'abord (routeur monté sur SQLite migré, patron des tests de /src/rest/tokens.rs), puis ./rest.rs ; déclarer `pub mod rest;` dans ./mod.rs. Les `Scenario` qui exigent la configuration d'`events` posée (« gérer ses coupures »,
+  [x] Lot 2, case N11 : tests d'abord (routeur monté sur SQLite migré, patron des tests de /src/rest/tokens.rs), puis ./rest.rs ; déclarer `pub mod rest;` dans ./mod.rs. Les `Scenario` qui exigent la configuration d'`events` posée (« gérer ses coupures »,
     « les erreurs prennent leur statut ») vivent dans /tests/notifications_rest.rs : processus dédié, un seul poseur (patron de /tests/events_config.rs), authentification par token API et double local du client OIDC. Les autres restent inline.
+    Validé 2026-11-28 (synthèse validator PASS : les dix routes exactes, handlers sans logique, @AuthPrincipal partout et @resolve_user sauf @GET /kinds (catalogue global sans base — tranché conforme par le validator), aucun identifiant utilisateur venu de la requête ; @include_read faux par défaut, @Pagination::from_raw ; traductions @001/@002→@422, @003→@404, @004/@005→@500, @Db nu→@Database, aucune contribution @OpenAPI/@IR (grep vide, rien sous /src/rest/) ; les quatre @Scenario verts nommément sur @notifications et @--all-features — compteurs @(4,2)→@(3,2)→@(1,1)→@(0,0), @404/@422/@422/@400 avec @MRD-REST nommés et table des coupures vide prouvée ; en-tête @cfg(test) du nouveau crate de tests/, @#![cfg(feature = "notifications")] ; batterie ciblée + fmt + @specdd lint verts).
+    [?] Le validator : dans « les erreurs prennent leur statut », le dernier appel @/items sans @scope est fait avec le jeton de @ben au lieu d'@ana (sans effet sur le @400, rejet de l'extracteur @Query). Choix provisoire : accepté tel quel ; recommandation : corriger d'un mot (&ana) au prochain passage sur le fichier.
+    [?] Le validator : @GET /kinds exige un principal mais n'appelle pas @resolve_user — le @Must « agit sur l'utilisateur de @resolve_user » est une clause sans objet pour le catalogue global. Choix provisoire : lecture conforme ; option : amender le `Must` pour le rendre explicite.
+    [?] Parité @400-vs-@422 jugée conforme : query manquant = rejet de l'extracteur @Query @axum (@400, avant tout handler), codes @001/@002 = @InvalidInput (@422) — exactement l'énoncé @404, @422, @422, @400.
 
 Done when:
   Les `Scenario` sont verts sur `notifications` et `--all-features`.

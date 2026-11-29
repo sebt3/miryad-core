@@ -35,7 +35,9 @@ Depends on:
   ./mute.sdd, ./error.sdd, ../events/config.sdd, ../events/model.sdd, @sea_orm, @serde.
 
 Tasks:
-  [ ] Lot 2, case N9 : tests d'abord (SQLite migré, coutures à configuration en paramètre), puis ./preferences.rs et le catalogue de /src/events/config.rs décrit à /src/events/config.sdd (modifiables pour cette case) ; déclarer `pub mod preferences;` dans ./mod.rs.
+  [x] Lot 2, case N9 : tests d'abord (SQLite migré, coutures à configuration en paramètre), puis ./preferences.rs et le catalogue de /src/events/config.rs décrit à /src/events/config.sdd (modifiables pour cette case) ; déclarer `pub mod preferences;` dans ./mod.rs.
+    Validé 2026-11-28 (synthèse validator PASS : ordre de validation @config @005 → type notifiable @001 → portée @002 tenu, rien d'écrit sur les sept échecs (table vide prouvée) ; idempotence au même @id, portée absente stockée vide rendue @None ; @remove_mute sans lecture de config, @NotFound sans distinction, type disparu retirable ; @notifiable() aux lettres de l'amendement @FR-8, @cfg_attr du champ @description livré — le « lecteur à venir » de la case 13 est tenu ; ordre des paramètres d'@add_mute_with tranché à la lettre de l'@Exposes (@events en premier), conforme ; les six @Scenario verts sur @notifications, @events et @--all-features).
+    [?] Micro-note du validator, sans effet contractuel : dans le test d'invalidité les quatre portées sont exercées dans un ordre différent de l'énoncé (« vide, a/, 256, contrôle ») ; les quatre @002 sont tous assertés. Choix provisoire : ne pas retoucher ; recommandation : réordonner à l'occasion si le fichier est ouvert pour autre chose.
 
 Done when:
   Les `Scenario` sont verts sur `notifications`, `events` et `--all-features`.

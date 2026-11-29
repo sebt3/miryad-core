@@ -70,66 +70,37 @@ tâche**. La purge se fait module par module, avec Sébastien.
 
 ## Commandes
 
-La batterie (définie par `tooling.sdd`, reprise par `validator`) compte **vingt-quatre**
-combinaisons de tests et vingt-quatre de clippy (amendement 2026-11-24 de `tooling.sdd`, six
-features neuves). **Politique de batterie par lot (arbitrée le 2026-11-24)** : à la clôture d'une
-case, `cargo fmt --check` et les combinaisons de tests et de clippy que les fichiers touchés font
-compiler, plus le défaut et `--all-features` ; la batterie **complète** (vingt-quatre
-combinaisons, les contrôles de graphe, `specdd lint`) est exigée à la clôture d'un lot par
-`validator` et avant la tâche R de `miryad-core.sdd`. La CI n'est pas concernée : elle exécute
+La batterie (définie par `tooling.sdd`, amendement « 2026-11-27 (profils supportés) », reprise
+par `validator`) teste **quatre profils**, chacun en `cargo test` et en
+`cargo clippy --all-targets -- -D warnings` : `socle` (`--no-default-features`), `defaut` (sans
+option), `vanyline` (`--no-default-features --features swagger-ui,workflow,mcp,lymaille,matrix,dashboards,events,triggers,notifications,feeds,embedding`)
+et `complet` (`--all-features`). Les autres combinaisons ne sont plus testées ; chaque feature
+reste **compilée et lintée seule**, bibliothèque seule et donc sans features de
+dev-dependencies : `cargo hack --each-feature clippy -- -D warnings`. Sont conservés :
+`cargo fmt --check`, tous les contrôles `cargo tree` en vigueur et `specdd lint`.
+**Politique de batterie par lot (amendée le 2026-11-27)** : pendant un lot, à la clôture d'une
+case, `cargo fmt --check`, tests et clippy sur `complet`, `defaut` et tout autre profil que les
+fichiers touchés font compiler différemment, plus `cargo clippy --no-default-features --features <f> -- -D warnings`
+sur chaque feature touchée ; la batterie **complète** (quatre profils, passe `cargo hack`,
+`cargo tree`, `specdd lint`) est exigée à la clôture d'un lot par `validator`, avant la tâche R de
+`miryad-core.sdd`, et par la CI. La CI n'est pas concernée par cette politique : elle exécute
 toujours la batterie complète.
 
 La batterie complète :
 
 ```bash
-cargo test
-cargo test --no-default-features
-cargo test --no-default-features --features db
-cargo test --no-default-features --features swagger-ui
-cargo test --no-default-features --features swagger-ui,db
-cargo test --no-default-features --features static-frontend,swagger-ui
-cargo test --no-default-features --features mcp
-cargo test --no-default-features --features workflow
-cargo test --no-default-features --features systemone
-cargo test --no-default-features --features workflow,systemone
-cargo test --no-default-features --features matrix
-cargo test --no-default-features --features workflow,matrix
-cargo test --no-default-features --features lymaille
-cargo test --no-default-features --features workflow,lymaille
-cargo test --no-default-features --features lymaille,matrix
-cargo test --no-default-features --features lymaille-pg
-cargo test --no-default-features --features events
-cargo test --no-default-features --features triggers
-cargo test --no-default-features --features notifications
-cargo test --no-default-features --features feeds
-cargo test --no-default-features --features embedding
-cargo test --no-default-features --features dashboards
-cargo test --no-default-features --features dashboards,lymaille
-cargo test --all-features
-cargo clippy --all-targets -- -D warnings
-cargo clippy --no-default-features --all-targets -- -D warnings
-cargo clippy --no-default-features --features db --all-targets -- -D warnings
-cargo clippy --no-default-features --features swagger-ui --all-targets -- -D warnings
-cargo clippy --no-default-features --features swagger-ui,db --all-targets -- -D warnings
-cargo clippy --no-default-features --features static-frontend,swagger-ui --all-targets -- -D warnings
-cargo clippy --no-default-features --features mcp --all-targets -- -D warnings
-cargo clippy --no-default-features --features workflow --all-targets -- -D warnings
-cargo clippy --no-default-features --features systemone --all-targets -- -D warnings
-cargo clippy --no-default-features --features workflow,systemone --all-targets -- -D warnings
-cargo clippy --no-default-features --features matrix --all-targets -- -D warnings
-cargo clippy --no-default-features --features workflow,matrix --all-targets -- -D warnings
-cargo clippy --no-default-features --features lymaille --all-targets -- -D warnings
-cargo clippy --no-default-features --features workflow,lymaille --all-targets -- -D warnings
-cargo clippy --no-default-features --features lymaille,matrix --all-targets -- -D warnings
-cargo clippy --no-default-features --features lymaille-pg --all-targets -- -D warnings
-cargo clippy --no-default-features --features events --all-targets -- -D warnings
-cargo clippy --no-default-features --features triggers --all-targets -- -D warnings
-cargo clippy --no-default-features --features notifications --all-targets -- -D warnings
-cargo clippy --no-default-features --features feeds --all-targets -- -D warnings
-cargo clippy --no-default-features --features embedding --all-targets -- -D warnings
-cargo clippy --no-default-features --features dashboards --all-targets -- -D warnings
-cargo clippy --no-default-features --features dashboards,lymaille --all-targets -- -D warnings
-cargo clippy --all-features --all-targets -- -D warnings
+# tests — quatre profils
+cargo test --no-default-features          # socle
+cargo test                               # defaut
+cargo test --no-default-features --features swagger-ui,workflow,mcp,lymaille,matrix,dashboards,events,triggers,notifications,feeds,embedding   # vanyline
+cargo test --all-features                # complet
+# clippy — quatre profils
+cargo clippy --no-default-features --all-targets -- -D warnings                 # socle
+cargo clippy --all-targets -- -D warnings                                        # defaut
+cargo clippy --no-default-features --features swagger-ui,workflow,mcp,lymaille,matrix,dashboards,events,triggers,notifications,feeds,embedding --all-targets -- -D warnings   # vanyline
+cargo clippy --all-features --all-targets -- -D warnings                         # complet
+# chaque feature seule, bibliothèque seule (sans features de dev-dependencies)
+cargo hack --each-feature clippy -- -D warnings
 cargo fmt --check
 cargo tree --no-default-features -e normal -i sea-orm
 cargo tree --no-default-features --features swagger-ui -e normal -i sea-orm
@@ -144,12 +115,17 @@ cargo tree --no-default-features --features mcp -e normal -i jsonschema
 cargo tree --no-default-features --features events -e normal -i sqlx-postgres
 cargo tree --no-default-features --features embedding -e normal -i sqlx-postgres
 cargo tree --no-default-features --features dashboards -e normal -i ts-rs
+cargo tree --no-default-features -e normal -i feed-rs
+cargo tree --no-default-features --features feeds -e normal -i feed-rs
+npx specdd lint
 ```
 
-Les vingt-quatre combinaisons de tests et de clippy sont celles de `tooling.sdd` (amendements 2026-10-19,
-feature `db` ; 2026-11-02, feature `lymaille` ; 2026-11-06, croisement `lymaille,matrix` ; 2026-11-24, six
-features `events`, `triggers`, `notifications`, `feeds`, `embedding`, `dashboards` et le croisement
-`dashboards,lymaille`). Les trois `cargo tree … -e normal -i sea-orm` prouvent que `sea-orm` n'est plus dans
+Les quatre profils et la passe `cargo hack` sont ceux de `tooling.sdd` (amendement « 2026-11-27
+(profils supportés) », qui prévaut sur les listes et décomptes des amendements 2026-10-19
+(`db`), 2026-11-02 (`lymaille`), 2026-11-06 (`lymaille,matrix`), 2026-11-14 (`lymaille-pg`) et
+2026-11-24 (six features `events`, `triggers`, `notifications`, `feeds`, `embedding`,
+`dashboards`)). Le profil `vanyline` suit les features que cet hôte active ou doit activer ; le
+changer est un amendement de `tooling.sdd`. Les trois `cargo tree … -e normal -i sea-orm` prouvent que `sea-orm` n'est plus dans
 le graphe sans `db` : sans `db` leur sortie standard doit être vide (cargo imprime « nothing to
 print » et rend 0) ; une ligne `sea-orm v…` en sortie fait échouer la vérification. Deux contrôles de plus pour `lymaille` : `cargo tree --no-default-features -e normal -i lymaille` doit rendre une **sortie stdout vide** — selon la version de cargo, soit « nothing to print » (rc 0), soit une erreur « did not match any packages » (rc≠0) puisque le paquet est alors absent du graphe : le test est la stdout vide, pas le code de sortie (mesuré cargo 1.99, 2026-11-04) — et `cargo tree --no-default-features --features lymaille -e normal -i sea-orm` doit imprimer une ligne (la feature implique `db`). Même convention pour `ts-rs` (amendement DEC-27/DEC-30 du 2026-11-04) : `cargo tree --no-default-features -e normal -i ts-rs` doit rendre une **sortie stdout vide** — selon la version de cargo, soit « nothing to print » (rc 0), soit une erreur « did not match any packages » (rc≠0) puisque le paquet est alors absent du graphe : le test est la stdout vide, pas le code de sortie — la dépendance n'existe que sous `lymaille` ou `dashboards` (amendement 2026-11-24 : `dashboards = ["db", "dep:jsonschema", "dep:ts-rs"]` ; `mcp` ne l'active pas).
 
@@ -159,9 +135,11 @@ Même convention pour `jsonschema` (amendement du 2026-11-16, feature `mcp`, iss
 
 Même convention encore pour les non-fuites des six features neuves (amendement 2026-11-24, DSD `miryad-core` `DEC-2`) : `cargo tree --no-default-features --features events -e normal -i sqlx-postgres` doit rendre une **sortie stdout vide** (`sqlx-postgres` n'entre dans le graphe que par `embedding`, jamais par la chaîne `events`/`triggers`/`notifications`/`feeds`) ; `cargo tree --no-default-features --features embedding -e normal -i sqlx-postgres` doit imprimer une ligne (`embedding` porte `sea-orm/sqlx-postgres`) ; `cargo tree --no-default-features --features dashboards -e normal -i ts-rs` doit imprimer une ligne (`dashboards` porte `dep:ts-rs`).
 
-Le harnais doit tourner sur **toutes** ces combinaisons : des lints `pedantic`
-(`must_use_candidate`, `missing_errors_doc`) dépendent du graphe de features et peuvent ne se
-déclencher que sur l'une d'elles. Les `deny` de `[lints]` font déjà échouer clippy sans `-D
+Même convention pour `feed-rs` (amendement 2026-11-27 `feeds` de `tooling.sdd`, DSD `miryad-core/feeds` `DEC-8`) : `cargo tree --no-default-features -e normal -i feed-rs` doit rendre une **sortie stdout vide** (le test est la stdout vide, pas le code de sortie) — la crate n'entre dans le graphe que par la feature `feeds` (`feeds = ["triggers", "dep:feed-rs", "dep:ipnet", "tokio/net"]`, livrée par la case F1 de `src/feeds/error.sdd`) ; `cargo tree --no-default-features --features feeds -e normal -i feed-rs` doit imprimer une ligne.
+
+Le harnais doit tourner sur **les quatre profils comme sur la passe `cargo hack`** : des lints
+`pedantic` (`must_use_candidate`, `missing_errors_doc`) dépendent du graphe de features et peuvent
+ne se déclencher que sur l'un d'eux. Les `deny` de `[lints]` font déjà échouer clippy sans `-D
 warnings` ; le `-D warnings` n'est là que pour les avertissements hors harnais.
 
 Outils SpecDD disponibles via `npx specdd` (`lint`, `resolve`, `inspect`) — `specdd lint` valide

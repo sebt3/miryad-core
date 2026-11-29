@@ -6,7 +6,7 @@ Permettre à des utilisateurs de s'abonner à des flux Atom ou RSS (releases amo
 
 ## Scope and Non-goals
 
-- **Ouverte le 2026-11-24** (user instruction), arbitrages du 2026-11-27 inscrits, specs rédigées le même jour (`SpecDD Realization`) ; **rien n'est implémenté**. Besoin de l'application `vanyline` : instrumenter les événements de release des composants amont.
+- **Ouverte le 2026-11-24** (user instruction), arbitrages du 2026-11-27 inscrits, specs rédigées le même jour (`SpecDD Realization`) ; implémentée le 2026-11-29 (bancs PostgreSQL à jouer). Besoin de l'application `vanyline` : instrumenter les événements de release des composants amont.
 - Couvre : le modèle de données (flux global, abonnements, entrées, état par utilisateur), la récupération sous garde-fous réseau, l'interrogation périodique, l'exposition REST/MCP, la rétention.
 - **Non-goal :** les modules amont `prometheus` et `loki` ; le module Rhai de lecture par URL de `lymaille` (`miryad-core/lymaille#DEC-34`), qui reste distinct (`DEC-7`) ; la livraison d'un événement « nouvelle entrée » à un consommateur, qui relève de `miryad-core/events`, `miryad-core/triggers` et `miryad-core/notifications` ; l'émission est portée ici (`FR-9`).
 
@@ -182,3 +182,7 @@ Permettre à des utilisateurs de s'abonner à des flux Atom ou RSS (releases amo
 - **OI-2:** **Chemin sans `workflow`** (boucle `tokio` partageant le corps idempotent du step) : retiré de la 0.5.0 par l'arbitrage du 2026-11-24. **TBD :** à construire, ou à ne jamais construire si aucun hôte sans `workflow` n'apparaît.
 - **OI-5:** **Rétention et volumétrie** (F6) : reportée après la 0.5.0 (`DEC-5`). **TBD :** règle sans réinsertion, plafond par flux, intervalle de récupération par flux.
 - **OI-6:** **Entrées sans vecteur utile :** longueur du contenu à vectoriser (résumé ou texte complet), voir `miryad-core/embedding#OI-1`. **TBD.**
+- **OI-8:** **Hôte IPv6 littéral** (revue du lot 2, 2026-11-29, reproduit avec `url` 2.5.8) : `host_str()` rend l'adresse entre crochets, qui n'est pas lue comme une adresse puis échoue à la résolution. Toute URL ou redirection IPv6 littérale est refusée et `allowed_cidrs` ne s'y applique pas, contre `SpecDD /src/feeds/fetch.sdd`. **Arbitré 2026-11-29 :** à corriger en tête du lot `embedding`.
+- **OI-9:** **Octet nul dans un flux** (revue du lot 2, 2026-11-29) : `feed-rs` 3.1.0 le rend tel quel (JSON Feed, Atom en octet brut) et l'analyse ne le retire pas. PostgreSQL doit le refuser (**ASSUMPTION**, non joué sur banc) ; le `DbErr` interrompt alors le cycle sans recul pour le flux fautif, repris à chaque fin de bail. **Arbitré 2026-11-29**, en tête du lot `embedding` : l'analyse retire les octets nuls **et** un `DbErr` de la transaction de succès espace le flux avant de remonter.
+- **OI-10:** **Retouches de specs arbitrées le 2026-11-29**, en tête du lot `embedding` : le test MCP des flux nettoie ou injecte les variables `MIRYAD_FEEDS_*` au lieu de compter sur les runners (`SpecDD /src/feeds/mcp.sdd`) ; le `Must` de comparaison des dates se lit « à la microseconde, les deux côtés tronqués » (`SpecDD /src/feeds/ingest.sdd`).
+- **OI-11:** **`DbErr` porteur d'une URL :** une violation de contrainte peut faire remonter du texte SQL contenant une URL de flux ; le comportement est commun à toute la crate. **TBD :** masquage transverse.

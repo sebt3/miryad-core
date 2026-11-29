@@ -159,7 +159,7 @@ pub(crate) async fn lancer_pour_evenement(
         if liaison
             .scope_prefix
             .as_deref()
-            .is_some_and(|prefixe| !event.scope.starts_with(prefixe))
+            .is_some_and(|prefixe| !crate::events::model::scope_covers(prefixe, &event.scope))
         {
             continue;
         }
@@ -315,7 +315,7 @@ async fn tirer_liaison(
     };
     let vars = event_vars(&liaison.vars, event);
     let cle = event_run_key(liaison.id, event.id);
-    if trigger_run_keyed(
+    match trigger_run_keyed(
         config.workflow(),
         config.http(),
         &definition_lue.steps,
@@ -327,19 +327,22 @@ async fn tirer_liaison(
         workflow_name_or_none(&liaison.workflow_name),
     )
     .await
-    .is_err()
     {
-        // Jamais le `Display` de l'erreur : `RestateRejected` porte le corps de la réponse,
-        // que le `Must` de ./consumer.sdd interdit de journaliser. Code et liaison seulement.
-        tracing::error!(
-            binding = liaison.id,
-            code = TriggersError::RunRejected.code(),
-            "trigger run launch failed"
-        );
-        Tirage::Retentable
-    } else {
         // `Ok` : première émission ou rejeu (`already_accepted`) — dans les deux cas, succès.
-        Tirage::Fait
+        Ok(_) => Tirage::Fait,
+        Err(err) => {
+            // Jamais le `Display` de l'erreur : `RestateRejected` porte le corps de la réponse,
+            // que le `Must` de ./consumer.sdd interdit de journaliser. Code et liaison seulement ;
+            // le code vient de `code_du_tirage` de ./schedule.rs (case N0, arbitré 2026-11-27) :
+            // `009` pour un échec Restate, `012` pour tout autre échec local. Le classement
+            // retentable ne change pas — `Err` à message fixe rend la remise rejouable.
+            tracing::error!(
+                binding = liaison.id,
+                code = super::schedule::code_du_tirage(&err),
+                "trigger run launch failed"
+            );
+            Tirage::Retentable
+        }
     }
 }
 
@@ -852,6 +855,54 @@ mod tests {
         );
     }
 
+    /// Scenario « le filtre de portée ne déborde pas sur un nom voisin » (case S1, arbitré
+    /// 2026-11-27) : une liaison de `scope_prefix` `feeds/1` — un événement de portée
+    /// `feeds/12` (nom voisin, segment non aligné) ne la déclenche pas ; un événement de
+    /// portée `feeds/1` la déclenche. Le filtre est celui de `scope_covers` de
+    /// `../events/model.rs`, jamais recopié.
+    #[tokio::test]
+    async fn scenario_le_filtre_de_portee_ne_deborde_pas_sur_un_nom_voisin() {
+        let stub = StubIngress::spawn(vec![accepted()]);
+        let config = config_vers(&stub.url);
+        let events = config_events_avec_audience("feeds.entry.created", vec![11]);
+        let db_avec_prefixe = || {
+            let mut avec_prefixe = liaison(3, "feeds.entry.created", 11);
+            avec_prefixe.scope_prefix = Some("feeds/1".to_string());
+            MockDatabase::new(DbBackend::Postgres)
+                .append_query_results(vec![vec![avec_prefixe]])
+                .append_query_results(vec![vec![utilisateur(11, "s-ana")]])
+                .append_query_results(vec![vec![definition_ligne(5, 11)]])
+                .into_connection()
+        };
+        lancer_pour_evenement(
+            &db_avec_prefixe(),
+            &config,
+            Some(&events),
+            &evenement(42, "feeds.entry.created", "feeds/12", json!({})),
+        )
+        .await
+        .expect("un nom voisin ne fait pas échouer la remise");
+        assert!(
+            stub.requetes().is_empty(),
+            "aucune requête pour la portée voisine feeds/12 : {:?}",
+            stub.requetes()
+        );
+        lancer_pour_evenement(
+            &db_avec_prefixe(),
+            &config,
+            Some(&events),
+            &evenement(43, "feeds.entry.created", "feeds/1", json!({})),
+        )
+        .await
+        .expect("la portée couverte tire");
+        let uris: Vec<String> = stub.requetes().into_iter().map(|(_, uri, _)| uri).collect();
+        assert_eq!(uris.len(), 1, "une seule requête, pour feeds/1 : {uris:?}");
+        assert!(
+            uris.first().is_some_and(|uri| uri.contains("trg-e3-43")),
+            "c'est la liaison 3 qui tire pour l'événement 43 : {uris:?}"
+        );
+    }
+
     /// Scenario « une liaison cassée ne bloque pas les autres » : la première vise une
     /// définition disparue (`010` journalisé), la seconde est lancée, et le rendu est `Ok` —
     /// l'échec permanent ne fait pas échouer la remise.
@@ -1324,6 +1375,58 @@ mod tests {
         assert!(
             uris.first().is_some_and(|uri| uri.contains("trg-e2-42")),
             "la liaison libre a bien tenté son tir, l'échec est réel : {uris:?}"
+        );
+    }
+
+    /// Scenario « un échec local de lancement reste retentable et se journalise 012 » (case N0) :
+    /// une liaison correspondante et un ingress qui répond `202` au corps **illisible** —
+    /// `WorkflowError::Serialization`, échec local sans réponse de refus Restate. Le classement ne
+    /// change pas (arbitré 2026-11-27) : la remise est retentable, `Err` à message fixe ; seule la
+    /// trace change — le code est rendu par `code_du_tirage` de `./schedule.rs` (`012`, `Internal`),
+    /// jamais `009` sur cette branche.
+    #[tokio::test]
+    async fn scenario_un_echec_local_de_lancement_reste_retentable_et_se_journalise_012() {
+        let stub = StubIngress::spawn(vec![ReponseStub {
+            statut: 202,
+            corps: "pas-du-json".to_string(),
+        }]);
+        let db = db_liaison_ana();
+        let (_garde, traces) = capturer_traces();
+        let rendu = lancer_pour_evenement(
+            &db,
+            &config_vers(&stub.url),
+            Some(&config_events_avec_audience("feeds.entry.created", vec![11])),
+            &evenement(42, "feeds.entry.created", "feed/1", json!({})),
+        )
+        .await;
+        assert_eq!(
+            rendu.err().as_deref(),
+            Some(ERREUR_LANCEMENT),
+            "échec local : le classement retentable ne change pas, la remise sera rejouée"
+        );
+        assert_eq!(
+            stub.requetes().len(),
+            1,
+            "une requête est partie avant le décodage : {:?}",
+            stub.requetes()
+        );
+        assert!(
+            traces
+                .lignes()
+                .iter()
+                .any(|(niveau, ligne)| *niveau == tracing::Level::ERROR
+                    && ligne.contains("MRD-TRIGGERS-012")
+                    && ligne.contains("binding=3")),
+            "l'échec local journalise 012 avec la liaison : {:?}",
+            traces.lignes()
+        );
+        assert!(
+            traces
+                .lignes()
+                .iter()
+                .all(|(_, ligne)| !ligne.contains("MRD-TRIGGERS-009")),
+            "jamais 009 sur un échec local de lancement : {:?}",
+            traces.lignes()
         );
     }
 

@@ -29,8 +29,11 @@ Depends on:
   les enfants listés en `References`.
 
 Tasks:
-  [ ] Lot 2, case N13 : tests d'abord (témoin de compilation nommant chaque ré-export plat sous `cfg(feature = "notifications")`, et surface de la racine décrite à /src/lib.sdd), puis ./mod.rs, la doc de crate et les tests de surface de /src/lib.rs
+  [x] Lot 2, case N13 : tests d'abord (témoin de compilation nommant chaque ré-export plat sous `cfg(feature = "notifications")`, et surface de la racine décrite à /src/lib.sdd), puis ./mod.rs, la doc de crate et les tests de surface de /src/lib.rs
     (modifiable pour cette case).
+    Validé 2026-11-28 (synthèse validator PASS : vingt-deux ré-exports plats nommés un à un, ni plus ni moins, @register_notification_tools sous @cfg(mcp), @migrations @pub(crate), @migration jamais @pub, aucune logique ; doc de module = câblage hôte complet ; @lib.rs trois hunks seulement — tableau des features, @notifications_gated_surface, volet @all_features_surface ; témoins compilant sous @notifications, @notifications,mcp et @--all-features (@Done when tenu), @socle et @defaut prouvant le @Must not ; clippy @-D warnings revérifié FRAIS sur les trois graphes après les runs OOM, rc 0 partout ; deux runs interrompus par OOM, reprise sans casse vérifiée au @touch).
+    [?] Le validator : l'@Exposes énumère « ordre alphabétique » puis « 8 pub ; puis mcp ; puis migration » — @rustfmt @reorder_modules impose l'alphabetique complet avec attributs attachés (précédents @events/@triggers/@dashboards unanimes). Choix provisoire : cosmétique, rien à changer ; suggestion : reformuler l'@Exposes en ce sens à la prochaine main éditoriale sur cette spec.
+    [?] Le validator : @migrations (@pub(crate)) n'est pas nommé dans le témoin de surface (précédent partagé : @dashboards le nomme, @events/@triggers non) ; sa résolution est déjà prouvée à la compilation par /src/migration/mod.rs. Choix provisoire : tel quel.
 
 Done when:
   Le témoin compile sous `notifications`, `--features notifications,mcp` et `--all-features`.

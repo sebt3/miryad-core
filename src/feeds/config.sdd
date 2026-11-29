@@ -32,7 +32,9 @@ Depends on:
   ./policy.sdd, ./fetch.sdd, ./error.sdd, @sea_orm.
 
 Tasks:
-  [ ] Lot 2, case F8 : tests d'abord (un par `Scenario`), puis ./config.rs ; déclarer `pub mod config;` dans ./mod.rs.
+  [x] Lot 2, case F8 : tests d'abord (un par `Scenario`), puis ./config.rs ; déclarer `pub mod config;` dans ./mod.rs.
+    Validé 2026-11-28 (synthèse validator PASS : @FeedsLimits @Default aux six valeurs exactes ; @FeedsService champs privés, @Debug manuel bornes seules prouvé — ni politique ni cidrs ni base au rendu ; @with_env @TOUJOURS en première ligne du chemin unique (@new comme les tests), validation ensuite au @timeout_secs EFFECTIF — @lease @strictement @supérieur prouvé par @300+@bail @300 → @lease_secs ; @grep aucune @cellule globale, corps de construction sans le moindre appel @db, @MockDatabase à zéro attente + @Ok verrouillent la non-requête ; les trois @Scenario nommément — @abc et @700 tous deux @InvalidConfig(@MIRYAD_FEEDS_TIMEOUT_SECS) (@700 hors plage @1..=300 de @with_env, pas une validation de borne, interprétation confirmée), les cinq @InvalidConfig aux cinq noms de champs exacts ; @allows justifiés d'une ligne ; batterie ciblée + fmt + @specdd lint rc 0).
+    [?] Tranché conforme par le validator : @new passe @std::env::var_os via @(|name| std::env::var_os(name)) (l'item de fonction nu ne satisfait pas le @HRTB du paramètre générique) — le seul accès à l'environnement reste @var_os, commentaire dans le code.
 
 Done when:
   Les `Scenario` sont verts sur `feeds` et `--all-features`.

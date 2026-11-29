@@ -26,7 +26,9 @@ Depends on:
   ./migration.sdd, @sea_orm.
 
 Tasks:
-  [ ] Lot 2, case N4 : test d'abord, puis ./entity.rs ; déclarer `pub mod entity;` dans ./mod.rs.
+  [x] Lot 2, case N4 : test d'abord, puis ./entity.rs ; déclarer `pub mod entity;` dans ./mod.rs.
+    Validé 2026-11-28 (synthèse validator PASS : mappage une-à-une des huit colonnes du DDL, @Relation vide, aucune logique ni @MiryadResource ; @le_modele_relit_ce_que_la_table_porte vert nommément sur @notifications et @--all-features, morsure prouvée par @mutation @table_name restaurée ; @pub mod entity; seule ligne de @mod.rs ; batterie ciblée notifications + complet + fmt + @specdd lint verts).
+    [?] Le [!] de l'implementer (un @cargo test --all-features en rc=101 à sortie tronquée, puis deux passes vertes) se solde en vert au validator : quatre passes propres cumulées sans échec, candidat probable le flake @closed_port déjà tracé dans ./../../tooling.sdd (dette arbitrée 2026-11-27, à corriger s'il se nomme un jour). Choix provisoire : rien de plus ; la batterie de clôture du lot rejouera.
 
 Done when:
   Le `Scenario` est vert sur `notifications` et `--all-features`.

@@ -4,7 +4,7 @@
 //! La règle d'audience d'un type (DSD `miryad-core/events`, `FR-6`, `DEC-4`) : pour un
 //! événement donné, les utilisateurs de la crate qui peuvent le recevoir. Déclarée par
 //! l'émetteur avec son type (`./config.sdd`), consultée à la remise par tout consommateur
-//! qui agit pour un utilisateur (`triggers`, plus tard `notifications`). Un type sans règle
+//! qui agit pour un utilisateur (`triggers`, `notifications`). Un type sans règle
 //! n'a pour audience personne — aucune audience implicite, pas même aux administrateurs.
 //! La règle n'est jamais mise en cache et ne journalise aucune charge utile (`Must not` de
 //! ./audience.sdd).
@@ -34,7 +34,7 @@ pub trait Audience: Send + Sync + 'static {
 /// les droits courants (`./audience.sdd`, `Exposes`) — liste vide, **sans aucune requête**, si
 /// le type n'a pas de règle ou n'est pas déclaré ; sinon la liste rendue par la règle, telle
 /// quelle, `DbErr` propagé nu ; aucune audience implicite aux administrateurs.
-#[cfg_attr(not(feature = "triggers"), allow(dead_code))] // Retouche du lot 1 de ./mod.sdd : item mort sous une combinaison de /tooling.sdd seulement (appelant : ./../triggers/consumer.rs, feature `triggers`) — jamais un allow inconditionnel.
+#[cfg_attr(not(any(feature = "triggers", feature = "notifications")), allow(dead_code))] // Case N6 de ./../notifications/consumer.sdd : appelants de production — ./../triggers/consumer.rs (feature `triggers`) et ./../notifications/consumer.rs (feature `notifications`) ; allow seulement sous une combinaison de /tooling.sdd sans aucun des deux, jamais un allow inconditionnel.
 pub(crate) async fn audience_of(
     config: &EventsConfig,
     db: &DatabaseConnection,

@@ -91,9 +91,26 @@ pub fn validate_payload(payload: &Value, max_bytes: usize) -> Result<(), EventsE
     Ok(())
 }
 
+/// La **seule** règle de filtre de portée de la crate (`./model.sdd`, arbitré 2026-11-27,
+/// DSD `triggers#DEC-8`) : vrai si `filter` est vide, égal à `scope`, ou si `scope` commence
+/// par `filter` suivi de `/` — comparaison littérale, sans normalisation : `feeds/` ne couvre
+/// pas `feeds/1`.
+// Case S1 (2026-11-27, ./model.sdd) : sans appelant sous `triggers` (../triggers/consumer.rs)
+// ni sous `notifications` (../notifications/mute.rs, case N5 du 2026-11-28), cette fonction
+// n'a pas d'usage en production sous les autres graphes.
+#[cfg_attr(not(any(feature = "triggers", feature = "notifications")), allow(dead_code))]
+pub(crate) fn scope_covers(filter: &str, scope: &str) -> bool {
+    filter.is_empty()
+        || filter == scope
+        || scope
+            .strip_prefix(filter)
+            .is_some_and(|reste| reste.starts_with('/'))
+}
+
 #[cfg(test)]
 mod tests {
     use super::NewEvent;
+    use super::scope_covers;
     use super::validate_kind_name;
     use super::validate_payload;
     use super::validate_scope;
@@ -171,6 +188,32 @@ mod tests {
                 Err(EventsError::PayloadInvalid),
                 "{ko} doit rendre PayloadInvalid"
             );
+        }
+    }
+
+    /// Scenario « un filtre de portée compare par segments » (case S1, arbitré 2026-11-27) :
+    /// le filtre `feeds/1` couvre `feeds/1` et `feeds/1/entry/9` (égal ou segment aligné), pas
+    /// `feeds/12` (nom voisin) ni `feeds` (plus court) ; un filtre vide couvre tout ; `feeds/`
+    /// ne couvre rien de ces quatre portées — comparaison littérale, sans normalisation.
+    #[test]
+    fn scenario_un_filtre_de_portee_compare_par_segments() {
+        for (scope, attendu) in [
+            ("feeds/1", true),
+            ("feeds/1/entry/9", true),
+            ("feeds/12", false),
+            ("feeds", false),
+        ] {
+            assert_eq!(
+                scope_covers("feeds/1", scope),
+                attendu,
+                "le filtre feeds/1 sur {scope}"
+            );
+        }
+        for scope in ["feeds/1", "feeds/1/entry/9", "feeds/12", "feeds"] {
+            assert!(scope_covers("", scope), "un filtre vide couvre {scope}");
+        }
+        for scope in ["feeds/1", "feeds/1/entry/9", "feeds/12", "feeds"] {
+            assert!(!scope_covers("feeds/", scope), "feeds/ ne couvre pas {scope}");
         }
     }
 }

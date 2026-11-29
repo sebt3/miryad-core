@@ -28,7 +28,8 @@ Depends on:
   ./subscriptions.sdd, ./entries.sdd, ./config.sdd, /src/lymaille/host_module.sdd, /src/lymaille/identity.sdd, /src/lymaille/resource_module.sdd, @rhai, @vynil_core.
 
 Tasks:
-  [ ] Lot 2, case F19 : tests d'abord (module monté par `mount_host_modules` sur SQLite migré, script Rhai), puis ./host.rs ; déclarer `#[cfg(feature = "lymaille")] pub mod host;` dans ./mod.rs ; /src/lymaille/resource_module.rs est modifiable pour la seule visibilité de `json_to_dynamic`.
+  [x] Lot 2, case F19 : tests d'abord (module monté par `mount_host_modules` sur SQLite migré, script Rhai), puis ./host.rs ; déclarer `#[cfg(feature = "lymaille")] pub mod host;` dans ./mod.rs ; /src/lymaille/resource_module.rs est modifiable pour la seule visibilité de `json_to_dynamic`.
+    Validé 2026-11-29 (synthèse validator PASS : @name @feed_reader, @HostAccess::@Authenticated, trois @fonctions exactement — @grep aucune écriture ni @fetch dans la production ; @clés connues seulement (@user_id jamais admis, testé), @invalid @arguments à message fixe ; @caller_of à chaque appel, jamais d'identifiant accepté ; @json_to_dynamic — le @diff de @resource_module.rs est la @visibilité d'une ligne ; @not @found sans distinction, @internal @error détail @warn! sans contenu ; l'@authentification jugée par le @Guarded de @host_module, aucune recopie ; rien monté d'office (@grep) ; les trois @Scenario nommément — @script @Rhai réel via @mount_host_modules, @page @2/@per_page @1 respectés, rien de @ben ne transparaît, contenu rendu ; @gating @cfg(@lymaille) vérifié compilé ; @rouge @E0432 de fichier neuf accepté au patron @F4 ; @batterie ciblée + fmt + @specdd lint rc 0).
 
 Done when:
   Les `Scenario` sont verts sur `--features feeds,lymaille` et `--all-features`.

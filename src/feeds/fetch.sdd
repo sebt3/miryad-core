@@ -38,7 +38,9 @@ Depends on:
   ./policy.sdd, ./error.sdd, @reqwest, @tokio, @tracing, @async_trait.
 
 Tasks:
-  [ ] Lot 2, case F6 : tests d'abord (serveur HTTP factice sur `127.0.0.1`, politique de test autorisant `127.0.0.1/32`, résolveur factice), puis ./fetch.rs ; déclarer `mod fetch;` dans ./mod.rs.
+  [x] Lot 2, case F6 : tests d'abord (serveur HTTP factice sur `127.0.0.1`, politique de test autorisant `127.0.0.1/32`, résolveur factice), puis ./fetch.rs ; déclarer `mod fetch;` dans ./mod.rs.
+    Validé 2026-11-28 (synthèse validator PASS : échéance @GLOBALE sur la boucle des sauts, @normalize_url à chaque saut, @IP littérale sans résolution, nom résolu refusé si une adresse tombe, client @NEUF par saut @resolve_to_addrs + @no_proxy + @redirect(@none), @UA/@Accept exacts, conditionnels ignorés si illisibles, cinq statuts de redirection @≤ @max_redirects, @304, longueur annoncée puis lecture par @chunk refusant au cumul reçu, @ETag ≤1024/@Last-Modified ≤128, huit catégories fixes seules au @debug ; @grep — rien d'une URL/hôte/adresse/en-tête/statut/corps au journal ni aux @Err, aucun corps d'erreur lu ; les huit @Scenario nommément — compteurs de requêtes nuls, @Host capturé, chunked sans longueur, mesure <2 s, capteur @tracing non vide et sans fuite ; @mod fetch; privé avec @allow commenté F10/F14 requis (25 @dead_code sans lui à l'état actuel), allows de @policy.rs retirés ; @Response::chunk() prouvé non gated @stream dans @reqwest 0.12.28 ; batterie ciblée + fmt + @specdd lint rc 0, suite @fetch 1,00 s).
+    [?] Comptage de la justification d'@allow : « 23 diagnostics » relevé par l'implementer avec les allows de @policy.rs encore en place (25 à l'état actuel) ; purement comptable, la nécessité est établie dans les deux états. Choix provisoire : commentaire tel quel.
 
 Done when:
   Les `Scenario` sont verts sur `feeds` et `--all-features`, sans accès réseau hors de la machine et sans attente de plus de deux secondes.

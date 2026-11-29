@@ -26,7 +26,8 @@ Depends on:
   ./migration.sdd, ../events/model.sdd, @sea_orm.
 
 Tasks:
-  [ ] Lot 2, case N5 : tests d'abord, puis ./mute.rs ; déclarer `pub mod mute;` dans ./mod.rs. `covers` n'ayant son appelant qu'à la case N6, un `allow(dead_code)` commenté citant cette case est admis et la case N6 le retire. Prérequis : case S1 de ../events/model.sdd (`scope_covers`).
+  [x] Lot 2, case N5 : tests d'abord, puis ./mute.rs ; déclarer `pub mod mute;` dans ./mod.rs. `covers` n'ayant son appelant qu'à la case N6, un `allow(dead_code)` commenté citant cette case est admis et la case N6 le retire. Prérequis : case S1 de ../events/model.sdd (`scope_covers`).
+    Validé 2026-11-28 (synthèse validator PASS : entité mappée au DDL, @Relation vide, aucune logique ; @covers = types égaux et appel partagé de @scope_covers, zéro copie zéro lecture de base ; les trois @Scenario testés nommément — les cinq @Then du premier, dont le verrou de @mapping jugé acceptable car il ferait rougir si le DDL dérivait du @Model ; @allow(dead_code) de @covers requis (preuve : dead_code sous @notifications seul) et commenté N6 ; resserrage S1 de @scope_covers tenu et vérifié sur @events/@triggers/@notifications/@all ; batterie ciblée notifications + complet + fmt + @specdd lint verts ; le rc=101 sans @FAILED de l'implementer est qualifié artefact de pipeline par deux rejeux complets rc 0).
 
 Done when:
   Les `Scenario` sont verts sur `notifications` et `--all-features`.

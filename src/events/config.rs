@@ -65,10 +65,10 @@ impl Default for EventLimits {
 #[derive(Clone)]
 struct EntreeType {
     /// Description bornée à 200 octets.
-    #[allow(dead_code)] // ./config.sdd Exposes : description consignée et bornée, lue par aucune des
-    // vingt-quatre combinaisons de `/tooling.sdd` — le module entier est gated par `events`, nul
-    // `cfg_attr` ne la rendrait vivante sous une feature seulement. Consumateur à arbitrer
-    // (`./config.sdd` case 13 `[?]`) ; le retrait du champ est hors périmètre de cette retouche.
+    #[cfg_attr(not(feature = "notifications"), allow(dead_code))] // ./config.sdd amendement 2026-11-27
+    // (`notifications#FR-8`) : sous `notifications`, `EventKinds::notifiable` la lit — le « lecteur
+    // à venir » de la case 13 est livré par la case N9. Hors cette feature, le module n'a que
+    // `events` et nul lecteur : le champ reste consigné, vivant seulement sous `notifications`.
     description: String,
     /// Règle d'audience déclarée avec le type (`./audience.sdd`) ; `None` pour un type sans
     /// règle.
@@ -147,6 +147,18 @@ impl EventKinds {
     #[must_use]
     pub fn contains(&self, name: &str) -> bool {
         self.entries.contains_key(name)
+    }
+
+    /// Les types **notifiables** : (nom, description) des seuls types déclarés avec une règle
+    /// d'audience, par nom croissant (`./config.sdd`, amendement 2026-11-27 — catalogue de
+    /// `../notifications/preferences.rs`).
+    #[cfg(feature = "notifications")]
+    pub(crate) fn notifiable(&self) -> Vec<(&str, &str)> {
+        self.entries
+            .iter()
+            .filter(|(_, entree)| entree.audience.is_some())
+            .map(|(name, entree)| (name.as_str(), entree.description.as_str()))
+            .collect()
     }
 
     /// Les noms déclarés, triés par ordre alphabétique, sans doublon.
@@ -650,5 +662,30 @@ mod tests {
             .expect_err("un type déjà déclaré ne peut pas être redéclaré");
         assert_eq!(err, EventsError::InvalidRegistration, "{err}");
         assert_eq!(err.code(), "MRD-EVENTS-007");
+    }
+
+    /// Scenario « les types notifiables sont ceux qui ont une règle » (amendement 2026-11-27,
+    /// case N9, catalogue de `../notifications/preferences.sdd`) : `b.avec` et `a.avec`
+    /// déclarés avec règle et `c.sans` déclaré sans règle — `notifiable` rend `a.avec` puis
+    /// `b.avec` avec leurs descriptions, sans `c.sans`.
+    #[cfg(feature = "notifications")]
+    #[test]
+    fn scenario_les_types_notifiables_sont_ceux_qui_ont_une_regle() {
+        let mut kinds = EventKinds::default();
+        let rule: Arc<dyn crate::events::audience::Audience> = Arc::new(RegleFactice);
+        kinds
+            .register_with_audience("b.avec", "description de b", Arc::clone(&rule))
+            .expect("le type avec règle est valide");
+        kinds
+            .register_with_audience("a.avec", "description de a", Arc::clone(&rule))
+            .expect("le second type avec règle est valide");
+        kinds
+            .register("c.sans", "description de c")
+            .expect("le type sans règle est valide");
+        assert_eq!(
+            kinds.notifiable(),
+            vec![("a.avec", "description de a"), ("b.avec", "description de b")],
+            "les types avec règle, par nom croissant, avec leurs descriptions, sans `c.sans`"
+        );
     }
 }

@@ -39,7 +39,11 @@ Depends on:
   ./error.sdd, @ipnet, @reqwest::Url.
 
 Tasks:
-  [ ] Lot 2, case F5 : tests d'abord (un par `Scenario`), puis ./policy.rs ; déclarer `pub mod policy;` dans ./mod.rs.
+  [x] Lot 2, case F5 : tests d'abord (un par `Scenario`), puis ./policy.rs ; déclarer `pub mod policy;` dans ./mod.rs.
+    Validé 2026-11-28 (synthèse validator PASS : @Default @2_097_152/@10/@3 ; @with_env — posée remplace, absente garde, liste vide ou blanche vide, @InvalidConfig au NOM sans la valeur ; bornes @1..=16_777_216 / @1..=300 / @≤10 / hôtes sans / ni espace ; @normalize_url — @http/@https, sans identifiants, @≤2048 après fragment, chemin et requête intacts ; @address_allowed en quatre étapes ordonnées, @IPv4-mapped ramenée avant les quatre, @6to4 et @64:ff9b jugés telles quelles aux étapes 1-3 et ramenés à l'étape 4 ; les vingt-et-une plages du @Must grepées une à une ; @grep @std::env vide — @lookup seul accès ; six @Scenario nommément avec assertions anti-fuite ; @allows @dead_code commentés F6 requis empiriquement ; batterie ciblée + fmt + @specdd lint rc 0).
+    [?] Le validator : @std::os::unix::ffi::OsStringExt en test sans @cfg(unix) — la lib reste portable, seul @cargo test casserait sur Windows, que ni la @CI ni aucune spec ne ciblent ; précédent @lymaille/secret.rs qui gate. Choix provisoire : tel quel ; option : gate @cfg(unix) par cohérence si le développeur principal cible un jour Windows.
+    [?] Le validator : pliage des hôtes en minuscules @ASCII seulement (@to_ascii_lowercase + @eq_ignore_ascii_case) — suffisant, @Url fournit déjà un hôte ASCII minuscule ; hosts IDN accentués imposerait un amendement du « comparés en minuscules ». Choix provisoire : tel quel.
+    [?] Le validator, observation : les « espaces autour ignorés » d'une liste sont implémentés (@trim par élément) mais n'exerceraient aucun @Then de @Scenario. Choix provisoire : ne pas ajouter de test hors spec.
 
 Done when:
   Les `Scenario` sont verts sur `feeds` et `--all-features`.

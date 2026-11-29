@@ -518,7 +518,7 @@ pub(crate) fn dynamic_to_json(value: &Dynamic) -> Option<JsonValue> {
 
 /// Convertit un `serde_json::Value` (sortie de la délégation `rest::core`) en valeur Rhai.
 /// `rhai` est compilé sans sa feature `serde` : la conversion est faite ici.
-fn json_to_dynamic(value: JsonValue) -> Dynamic {
+pub(crate) fn json_to_dynamic(value: JsonValue) -> Dynamic {
     match value {
         JsonValue::Null => Dynamic::UNIT,
         JsonValue::Bool(b) => Dynamic::from(b),
