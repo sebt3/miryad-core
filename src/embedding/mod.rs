@@ -4,6 +4,7 @@ pub mod error;
 pub mod lymaille_provider;
 pub mod migration;
 pub mod provider;
+pub mod reconcile;
 pub mod source;
 pub(crate) mod target;
 #[cfg(test)]
