@@ -8,6 +8,7 @@ use sea_orm::ActiveValue;
 use sea_orm::ColumnTrait;
 use sea_orm::Condition;
 use sea_orm::ConnectionTrait as _;
+use sea_orm::DatabaseConnection;
 use sea_orm::EntityTrait;
 use sea_orm::IntoActiveModel;
 use sea_orm::Iterable;
@@ -16,6 +17,7 @@ use sea_orm::QueryFilter as _;
 use sea_orm::TryGetable;
 use sea_orm::Value;
 use sea_orm::sea_query::Alias;
+use sea_orm::sea_query::Asterisk;
 use sea_orm::sea_query::BinOper;
 use sea_orm::sea_query::CaseStatement;
 use sea_orm::sea_query::Expr;
@@ -56,6 +58,10 @@ const MAX_DISTANCE: f64 = 2.0;
 const COLONNE_VECTEUR: &str = "embedding";
 /// Colonne de modèle posée par `./migration.sdd`.
 const COLONNE_MODELE: &str = "embedding_model";
+/// Colonne de péremption posée par `./migration.sdd` — nom fixe de la crate ; son prédicat
+/// est celui de `needs_work_sql` de `./reconcile.rs`, que `./search.sdd` reprend pour son
+/// compte.
+const COLONNE_PERIMEE: &str = "embedding_stale";
 
 /// Les paramètres d'une recherche, tels que reçus d'une surface (`./search.sdd`, `Exposes`).
 #[derive(Clone, Default)]
@@ -142,20 +148,126 @@ pub(crate) fn validate(params: SearchParams) -> Result<ValidParams, EmbeddingErr
     })
 }
 
-/// Repli vectoriel indisponible : placeholder du repli par mot-clé — la case E13
-/// (`./search.sdd`, Scenarios 6 à 8) porte la règle réelle (`ILIKE` sur les colonnes sources,
-/// `not_up_to_date`). En attendant, la voie dégradée ne rend aucune ligne mais se dit :
-/// `degraded` vrai, catégorie fixe tracée en `warn!`, jamais la requête.
-fn repli<T>(categorie: &str) -> SearchResults<T> {
+/// Échappement LIKE du motif de repli (`./search.sdd`, `Must`) : `\`, `%` et `_` échappés par
+/// `\` — PostgreSQL est appelé sans `ESCAPE`, sa convention d'échappement est donc le
+/// backslash dans le motif. Le backslash est traité en premier, sinon il échapperait les
+/// échappements produits ensuite.
+fn echapper_ilike(texte: &str) -> String {
+    let mut motif = String::with_capacity(texte.len());
+    for caractere in texte.chars() {
+        match caractere {
+            '\\' => motif.push_str(r"\\"),
+            '%' => motif.push_str(r"\%"),
+            '_' => motif.push_str(r"\_"),
+            autre => motif.push(autre),
+        }
+    }
+    motif
+}
+
+/// Le compte des lignes **de `condition`** non à jour (`./search.sdd`, `Must`) : le prédicat
+/// « à traiter » de `needs_work_sql` (`./reconcile.rs`) — périmée, ou modèle différent du
+/// courant (`IS DISTINCT FROM`, donc le modèle absent compte), ou vecteur présent hors de la
+/// dimension courante — ou, sans fournisseur, `embedding_stale` seul. Valeurs liées ; seuls
+/// les noms contrôlés de la cible sont interpolés.
+async fn compter_a_traiter(
+    db: &DatabaseConnection,
+    target: &dyn Target,
+    condition: Condition,
+    fournisseur: Option<(&str, i32)>,
+) -> Result<u64, EmbeddingFailure> {
+    let table = Alias::new(target.table());
+    let perimee = Expr::col((table.clone(), COLONNE_PERIMEE));
+    let predicat = match fournisseur {
+        None => Condition::all().add(perimee),
+        Some((modele, dimensions)) => Condition::any()
+            .add(perimee)
+            .add(
+                Expr::col((table.clone(), COLONNE_MODELE))
+                    .binary(BinOper::Custom("IS DISTINCT FROM"), Expr::val(modele)),
+            )
+            .add(
+                Condition::all()
+                    .add(Expr::col((table.clone(), COLONNE_VECTEUR)).is_not_null())
+                    .add(
+                        Func::cust(Alias::new("vector_dims"))
+                            .arg(Expr::col((table.clone(), COLONNE_VECTEUR)))
+                            .ne(Expr::val(dimensions)),
+                    ),
+            ),
+    };
+    let mut select = Query::select();
+    select
+        .expr_as(Func::count(Expr::col(Asterisk)), Alias::new("nombre"))
+        .from(Alias::new(target.table()))
+        .cond_where(condition)
+        .cond_where(predicat);
+    let ligne = db.query_one(&select).await.map_err(EmbeddingFailure::Db)?;
+    let Some(ligne) = ligne else {
+        // Un COUNT rend toujours une ligne ; une base qui n'en rend aucune compte zéro.
+        return Ok(0);
+    };
+    let nombre: i64 = ligne.try_get("", "nombre").map_err(EmbeddingFailure::Db)?;
+    Ok(u64::try_from(nombre).unwrap_or(0))
+}
+
+/// Le repli par mot-clé (`./search.sdd`, `Must`, case E13) : les lignes de `condition` dont
+/// **une** colonne source contient la requête, insensible à la casse (`ILIKE`, `\`, `%` et `_`
+/// échappés), par clé croissante, au plus `limit`, sans distance — `max_distance` est ignoré.
+/// La catégorie est tracée en `warn!`, jamais la requête : le repli ne doit jamais être
+/// silencieux. `fournisseur` porte modèle et dimension courants pour le compte « à traiter »
+/// (`None` sans fournisseur : le compte se réduit à `embedding_stale`).
+async fn repli_par_mot_cle<I>(
+    service: &EmbeddingService,
+    target: &dyn Target,
+    categorie: &str,
+    condition: Condition,
+    params: &ValidParams,
+    fournisseur: Option<(&str, i32)>,
+) -> Result<SearchResults<I>, EmbeddingFailure>
+where
+    I: TryGetable + Clone,
+{
     warn!(
         categorie = %categorie,
         "recherche sémantique en repli : voie vectorielle indisponible"
     );
-    SearchResults {
-        items: Vec::new(),
-        degraded: true,
-        not_up_to_date: 0, // compte sous condition : case E13
+    let db = service.db();
+    let table = Alias::new(target.table());
+    let cle = Expr::col((table.clone(), Alias::new(target.id_column())));
+    let motif = format!("%{}%", echapper_ilike(&params.query));
+    // Une disjonction d'`ILIKE` sur les colonnes sources, bornée par la même condition
+    // d'accès que la voie vectorielle : jamais une ligne d'autrui.
+    let mut source = Condition::any();
+    for colonne in target.source_columns() {
+        source = source.add(
+            Expr::col((table.clone(), Alias::new(colonne)))
+                .binary(BinOper::Custom("ILIKE"), Expr::val(motif.clone())),
+        );
     }
+    let mut select = Query::select();
+    select
+        .expr_as(cle.clone(), Alias::new("cle"))
+        .from(Alias::new(target.table()))
+        .cond_where(condition.clone())
+        .cond_where(source)
+        .order_by_expr(cle, Order::Asc)
+        .limit(params.limit);
+    let lignes = db.query_all(&select).await.map_err(EmbeddingFailure::Db)?;
+    let mut items = Vec::with_capacity(lignes.len());
+    for ligne in &lignes {
+        let cle: I = ligne.try_get("", "cle").map_err(EmbeddingFailure::Db)?;
+        items.push(SearchHit {
+            item: cle,
+            distance: None,
+        });
+    }
+    let not_up_to_date = compter_a_traiter(db, target, condition, fournisseur).await?;
+    Ok(SearchResults {
+        items,
+        degraded: true,
+        not_up_to_date,
+    })
 }
 
 /// La recherche sous la politique de lecture de `E` (`./search.sdd`, `Exposes`).
@@ -264,25 +376,44 @@ where
 {
     let _ = core::marker::PhantomData::<E>;
     let Some(fournisseur) = service.provider() else {
-        return Ok(repli::<I>("fournisseur_absent")); // case E13 : repli par mot-clé
+        return repli_par_mot_cle::<I>(service, target, "fournisseur_absent", condition, params, None).await;
     };
     let modele = fournisseur.model_id().to_string();
     let dimensions = i32::try_from(fournisseur.dimensions())
         .map_err(|_| EmbeddingFailure::Invalid(EmbeddingError::InvalidConfig("dimensions")))?;
-    let vecteur = match tokio::time::timeout(
+    // L'échéance de la requête et le contrôle du vecteur rendent la cause du repli plutôt
+    // qu'une erreur : trois catégories fixes, jamais la requête ni le vecteur.
+    let vecteur: Result<Vec<f64>, &'static str> = match tokio::time::timeout(
         Duration::from_secs(service.limits().query_timeout_secs),
         embed_checked(fournisseur, std::slice::from_ref(&params.query)),
     )
     .await
     {
-        Err(_elapsed) => return Ok(repli::<I>("delai_depasse")), // case E13 : repli par mot-clé
-        Ok(Err(_)) => return Ok(repli::<I>("fournisseur_defaillant")), // case E13
+        Err(_elapsed) => Err("delai_depasse"),
+        Ok(Err(_)) => Err("fournisseur_defaillant"),
         Ok(Ok(mut embeddings)) => match embeddings.pop() {
-            Some(embedding) => embedding.vector,
-            None => return Ok(repli::<I>("vecteur_invalide")), // case E13
+            Some(embedding) => Ok(embedding.vector),
+            None => Err("vecteur_invalide"),
         },
     };
+    let vecteur = match vecteur {
+        Ok(vecteur) => vecteur,
+        Err(categorie) => {
+            return repli_par_mot_cle(
+                service,
+                target,
+                categorie,
+                condition,
+                params,
+                Some((&modele, dimensions)),
+            )
+            .await;
+        }
+    };
     let db = service.db();
+    // Le compte « à traiter » porte la même condition d'accès que la recherche : elle est
+    // clonée avant que la voie vectorielle ne la consomme.
+    let condition_compte = condition.clone();
     let table = Alias::new(target.table());
     // Le nom de la clé vient de la déclaration validée au montage (`./target.sdd`) : Aliases
     // portés, jamais un nom d'appelant non contrôlé.
@@ -308,7 +439,7 @@ where
         .from(Alias::new(target.table()))
         .cond_where(condition)
         .and_where(vecteur_col.is_not_null())
-        .and_where(modele_col.eq(Expr::val(modele)))
+        .and_where(modele_col.eq(Expr::val(modele.as_str())))
         .and_where(garde);
     if let Some(seuil) = params.max_distance {
         select.and_where(distance.clone().lte(Expr::val(seuil)));
@@ -324,10 +455,11 @@ where
         let distance: Option<f64> = ligne.try_get("", "distance").map_err(EmbeddingFailure::Db)?;
         items.push(SearchHit { item: cle, distance });
     }
+    let not_up_to_date = compter_a_traiter(db, target, condition_compte, Some((&modele, dimensions))).await?;
     Ok(SearchResults {
         items,
         degraded: false,
-        not_up_to_date: 0, // compte sous condition : case E13
+        not_up_to_date,
     })
 }
 
@@ -336,15 +468,23 @@ mod tests {
     use super::MAX_QUERY_BYTES;
     use super::SearchHit;
     use super::SearchParams;
+    use super::echapper_ilike;
     use super::search;
+    use super::search_ids;
+    use super::validate;
     use crate::auth::principal::AuthPrincipal;
     use crate::auth::principal::PrincipalSource;
     use crate::embedding::config::EmbeddingService;
     use crate::embedding::error::EmbeddingError;
     use crate::embedding::error::EmbeddingFailure;
+    use crate::embedding::provider::ProviderError;
+    use crate::embedding::target::ResourceTarget;
     use crate::embedding::test_support::ScriptedProvider;
+    use sea_orm::Condition;
     use sea_orm::DbBackend;
     use sea_orm::MockDatabase;
+    use sea_orm::Value;
+    use std::collections::BTreeMap;
     use std::sync::Arc;
 
     /// Entité des voies vectorielles : table `search_notes(id, title)`, lecture `Public`,
@@ -577,6 +717,158 @@ mod tests {
         );
     }
 
+    /// Échappement LIKE du motif de repli (`./search.sdd`, `Must`) : `\`, `%` et `_` échappés
+    /// par `\`, le reste intact ; le backslash est traité en premier, sinon il échapperait les
+    /// échappements produits ensuite.
+    #[test]
+    fn echappement_du_motif_du_repli() {
+        assert_eq!(
+            echapper_ilike("canard"),
+            "canard",
+            "sans joker, le texte est le motif"
+        );
+        assert_eq!(
+            echapper_ilike(r"a%\_b"),
+            r"a\%\\\_b",
+            "les trois meta-caracteres echappes"
+        );
+        assert_eq!(
+            echapper_ilike(r"\%"),
+            r"\\\%",
+            "le backslash premier, pas double echape"
+        );
+        assert_eq!(echapper_ilike(""), "", "le texte vide ne devient rien de plus");
+    }
+
+    /// Ligne brute `(cle)` telle que la rend la recherche textuelle du repli (`MockDatabase`).
+    fn ligne_cle(cle: i32) -> BTreeMap<String, Value> {
+        let mut ligne = BTreeMap::new();
+        ligne.insert("cle".to_string(), Value::Int(Some(cle)));
+        ligne
+    }
+
+    /// Ligne brute `nombre` rendue par la requête de compte (`MockDatabase`).
+    fn ligne_compte(nombre: i64) -> BTreeMap<String, Value> {
+        let mut ligne = BTreeMap::new();
+        ligne.insert("nombre".to_string(), Value::BigInt(Some(nombre)));
+        ligne
+    }
+
+    /// SQL rendu d'une instruction de la journalisée.
+    fn instruction(transaction: &sea_orm::Transaction) -> String {
+        transaction
+            .statements()
+            .first()
+            .expect("une instruction par requete")
+            .to_string()
+    }
+
+    /// Scenarios « sans fournisseur ou fournisseur en échec, le repli se dit » et « le compte
+    /// des lignes non à jour est celui de l'appelant » — leur partie non-SQL, sur
+    /// `MockDatabase` (case E13) : les branches dégradées rendent les lignes trouvées, jamais
+    /// une liste vide, sans distance, et le compte réel, jamais 0. Deux requêtes sortent de
+    /// `search_ids` : la recherche textuelle (`ILIKE` sur la colonne source, seuil ignoré) sous
+    /// la condition, puis le compte « à traiter » — prédicat complet avec fournisseur
+    /// (`embedding_stale`, modèle `IS DISTINCT FROM`, `vector_dims`), `embedding_stale` seul
+    /// sans fournisseur. La sémantique SQL du repli (échappement, accès) est mordue sur le
+    /// banc ; la panne du fournisseur est ici un `ScriptedProvider` `Unavailable`.
+    #[tokio::test]
+    async fn scenario_le_repli_degrade_rend_lignes_et_compte_reels() {
+        let cible = ResourceTarget::<notes::Entity>::new().expect("la cible de la ressource se construit");
+        let valide = validate(SearchParams {
+            query: "canard".to_string(),
+            limit: None,
+            max_distance: Some(0.5),
+        })
+        .expect("des parametres valides");
+
+        // Variante fournisseur en panne : la panne rend le repli, jamais une erreur.
+        let db = MockDatabase::new(DbBackend::Postgres)
+            .append_query_results([vec![ligne_cle(1), ligne_cle(2)], vec![ligne_compte(2)]])
+            .into_connection();
+        let temoin = db.clone();
+        let fournisseur = Arc::new(ScriptedProvider::nouveau("m1", 4).en_panne(ProviderError::Unavailable));
+        let service = EmbeddingService::new(db)
+            .expect("la base PostgreSQL fictive se monte")
+            .with_provider(fournisseur.clone())
+            .expect("le fournisseur se monte");
+        let rendu = search_ids::<notes::Entity, i32>(&service, &cible, Condition::all(), &valide)
+            .await
+            .expect("la panne du fournisseur rend le repli, pas une erreur");
+        assert!(rendu.degraded, "fournisseur en panne : le repli se dit");
+        let cles: Vec<i32> = rendu.items.iter().map(|hit| hit.item).collect();
+        assert_eq!(
+            cles,
+            vec![1, 2],
+            "le repli rend les lignes trouvees, pas une liste vide"
+        );
+        assert!(
+            rendu.items.iter().all(|hit| hit.distance.is_none()),
+            "le repli rend sans distance"
+        );
+        assert_eq!(rendu.not_up_to_date, 2, "le repli rend le compte reel, pas 0");
+        assert_eq!(
+            fournisseur.appels().len(),
+            1,
+            "la voie vectorielle a ete tente une fois avant le repli"
+        );
+        let journal = temoin.into_transaction_log();
+        assert_eq!(journal.len(), 2, "la recherche textuelle puis le compte");
+        let texte = instruction(journal.first().expect("une premiere requete"));
+        assert!(
+            texte.contains("ILIKE"),
+            "la recherche textuelle passe par ILIKE : {texte}"
+        );
+        assert!(
+            texte.contains("search_notes") && texte.contains("title"),
+            "sur la table et la colonne source de la cible : {texte}"
+        );
+        let compte = instruction(journal.get(1).expect("une seconde requete"));
+        assert!(compte.contains("COUNT"), "le compte est un COUNT : {compte}");
+        assert!(
+            compte.contains("embedding_stale"),
+            "le compte porte la peremption : {compte}"
+        );
+        assert!(
+            compte.contains("IS DISTINCT FROM"),
+            "avec fournisseur, le compte porte le modele courant : {compte}"
+        );
+        assert!(
+            compte.contains("vector_dims"),
+            "avec fournisseur, le compte porte la dimension courante : {compte}"
+        );
+
+        // Variante sans fournisseur : memes exigences, predicat de compte reduit a
+        // `embedding_stale`.
+        let db = MockDatabase::new(DbBackend::Postgres)
+            .append_query_results([vec![ligne_cle(1)], vec![ligne_compte(7)]])
+            .into_connection();
+        let temoin = db.clone();
+        let service = EmbeddingService::new(db).expect("la base PostgreSQL fictive se monte");
+        let rendu = search_ids::<notes::Entity, i32>(&service, &cible, Condition::all(), &valide)
+            .await
+            .expect("sans fournisseur, le repli rend une recherche reussie");
+        assert!(rendu.degraded, "sans fournisseur : le repli se dit");
+        let cles: Vec<i32> = rendu.items.iter().map(|hit| hit.item).collect();
+        assert_eq!(cles, vec![1], "les lignes trouvees, pas une liste vide");
+        assert!(
+            rendu.items.iter().all(|hit| hit.distance.is_none()),
+            "sans distance"
+        );
+        assert_eq!(rendu.not_up_to_date, 7, "le compte reel, pas 0");
+        let journal = temoin.into_transaction_log();
+        assert_eq!(journal.len(), 2, "la recherche textuelle puis le compte");
+        let compte = instruction(journal.get(1).expect("une seconde requete"));
+        assert!(
+            compte.contains("embedding_stale"),
+            "sans fournisseur, le compte porte embedding_stale : {compte}"
+        );
+        assert!(
+            !compte.contains("IS DISTINCT FROM"),
+            "sans fournisseur, le compte ignore modele et dimension : {compte}"
+        );
+    }
+
     /// Tests exigeant PostgreSQL + pgvector : convention de `./test_support.sdd`, banc
     /// `MIRYAD_TEST_PG_URL=… cargo test --all-features -- --ignored banc_pg`.
     mod banc_pg {
@@ -587,10 +879,12 @@ mod tests {
         use super::owned;
         use super::principal;
         use super::search;
+        use crate::embedding::config::EmbeddingLimits;
         use crate::embedding::config::EmbeddingService;
         use crate::embedding::error::EmbeddingError;
         use crate::embedding::error::EmbeddingFailure;
         use crate::embedding::migration::add_embedding_columns;
+        use crate::embedding::provider::ProviderError;
         use crate::embedding::reconcile::reconcile;
         use crate::embedding::test_support::ScriptedProvider;
         use crate::embedding::test_support::pg_db;
@@ -924,6 +1218,208 @@ mod tests {
                 "seules les lignes du modele et de la dimension courants, la perimee comprise"
             );
             assert!(!rendu.degraded, "voie vectorielle : pas de repli");
+        }
+
+        /// Schéma `OwnerOnly` neuf : les tables de la crate, puis `search_owned_notes` avec ses
+        /// colonnes d'embedding.
+        async fn base_propriete() -> DatabaseConnection {
+            let db = pg_db().await;
+            Migrator::up(&db, None)
+                .await
+                .expect("les tables de la crate se posent sur le banc");
+            db.execute_unprepared(
+                "CREATE TABLE search_owned_notes (id integer PRIMARY KEY, title text NOT NULL, owner_id integer NOT NULL)",
+            )
+            .await
+            .expect("la table OwnerOnly se pose");
+            add_embedding_columns(&db, "search_owned_notes", &["title"])
+                .await
+                .expect("les colonnes d'embedding se posent sur le banc");
+            db
+        }
+
+        /// Scenario « sans fournisseur ou fournisseur en échec, le repli se dit » : la même
+        /// recherche (avec un seuil, que le repli doit ignorer) sous un service sans
+        /// fournisseur, un fournisseur en panne (`Unavailable`), un fournisseur hors délai
+        /// (`query_timeout_secs` 1, porte jamais ouverte) et un fournisseur rendant un vecteur
+        /// nul ; à chaque fois `degraded` vrai, les lignes dont le titre contient le mot —
+        /// insensible à la casse — sans distance, par clé croissante quelle que soit l'ordre
+        /// d'insertion.
+        #[tokio::test]
+        #[ignore = "exige PostgreSQL (MIRYAD_TEST_PG_URL)"]
+        async fn scenario_sans_fournisseur_ou_fournisseur_en_echec_le_repli_se_dit() {
+            let db = base_recherche().await;
+            // Pose désordonné : l'ordre rendu doit celui de la clé, pas celui de l'insertion.
+            inserer(&db, 7, "CANARD en majuscules").await;
+            inserer(&db, 3, "Un canard").await;
+            inserer(&db, 1, "canard sauvage").await;
+            inserer(&db, 5, "un poulet").await;
+
+            let sans_fournisseur = EmbeddingService::new(db.clone())
+                .expect("la base PostgreSQL se monte")
+                .register::<notes::Entity>()
+                .expect("la table s'enregistre");
+            let en_panne = Arc::new(ScriptedProvider::nouveau("m1", 4).en_panne(ProviderError::Unavailable));
+            let service_en_panne = service_notes(&db, Arc::clone(&en_panne));
+            let (lent, porte) = ScriptedProvider::nouveau("m1", 4).avec_porte();
+            let service_hors_delai = EmbeddingService::new(db.clone())
+                .expect("la base PostgreSQL se monte")
+                .with_provider(Arc::new(lent))
+                .expect("le fournisseur se monte")
+                .with_limits(EmbeddingLimits {
+                    query_timeout_secs: 1,
+                    ..EmbeddingLimits::default()
+                })
+                .expect("les bornes se posent")
+                .register::<notes::Entity>()
+                .expect("la table s'enregistre");
+            let vecteur_nul =
+                Arc::new(ScriptedProvider::nouveau("m1", 4).avec_vecteur("canard", vec![0.0, 0.0, 0.0, 0.0]));
+            let service_vecteur_nul = service_notes(&db, Arc::clone(&vecteur_nul));
+
+            let cas: [(&str, &EmbeddingService); 4] = [
+                ("sans fournisseur", &sans_fournisseur),
+                ("fournisseur en panne", &service_en_panne),
+                ("fournisseur hors delai", &service_hors_delai),
+                ("vecteur nul", &service_vecteur_nul),
+            ];
+            for (nom, service) in cas {
+                let rendu = search::<notes::Entity>(
+                    service,
+                    &principal("alice"),
+                    SearchParams {
+                        query: "canard".to_string(),
+                        limit: None,
+                        // Seuil pose : le repli doit l'ignorer sans rien ecarter.
+                        max_distance: Some(0.5),
+                    },
+                )
+                .await
+                .expect("le repli est une recherche reussie, jamais une erreur");
+                assert!(rendu.degraded, "{nom} : le repli doit se dire");
+                assert_eq!(
+                    cles(&rendu.items, |modele| modele.id),
+                    vec![1, 3, 7],
+                    "{nom} : les lignes contenant le mot, sans distance, par clé croissante"
+                );
+                assert!(
+                    rendu.items.iter().all(|hit| hit.distance.is_none()),
+                    "{nom} : le repli rend sans distance"
+                );
+            }
+            porte.ouvre();
+        }
+
+        /// Scenario « le repli ne traite pas les jokers et respecte l'accès » : un seul texte
+        /// de l'appelante contient littéralement `50%_` ; la ligne d'autrui le contenant aussi
+        /// reste invisible, et le leurre `note 5025` ne doit rien à `%` ou `_` compris comme
+        /// jokers. La recherche de `50%_`, puis de `%`, rend deux fois la seule ligne 1.
+        #[tokio::test]
+        #[ignore = "exige PostgreSQL (MIRYAD_TEST_PG_URL)"]
+        async fn scenario_le_repli_ne_traite_pas_les_jokers_et_respecte_l_acces() {
+            let db = base_propriete().await;
+            let alice = resolve_user(&db, "alice", None).await.expect("alice existe");
+            let bob = resolve_user(&db, "bob", None).await.expect("bob existe");
+            let (alice_id, bob_id) = (alice.id, bob.id);
+            db.execute_unprepared(&format!(
+                "INSERT INTO search_owned_notes (id, title, owner_id) VALUES \
+                 (1, 'note 50%_', {alice_id}), (3, 'note 5025', {alice_id}), (4, 'pour cent', {alice_id}), \
+                 (2, 'aussi 50%_', {bob_id})"
+            ))
+            .await
+            .expect("les lignes se posent");
+            let service = EmbeddingService::new(db.clone())
+                .expect("la base PostgreSQL se monte")
+                .register::<owned::Entity>()
+                .expect("la table OwnerOnly s'enregistre");
+            for requete in ["50%_", "%"] {
+                let rendu = search::<owned::Entity>(
+                    &service,
+                    &principal("alice"),
+                    SearchParams {
+                        query: requete.to_string(),
+                        limit: None,
+                        max_distance: None,
+                    },
+                )
+                .await
+                .expect("le repli est une recherche reussie");
+                assert!(rendu.degraded, "sans fournisseur, le repli se dit");
+                assert_eq!(
+                    cles(&rendu.items, |modele| modele.id),
+                    vec![1],
+                    "« {requete} » : seule la ligne de l'appelante au texte litteral — \
+                     jokers echappes, ligne d'autrui exclue"
+                );
+            }
+        }
+
+        /// Scenario « le compte des lignes non à jour est celui de l'appelant » : chez
+        /// l'appelante une ligne à jour (vecteur du modèle courant, `stale` faux), une neuve
+        /// (aucun vecteur, `stale` vrai par défaut), une périmée (`stale` vrai) ; chez autrui
+        /// cinq neuves. Le compte vaut 2 avec fournisseur (prédicat « à traiter » sous la
+        /// condition d'accès), 2 aussi sans fournisseur (les seules `stale`).
+        #[tokio::test]
+        #[ignore = "exige PostgreSQL (MIRYAD_TEST_PG_URL)"]
+        async fn scenario_le_compte_des_lignes_non_a_jour_est_celui_de_l_appelant() {
+            let db = base_propriete().await;
+            let alice = resolve_user(&db, "alice", None).await.expect("alice existe");
+            let bob = resolve_user(&db, "bob", None).await.expect("bob existe");
+            let (alice_id, bob_id) = (alice.id, bob.id);
+            db.execute_unprepared(&format!(
+                "INSERT INTO search_owned_notes (id, title, owner_id) VALUES \
+                 (1, 'a jour', {alice_id}), (2, 'neuve', {alice_id}), (3, 'perimee', {alice_id}), \
+                 (4, 'neuve de bob', {bob_id}), (5, 'neuve de bob', {bob_id}), (6, 'neuve de bob', {bob_id}), \
+                 (7, 'neuve de bob', {bob_id}), (8, 'neuve de bob', {bob_id})"
+            ))
+            .await
+            .expect("les huit lignes se posent");
+            db.execute_unprepared(
+                "UPDATE search_owned_notes SET embedding = '[1,0,0]'::vector, \
+                 embedding_model = 'm1', embedding_stale = false WHERE id = 1",
+            )
+            .await
+            .expect("la ligne 1 est a jour du modele m1");
+            db.execute_unprepared(
+                "UPDATE search_owned_notes SET embedding = '[0,1,0]'::vector, \
+                 embedding_model = 'm1', embedding_stale = true WHERE id = 3",
+            )
+            .await
+            .expect("la ligne 3 est perimee");
+            let params = || SearchParams {
+                query: "recherche".to_string(),
+                limit: None,
+                max_distance: None,
+            };
+
+            let fournisseur = Arc::new(ScriptedProvider::nouveau("m1", 3));
+            let service = EmbeddingService::new(db.clone())
+                .expect("la base PostgreSQL se monte")
+                .with_provider(fournisseur)
+                .expect("le fournisseur se monte")
+                .register::<owned::Entity>()
+                .expect("la table OwnerOnly s'enregistre");
+            let rendu = search::<owned::Entity>(&service, &principal("alice"), params())
+                .await
+                .expect("la recherche avec fournisseur reussit");
+            assert!(!rendu.degraded, "voie vectorielle");
+            assert_eq!(
+                rendu.not_up_to_date, 2,
+                "la neuve et la perimee de l'appelante, jamais les cinq de bob"
+            );
+
+            let sans_fournisseur = EmbeddingService::new(db.clone())
+                .expect("la base PostgreSQL se monte")
+                .register::<owned::Entity>()
+                .expect("la table OwnerOnly s'enregistre");
+            let rendu = search::<owned::Entity>(&sans_fournisseur, &principal("alice"), params())
+                .await
+                .expect("la recherche sans fournisseur rend le repli");
+            assert!(rendu.degraded, "sans fournisseur, le repli se dit");
+            assert_eq!(
+                rendu.not_up_to_date, 2,
+                "sans fournisseur, les deux lignes perimees de l'appelante"
+            );
         }
     }
 }

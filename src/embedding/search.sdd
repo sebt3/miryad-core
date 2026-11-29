@@ -53,7 +53,21 @@ Tasks:
           provisoire : assertion du compteur fournisseur inchangé, suffsante.
       [?] Les six marques « case E13 » (repli, `not_up_to_date` à 0) sont le
           périmètre reporté : rien de mordu ici. Choix provisoire : E13 les mord.
-  [ ] Lot 3, case E13 : repli et compte — tests d'abord (`Scenario` 6 à 8), puis le repli et `not_up_to_date`.
+  [x] Lot 3, case E13 : repli et compte — tests d'abord (`Scenario` 6 à 8), puis le repli et `not_up_to_date`.
+      Validé 2026-11-29 (synthèse validator PASS : bancs S6–S8 joués par le primary —
+      7 passed rc 0, les quatre d'E12 rejoués verts ; `\` `%` `_` échappés en passe
+      unique, `ILIKE` sans `ESCAPE` sur l'échappement par défaut de PostgreSQL, seuil
+      jamais lu dans le repli, compte sous la condition d'accès — prédicat complet avec
+      fournisseur, `embedding_stale` seul sans, deux requêtes sur la voie dégradée ; les
+      six marques « case E13 » d'E12 sont redevenues du code normal).
+      [?] Le prédicat « à traiter » existe en deux écritures équivalentes — littérale
+          dans reconcile.rs, déclarative dans search.rs (le fragment `$N` n'est pas
+          combinable à une `Condition` sea-orm). Équivalence vérifiée, dérive future non
+          scellée. Choix provisoire : l'équivalent déclaratif ; un test croisant les deux
+          SQL manque.
+      [?] La branche « `Ok` sans vecteur » est inatteignable par le port (le vecteur nul
+          tombe dans la catégorie panne, mordue au banc) : défensive, non mordable.
+          Choix provisoire : les quatre catégories d'E12.
 
 Done when:
   Les `Scenario` sont verts sur `embedding` et `--all-features`, banc joué.
