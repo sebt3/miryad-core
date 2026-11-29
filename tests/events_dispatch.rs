@@ -152,6 +152,11 @@ impl EventConsumer for Conso {
     }
 
     async fn handle(&self, _db: &DatabaseConnection, event: &entity::Model) -> Result<Delivery, String> {
+        // Lot 3, case C6 : le compteur d'appels doit être incrémenté — la relance du
+        // consommateur par la case 14 l'avait oublié, et le scénario « échéances PG », jamais
+        // joué sous PostgreSQL avant le banc, échouait sur `appels` désynchronisé (0 au lieu
+        // de 3). C'est bien `handle` qui compte : un appel = une vue de l'événement.
+        *self.appels.lock().expect("test mutex is not poisoned") += 1;
         if let Some(duree) = self.coute {
             std::thread::sleep(duree);
         }
@@ -372,6 +377,17 @@ fn scrub_url(texte: &str, url: &str) -> String {
 /// Schéma neuf portant le miroir DDL nu du `Must « up pose »` de `./migration.sdd`
 /// (`m20261124_000002`, cycle non clos — ces scénarios n'éprouvent aucune migration, seulement
 /// la remise et la purge) ; rend la connexion sur ce schéma.
+///
+/// Lot 3, case C6 : le miroir est aligné sur `up` de `./migration.rs` (amendement 2026-11-26) —
+/// `events::migration` est `pub(crate)` et la `Migrator` publique de `/src/migration/mod.rs`
+/// applique la liste de **tous** les modules, pas celle d'`events` seule : la migration n'est
+/// pas atteignable depuis cette crate d'intégration. Colonne et index alignés : `dedup_key`
+/// (`varchar(255)` nullable) et son index unique `uq_miryad_events_dedup_key` sur
+/// `miryad_events` — sans eux, le `SELECT` de l'entité, qui nomme `dedup_key`, échoue en
+/// `column miryad_events.dedup_key does not exist` (constaté au banc 2026-11-29) — et
+/// l'index de due `ix_miryad_event_deliveries_due` (`consumer`, `state`, `next_attempt_at`) sur
+/// `miryad_event_deliveries`, déjà à six colonnes (`state`/`attempts`/`next_attempt_at`/
+/// `settled_at`, clé primaire composite) depuis le même amendement.
 fn pg_schema_neuf(url: &str) -> DatabaseConnection {
     block(async {
         let amorçage = sea_orm::Database::connect(url).await.unwrap_or_else(|err| {
@@ -403,6 +419,7 @@ fn pg_schema_neuf(url: &str) -> DatabaseConnection {
             "CREATE TABLE \"miryad_events\" (\"id\" bigserial NOT NULL, \
              \"kind\" varchar(128) NOT NULL, \"scope\" varchar(255) NOT NULL, \
              \"payload\" json NOT NULL, \"created_at\" timestamp with time zone NOT NULL, \
+             \"dedup_key\" varchar(255) NULL, \
              PRIMARY KEY (\"id\"))",
         )
         .await
@@ -412,6 +429,11 @@ fn pg_schema_neuf(url: &str) -> DatabaseConnection {
         )
         .await
         .expect("l'index de created_at se pose");
+        db.execute_unprepared(
+            "CREATE UNIQUE INDEX \"uq_miryad_events_dedup_key\" ON \"miryad_events\" (\"dedup_key\")",
+        )
+        .await
+        .expect("l'index unique de dedup_key se pose");
         db.execute_unprepared(
             "CREATE TABLE \"miryad_event_deliveries\" (\"event_id\" bigint NOT NULL, \
              \"consumer\" varchar(64) NOT NULL, \
@@ -423,6 +445,12 @@ fn pg_schema_neuf(url: &str) -> DatabaseConnection {
         )
         .await
         .expect("le miroir du DDL de ./migration.sdd se pose (miryad_event_deliveries)");
+        db.execute_unprepared(
+            "CREATE INDEX \"ix_miryad_event_deliveries_due\" ON \"miryad_event_deliveries\" \
+             (\"consumer\", \"state\", \"next_attempt_at\")",
+        )
+        .await
+        .expect("l'index de due des remises se pose");
         db
     })
 }
@@ -682,6 +710,13 @@ fn corps_remise_une_fois() {
     if let Some(url) = pg_url() {
         let db = pg_schema_neuf(&url);
         inserer_evenements(&db, 3);
+        // Lot 3, case C6 : le complément PG tourne dans le même fils que la voie MockDatabase,
+        // qui a déjà alimenté `recus` (ids 1, 2, 3). Remise à zéro avant le cycle PG — le
+        // schéma neuf rebascule les ids à 1..3, la phase PG doit être muette sur MockDatabase.
+        // (Jusqu'ici le complément échouait plus tôt sur le miroir sans `dedup_key` ; jamais
+        // joué, ce compteur partagé n'avait jamais été constaté.)
+        *a.recus.lock().expect("test mutex is not poisoned") = Vec::new();
+        *b.recus.lock().expect("test mutex is not poisoned") = Vec::new();
         let rapport = block(dispatch_once(&db)).expect("la remise PostgreSQL doit réussir");
         assert_eq!(
             rapport,
@@ -905,7 +940,7 @@ fn corps_echec_ne_bloque_pas() {
         "la reprise du second cycle solde la ligne par un UPDATE `delivered` : {statements:?}"
     );
     if let Some(url) = pg_url() {
-        complement_echec_ne_bloque_pas(&url);
+        complement_echec_ne_bloque_pas(&a, &url);
     } else {
         saut_pg("un échec ne bloque pas les autres événements");
     }
@@ -915,7 +950,16 @@ fn corps_echec_ne_bloque_pas() {
 /// premier échec pose `next_attempt_at = maintenant + retry_base_secs` (5 s aux bornes du
 /// scénario) ; sans ce saut, la sélection (2) ne rendrait rien — c'est exactement la moitié PG
 /// que `MockDatabase` ne peut pas prouver.
-fn complement_echec_ne_bloque_pas(url: &str) {
+///
+/// Lot 3, case C6 : le consommateur `a` (`EchecPremierAppel`) a déjà consommé son unique échec
+/// dans la voie `MockDatabase` du même fils. Le comportement est re-posé à neuf (compteur `tentes`
+/// vidé : « premier appel » redevient l'appel suivant) pour que la phase PG rejoue le scénario
+/// complet — jusqu'ici jamais exécutée, le miroir sans `dedup_key` faisait échouer le premier
+/// `dispatch_once` avant toute assertion.
+fn complement_echec_ne_bloque_pas(a: &Conso, url: &str) {
+    *a.comportement.lock().expect("test mutex is not poisoned") = Comportement::EchecPremierAppel;
+    a.tentes.lock().expect("test mutex is not poisoned").clear();
+    a.recus.lock().expect("test mutex is not poisoned").clear();
     let db = pg_schema_neuf(url);
     inserer_evenements(&db, 3);
     let premier = block(dispatch_once(&db)).expect("premier cycle PostgreSQL");
