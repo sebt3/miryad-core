@@ -25,6 +25,10 @@ pub mod error;
 /// F15). L'`allow(dead_code)` que la case F20 (`./mod.sdd`, Tasks) devait retirer est levé dès
 /// la case F16 : `./poll.rs` atteint le module, plus aucun item n'y est mort.
 mod fetch;
+/// Module d'hôte Rhai `feed_reader` (`./host.sdd`, case F19) : lecture des flux de l'appelant
+/// pour les sessions et scripts, compilé seulement sous la feature `lymaille` en plus de `feeds`.
+#[cfg(feature = "lymaille")]
+pub mod host;
 /// Écriture dédupliquée des entrées (`./ingest.sdd`, case F10) : la seule écriture de la table
 /// des entrées, insertions en ordre inverse du document, `ON CONFLICT (feed_id, identity) DO
 /// NOTHING`. Module privé ; ses appelants sont ./subscriptions.rs (case F11) et le step de
