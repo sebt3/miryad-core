@@ -216,6 +216,9 @@ Tasks:
     [?] Pin de `taiki-e/install-action@v2.90.11` dans `./.github/workflows/ci.yml` posé par **tag** publié, non par SHA de commit (durcissement de la chaîne d'approvisionnement, dépendabot-compatible par SHA). Choix provisoire : garder le tag `v2.90.11` ; recommandation : basculer au SHA si le développeur principal préfère.
     [?] Constat d'ordre, pas d'écart : de maintenant jusqu'à la case F1, l'amendement « 2026-11-27 (`feeds`) » de ./.github/workflows/workflows.sdd décrit deux contrôles de graphe `feed-rs` que `./ci.yml` ne porte pas encore — `tooling.sdd` (lignes 101-103) en charge F1, rien à faire avant. Choix provisoire : aucun changement avant F1.
       Soldé 2026-11-28 par la case F1 de ./src/feeds/error.sdd (synthèse validator PASS : les deux commandes `cargo tree` `feed-rs` inscrites au byte près dans ./AGENTS.md, ./.github/workflows/ci.yml et ./.opencode/agents/validator.md, jouées rc conformes à la convention stdout).
+  [ ] Lot 3, appliqué par la case E1 de ./src/embedding/error.sdd — **Amendement 2026-11-29 (`embedding`)** : `./Cargo.toml` déclare `embedding = ["triggers", "sea-orm/sqlx-postgres", "lymaille?/embedder"]`, plus la feature de `tokio` qu'exige une échéance si elle manque. Aucune crate `pgvector` : les vecteurs sont liés en texte et convertis par PostgreSQL (remplace la mention « `pgvector` est ajoutée par la Solution `embedding` » de l'amendement 2026-11-24).
+    Les contrôles `cargo tree` en vigueur sont inchangés : `--features embedding` imprime toujours une ligne pour `sqlx-postgres` et ne met pas `lymaille` dans le graphe. Prévaut sur la ligne de feature `embedding` de l'amendement 2026-11-24.
+
 Done when:
   `cargo clippy --all-targets -- -D warnings`, la même commande sur chacune des combinaisons de
     features listées plus haut, et `cargo fmt --check` sortent sans un seul avertissement — plus aucun

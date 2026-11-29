@@ -15,11 +15,14 @@ Exposes:
   `pub fn feeds_router<S>(service: FeedsService) -> Router<S>` — `S: Clone + Send + Sync + 'static`, `MiryadAuthState: FromRef<S>`. Routes sous `/api/v1/feeds` :
     `GET /subscriptions` (`page`, `per_page`) ; `POST /subscriptions` corps `{"url"}` → `201` si créé, `200` sinon, avec la vue ; `DELETE /subscriptions/{feed_id}` → `204` ;
     `GET /entries` (`feed_id`, `unread`, `liked`, `page`, `per_page`) ; `GET /entries/{id}` ; `PUT /entries/{id}/state` corps `{"read"?, "liked"?}` → `204` ; `POST /entries/read-all` corps `{"up_to", "feed_id"?}` → `{"marked": n}`.
+  **Amendement 2026-11-29 (DSD `embedding` `FR-8`)** — sous `#[cfg(feature = "embedding")]` : `pub fn feeds_search_router<S>(service: EmbeddingService) -> Router<S>` (mêmes bornes que `feeds_router`) : `GET /api/v1/feeds/entries/search` (`q`, `limit`, `max_distance`).
 
 Must:
   Chaque route exige un principal (session ou Bearer, contrat de `/src/auth/dual.rs`) et agit sur l'utilisateur de `resolve_user`, sur la base du service.
   `unread` et `liked` absents valent `false` ; la pagination suit `Pagination::from_raw`. Un corps portant un champ inconnu est refusé.
   Traduire : `001`, `002` et `006` → `RestError::InvalidInput` ; `003` → `RestError::NotFound` ; `004` et `005` → `RestError::Internal` ; un `DbErr` → `RestError::Database`.
+  Recherche : panique au montage si les entrées de flux ne sont pas enregistrées dans le service ; principal exigé, utilisateur de `resolve_user` sur la base du service ; paramètres et erreurs par `parse_search_query` et `rest_error` de `/src/embedding/rest.sdd` ; `200` avec le `SearchResults<EntryItem>` de ./search.sdd.
+    Elle est montée à part : `feeds_router` ne change pas, et le segment `search` ne masque aucun identifiant d'entrée, entier.
 
 Must not:
   Accepter un identifiant d'utilisateur venu de la requête. Tracer une URL ou un corps. Ajouter une route sous `/src/rest/`. Contribuer au document OpenAPI ou à l'IR.
@@ -35,6 +38,7 @@ Tasks:
     Validé 2026-11-29 (synthèse validator PASS : généric et @Extension au patron @conversations_router, sept routes aux chemins exacts, @AuthPrincipal avant tout accès base (@401 purement local), @resolve_user partout, @grep aucun identifiant d'utilisateur en requête ; @201/@200 sur le booléen + la vue, @204, @{"marked":@n} ; @deny_unknown_fields sur les trois corps — refus au @422 du @Scenario via le @json_body de @lymaille (l'extracteur @Json nu rendrait un @400 hors contrat) ; traduction bras à bras @001/@002/@006→@InvalidInput, @003→@NotFound, @004/@005→@Internal, @DbErr→@Database ; @grep — aucun @OpenAPI/@IR, aucune trace (aucun @warn! dans le fichier) ; les trois @Scenario nommément — @401 ×7 avec tables vides et compteur serveur figé, la séquence @201→@204 avec les quatre tables revenues à zéro, @422/@422/@404/@404 ; batterie ciblée + fmt + @specdd lint rc 0).
     [?] Le validator, note de parité PRÉEXISTANTE (non introduite par F17) : les corps de @notifications (@Json nu, pas de @deny_unknown_fields) rendent un @400 sur syntaxe invalide là où @feeds et @lymaille rendent @422 — écart entre surfaces de compte hérité de leurs specs respectives. Choix provisoire : chaque surface reste sur le contrat de sa spec ; un arbitrage global des surfaces de compte est à trancher par le développeur principal.
     [?] Tranché conforme par le validator : @InvalidInput porte le @message() fixe sans le code @MRD-FEEDS — à l'unisson exact du précédent @notifications ; le code rendu est @MRD-REST-005, documenté de /src/rest/error.rs.
+  [ ] Lot 3, case V7 : tests d'abord (`Scenario` neuf, `banc_pg`), puis ./rest.rs.
 
 Done when:
   Les `Scenario` sont verts sur `feeds` et `--all-features`.
@@ -53,3 +57,8 @@ Scenario: les erreurs prennent leur statut
   Given `ana` et un flux suivi par `ben` seul
   When elle s'abonne à `ftp://a/`, à une page HTML, lit l'entrée de `ben` et se désabonne de son flux
   Then `422`, `422`, `404`, `404`
+
+Scenario: la route cherche dans les seuls flux suivis
+  Given sur le banc deux comptes aux abonnements disjoints, des entrées vectorisées, `feeds_router` et `feeds_search_router` fusionnés
+  When le premier appelle `/entries/search?q=…`, puis `/entries/{id}` d'une entrée trouvée, puis sans `q`, puis sans authentification
+  Then `200` avec ses seules entrées et leurs distances, `200`, `400`, `401`

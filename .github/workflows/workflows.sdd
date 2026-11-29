@@ -117,10 +117,14 @@ Must:
     `socle`, `defaut`, `vanyline` et `complet`, tous bloquants ; un job bloquant lance `cargo hack --each-feature clippy -- -D warnings` (chaque feature seule, bibliothèque seule). Les contrôles de graphe sont inchangés.
 
   **Amendement 2026-11-27 (`feeds`, `../../tooling.sdd` amendement `feeds`)** : le job de preuve de graphe gagne les deux contrôles `feed-rs` (sortie vide sans feature, une ligne avec `--features feeds`).
+  **Amendement 2026-11-29 (banc PostgreSQL, DSD `miryad-core/embedding` `DEC-2`)** : `./ci.yml` gagne un job bloquant `banc-pg` avec un conteneur de service PostgreSQL portant `pgvector` (image `pgvector/pgvector`, tag de version explicite de PostgreSQL 17, vérifié publié à l'implémentation), jetable, à identifiants de service écrits en clair dans le workflow, prêt avant le job (`health-cmd`).
+    `MIRYAD_TEST_PG_URL` pointe ce service pour le seul job `banc-pg`. Il exécute `cargo test --all-features -- --ignored` avec **la liste explicite des filtres** des tests qui n'exigent que PostgreSQL : `banc_pg`, et les modules ou noms des tests PostgreSQL antérieurs (`dashboards::migration::`, `dashboards::resolve::`, `events::migration::`, `triggers::migration::`, `feeds::`, `lymaille::turn_lock::`, `lymaille::store::events::`, `lymaille::interactive::pg_relay::`, `sur_postgres`, `deux_repliques`).
+    Avant les tests, le job crée l'extension **dans `public`** (`CREATE EXTENSION IF NOT EXISTS vector`) : les tests posent un schéma neuf en tête de `search_path` et ne la créent jamais — créée par l'un d'eux, elle vivrait dans son schéma, invisible des autres.
+    Aucun test exigeant Restate, `podman` ou un homeserver Matrix n'y est sélectionné. Le job échoue si aucun test n'est exécuté. La toolchain et le cache suivent les autres jobs.
 
 Must not:
   Publier alors que les tests ou le harnais ont échoué.
-  Dockeriser, déployer, appliquer un chart ou brancher un secret PostgreSQL dans cette CI :
+  Dockeriser, déployer, appliquer un chart ou brancher un secret PostgreSQL dans cette CI (le service jetable du job `banc-pg`, sans secret, n'en est pas un — amendement 2026-11-29) :
     miryad-core est une bibliothèque, la chaîne de déploiement de l'application appartient à
     `miryad`.
   Publier depuis une branche autre qu'un tag `v*`.
@@ -208,6 +212,7 @@ Tasks:
     swagger-ui-db, frontend-swagger-ui, mcp, workflow, systemone, workflow-systemone, matrix, workflow-matrix, all-features) et ajouter le
     job `no-db-graph` (trois commandes `cargo tree … -i sea-orm` dont la sortie standard doit être vide ; le pas échoue si `cargo tree` imprime une ligne ou si cargo
     lui-même échoue ; par exemple `out=$(cargo tree … -i sea-orm) && test -z "$out"`, sans `|| true`).
+  [ ] Lot 3, case C7 (après C5 et C6) : le job `banc-pg` dans `./ci.yml`. Accord explicite du développeur principal donné le 2026-11-29 (service pgvector en CI). Preuve : les mêmes commandes jouées sur le banc local, vertes ; la preuve en CI vient au premier push. `banc_pg` ne sélectionne encore aucun test à cette case : les filtres antérieurs suffisent à ce que le job exécute des tests.
 
 Done when:
   La CI prouve les tests, le harnais et le formatage sur chaque combinaison de features, et un

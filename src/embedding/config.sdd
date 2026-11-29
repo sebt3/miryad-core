@@ -1,0 +1,66 @@
+Spec: config — le service d'embedding monté par l'hôte
+
+Platform: Rust/miryad-core/lib — feature `embedding`
+
+Purpose:
+  La valeur que l'hôte construit une fois et passe aux surfaces et au step (DSD `miryad-core/embedding`, `FR-3`) : la base, le fournisseur éventuel, les bornes et les tables enregistrées. Un service explicite, sans cellule globale (précédent ../feeds/config.sdd). Fichier neuf.
+
+Owns:
+  ./config.rs
+
+References:
+  ./provider.sdd, ./target.sdd, ./source.sdd ; ../feeds/config.sdd — précédent de forme
+
+Exposes:
+  `EmbeddingLimits` — `pub struct { batch_size: u64, max_batches_per_run: u32, lease_secs: u64, retry_base_secs: u64, retry_max_secs: u64, query_timeout_secs: u64 }`, champs publics, `Clone`, `Copy`, `Debug`, `PartialEq`, `Eq`, `Default` = `32`, `20`, `600`, `60`, `3_600`, `10` (**ASSUMPTION**, DSD `OI-6`).
+  `EmbeddingService` — `pub struct`, champs privés, `Clone`, `Debug` manuel. `new(db: DatabaseConnection) -> Result<Self, EmbeddingError>` ; `with_provider(self, provider: Arc<dyn EmbeddingProvider>) -> Result<Self, EmbeddingError>` ; `with_limits(self, limits: EmbeddingLimits) -> Result<Self, EmbeddingError>` ;
+    `register<E: EmbeddableResource>(self) -> Result<Self, EmbeddingError>` ; `has_provider(&self) -> bool`.
+  Accesseurs `pub(crate)` : `db()`, `provider() -> Option<&dyn EmbeddingProvider>`, `limits()`, `targets()` (par nom de table croissant), `target(table: &str) -> Option<&dyn Target>`, `register_target(self, Arc<dyn Target>) -> Result<Self, EmbeddingError>`.
+
+Must:
+  `new` refuse une base dont le backend n'est pas PostgreSQL : `InvalidConfig("backend")`, sans requête.
+  `with_provider` : `model_id` non vide et de 256 octets au plus, sinon `InvalidConfig("model_id")` ; `dimensions` dans `1..=16_000`, sinon `InvalidConfig("dimensions")`.
+  `with_limits` : `batch_size` dans `1..=1_000`, `max_batches_per_run` dans `1..=1_000`, `lease_secs` dans `60..=86_400`, `retry_base_secs` au moins 1, `retry_max_secs` au moins égal à la base, `query_timeout_secs` dans `1..=300` ; sinon `InvalidConfig` nommant le champ.
+  Une table déjà enregistrée : `InvalidDeclaration("table_registered")`.
+  Documenter pour l'hôte : sans fournisseur la crate est inerte (recherche dégradée, aucune tâche) ; un service se construit entièrement avant d'être cloné vers les surfaces ; la base est celle où les migrations ont posé les colonnes.
+  `Debug` : tables, identifiant du modèle ou absence de fournisseur, bornes ; ni base ni fournisseur.
+
+Must not:
+  Lire l'environnement du processus. Faire une requête.
+
+Raises:
+  `EmbeddingError`.
+
+Depends on:
+  ./provider.sdd, ./target.sdd, ./source.sdd, ./error.sdd, @sea_orm.
+
+Tasks:
+  [ ] Lot 3, case E8 : tests d'abord (un par `Scenario`, `MockDatabase` PostgreSQL), puis ./config.rs ; déclarer `pub mod config;` dans ./mod.rs.
+
+Done when:
+  Les `Scenario` sont verts sur `embedding` et `--all-features`.
+
+Scenario: seul PostgreSQL est monté
+  Given une base SQLite puis un `MockDatabase` PostgreSQL
+  When `new` est appelée
+  Then `InvalidConfig("backend")` puis un service sans fournisseur ni table
+
+Scenario: le fournisseur est contrôlé
+  Given des fournisseurs au modèle vide, au modèle de 257 octets, de dimension 0 et 16 001, puis un valide
+  When `with_provider` est appelée
+  Then quatre refus nommant le champ, puis `has_provider` vrai
+
+Scenario: les bornes sont tenues
+  Given les défauts, puis chacune des bornes franchie
+  When `with_limits` est appelée
+  Then les défauts passent, chaque franchissement nomme son champ
+
+Scenario: une table ne s'enregistre qu'une fois
+  Given deux entités de tables distinctes, puis la première de nouveau
+  When `register` est appelée
+  Then deux cibles triées par table, puis `InvalidDeclaration("table_registered")`
+
+Scenario: le Debug ne montre ni base ni fournisseur
+  Given un service complet
+  When il est formaté
+  Then les tables et le modèle, rien de la connexion

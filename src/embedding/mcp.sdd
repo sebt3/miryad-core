@@ -1,0 +1,52 @@
+Spec: mcp — l'outil MCP de recherche d'une ressource
+
+Platform: Rust/miryad-core/lib — features `embedding` et `mcp`
+
+Purpose:
+  La surface MCP de ./search.sdd, à parité avec ./rest.sdd (DSD `miryad-core/embedding`, `FR-7`). Aucune logique propre. Fichier neuf.
+
+Owns:
+  ./mcp.rs
+
+References:
+  ./search.sdd, ./rest.sdd — la surface jumelle ; /src/mcp/registry.sdd — `register_tool` ; /src/mcp/error.sdd ; ../feeds/mcp.sdd — second appelant de `mcp_error`
+
+Exposes:
+  `pub fn register_search_tool<E: EmbeddableResource>(registry: &mut McpToolRegistry, service: EmbeddingService) -> &mut McpToolRegistry` — enregistre `{resource_name}_search` en `AccessPolicy::Public` : la politique est appliquée dans la recherche.
+  `pub(crate) fn mcp_error(failure: EmbeddingFailure) -> McpError` ; `pub(crate) fn search_input_schema() -> serde_json::Value`.
+
+Must:
+  Panique à l'enregistrement si la table n'est pas enregistrée dans le service.
+  Schéma : objet, `q` chaîne requise, `limit` entier d'au moins 0, `max_distance` nombre, `additionalProperties: false`.
+  Rendre la même donnée JSON que la route REST jumelle.
+  `mcp_error` : `002` → `InvalidParams` ; `003` → `Forbidden` ; `001`, `004`, `005` → `Internal` ; `Db` → `Database`.
+
+Must not:
+  Accepter un identifiant d'utilisateur. Réimplémenter une règle de ./search.sdd.
+
+Raises:
+  `McpError`.
+
+Depends on:
+  ./search.sdd, ./config.sdd, ./error.sdd, /src/mcp/mod.sdd, @serde_json.
+
+Tasks:
+  [ ] Lot 3, case E15 : tests d'abord (un par `Scenario`), puis ./mcp.rs ; déclarer `#[cfg(feature = "mcp")] pub mod mcp;` dans ./mod.rs.
+
+Done when:
+  Les `Scenario` sont verts sur le profil `vanyline` et `--all-features`, banc joué.
+
+Scenario: l'outil rend ce que rend la route
+  Given sur le banc une ressource vectorisée, un compte
+  When `{resource}_search` et la route REST reçoivent les mêmes paramètres
+  Then le même JSON
+
+Scenario: le schéma refuse l'inconnu
+  Given l'outil enregistré
+  When les arguments portent `user_id`, ou omettent `q`
+  Then `InvalidParams` sans requête
+
+Scenario: les refus sont typés
+  Given une ressource `AdminOnly`, un non-admin, puis une requête blanche d'un admin
+  When l'outil est appelé
+  Then `Forbidden`, puis `InvalidParams`

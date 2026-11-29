@@ -1,0 +1,49 @@
+Spec: search — recherche sémantique des entrées suivies
+
+Platform: Rust/miryad-core/lib — features `feeds` et `embedding`
+
+Purpose:
+  La recherche des entrées (DSD `miryad-core/embedding`, `FR-8`, `AC-8`), que ./rest.sdd, ./mcp.sdd et ./host.sdd exposent : le moteur commun, borné par l'abonnement. Fichier neuf.
+
+Owns:
+  ./search.rs
+
+References:
+  /src/embedding/search.sdd — `search_ids`, `validate` ; ./entries.sdd — `subscribed_condition`, `items_by_ids` ; ./vector.sdd ; /src/embedding/test_support.sdd
+
+Exposes:
+  `pub async fn search_entries(service: &EmbeddingService, user_id: i32, params: SearchParams) -> Result<SearchResults<EntryItem>, EmbeddingFailure>`.
+
+Must:
+  Dans cet ordre : `validate` ; cible des entrées non enregistrée : `InvalidDeclaration("not_registered")` ; `search_ids` sous `subscribed_condition(user_id)` ; relire par `items_by_ids`, dans l'ordre des résultats, en gardant les distances ; une entrée disparue entre les deux est omise. `degraded` et `not_up_to_date` sont ceux de `search_ids`.
+  La base est celle du service d'embedding.
+
+Must not:
+  Rendre ou compter une entrée d'un flux non suivi. Rendre `content`. Réimplémenter la règle d'abonnement ou la recherche.
+
+Raises:
+  `EmbeddingFailure`.
+
+Depends on:
+  /src/embedding/search.sdd, /src/embedding/config.sdd, ./entries.sdd, ./vector.sdd.
+
+Tasks:
+  [ ] Lot 3, case V6 : tests d'abord (un par `Scenario`, `banc_pg`), puis ./search.rs ; déclarer le module dans ./mod.rs.
+
+Done when:
+  Les `Scenario` sont verts sur `feeds,embedding` et `--all-features`, banc joué.
+
+Scenario: la recherche reste dans les flux suivis
+  Given deux comptes aux abonnements disjoints, l'entrée la plus proche chez l'autre, des entrées non vectorisées des deux côtés
+  When le premier cherche
+  Then ses seules entrées par distance croissante, et `not_up_to_date` compte les siennes seules
+
+Scenario: le repli reste dans les flux suivis
+  Given un service sans fournisseur
+  When le premier cherche un mot présent dans les deux flux
+  Then `degraded` vrai et ses seules entrées
+
+Scenario: sans enregistrement la recherche est refusée
+  Given un service sans la cible des entrées
+  When il cherche
+  Then `InvalidDeclaration`

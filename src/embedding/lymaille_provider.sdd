@@ -1,0 +1,44 @@
+Spec: lymaille_provider — adaptateur du port vers `lymaille::Embedder`
+
+Platform: Rust/miryad-core/lib — `lymaille` 0.4 (feature `embedder`) ; features `embedding` **et** `lymaille`
+
+Purpose:
+  Brancher un `lymaille::Embedder` sur ./provider.sdd (DSD `miryad-core/embedding`, `DEC-5`) : le seul point de contact entre les deux ports. Fichier neuf.
+
+Owns:
+  ./lymaille_provider.rs
+
+References:
+  /dsd/miryad-core/embedding.md — `DEC-5` ; ./provider.sdd ; /tooling.sdd — `lymaille?/embedder`
+
+Exposes:
+  `LymailleProvider<E: lymaille::Embedder + 'static>` — `pub struct`, champ privé, `LymailleProvider::new(embedder: E) -> Self`, `impl EmbeddingProvider`.
+
+Must:
+  `model_id` et `dimensions` délèguent. `embed` délègue et rend, pour chaque entrée, le vecteur et le signal de troncature.
+  Erreurs : la classe `Rejected` de `lymaille` donne `ProviderError::Rejected` ; **toute autre** classe, présente ou future, donne `Unavailable`. Le message d'origine est tracé en `tracing::debug!` (il ne porte ni adresse, ni clé, ni texte, contrat du port amont).
+
+Must not:
+  Retenter, tronquer ou réordonner. Exposer un type de `lymaille` hors de `new`.
+
+Raises:
+  `ProviderError`.
+
+Depends on:
+  ./provider.sdd, @lymaille, @async_trait, @tracing.
+
+Tasks:
+  [ ] Lot 3, case E3 : tests d'abord (un par `Scenario`, avec `lymaille::TestEmbedder` et un embedder factice local), puis ./lymaille_provider.rs ; déclarer sous `#[cfg(feature = "lymaille")]` dans ./mod.rs. Si l'API amont ne permet pas un `Must`, STOP et question.
+
+Done when:
+  Les `Scenario` sont verts sur le profil `vanyline` et `--all-features` ; `--features embedding` seule compile sans `lymaille`.
+
+Scenario: l'adaptateur délègue
+  Given un `TestEmbedder` de dimension 8 et de limite courte
+  When un texte court et un texte trop long sont vectorisés
+  Then le modèle et la dimension sont ceux de l'amont, deux vecteurs, `truncated` faux puis vrai
+
+Scenario: seule la classe rejetée est un rejet
+  Given un embedder factice rendant tour à tour chaque classe d'erreur
+  When `embed` est appelée
+  Then `Rejected` pour la classe `Rejected`, `Unavailable` pour les autres

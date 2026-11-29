@@ -1,0 +1,69 @@
+Spec: source — la déclaration d'une ressource vectorisée
+
+Platform: Rust/miryad-core/lib — SeaORM ; feature `embedding`
+
+Purpose:
+  Le contrat optionnel qu'une `MiryadResource` implémente pour être vectorisée (DSD `miryad-core/embedding`, `FR-1`, `DEC-6`), le texte par défaut d'une ligne et la validation des noms interpolés en SQL. Fichier neuf.
+
+Owns:
+  ./source.rs
+
+References:
+  /dsd/miryad-core/embedding.md — `FR-1`, `DEC-6` ; /src/resource.sdd ; /src/rest/mod.sdd — `RestEntity` ; ./error.sdd
+
+Exposes:
+  `pub trait EmbeddableResource: RestEntity` — `fn embedding_columns() -> Vec<Self::Column>` ; `fn embedding_text(model: &Self::Model) -> String` avec pour défaut `default_text::<Self>(model)`.
+  `pub fn default_text<E: EmbeddableResource>(model: &E::Model) -> String`.
+  `pub(crate) struct Declaration { table: String, id_column: String, source_columns: Vec<String> }` (`Clone`, `Debug`, `PartialEq`, `Eq`) ; `pub(crate) fn declaration<E: EmbeddableResource>() -> Result<Declaration, EmbeddingError>`.
+  `pub(crate) fn check_table_name(name: &str) -> Result<(), EmbeddingError>` ; `pub(crate) fn check_column_name(name: &str) -> Result<(), EmbeddingError>`.
+
+Must:
+  `default_text` : pour chaque colonne déclarée, dans l'ordre, la valeur chaîne non nulle, espaces de bord retirés, les vides écartées ; jointes par `"\n\n"`.
+  La doc du trait dit : une surcharge d'`embedding_text` ne lit **que** les colonnes déclarées, sinon une modification d'une autre colonne laisse un vecteur périmé sans signal (`DEC-6`) ; ajouter une colonne source demande une migration (./migration.sdd).
+  Noms : colonne `[a-z_][a-z0-9_]*` de 63 octets au plus ; table de même forme et de **46** octets au plus (les noms de fonction et de déclencheur la préfixent de `miryad_embedding_`).
+  `declaration` rend `InvalidDeclaration` avec le nom de la règle : `"columns"` (aucune colonne, plus de 16, ou un doublon), `"column_type"` (type autre que `Char`, `String` ou `Text`), `"column_name"`, `"table_name"`, `"schema"` (l'entité déclare un nom de schéma). `id_column` est la colonne de clé primaire.
+
+Must not:
+  Modifier `MiryadResource`. Lire la base.
+
+Raises:
+  `EmbeddingError::InvalidDeclaration`.
+
+Depends on:
+  ./error.sdd, /src/rest/mod.sdd, @sea_orm.
+
+Tasks:
+  [ ] Lot 3, case E4 : tests d'abord (un par `Scenario`, entités de test locales), puis ./source.rs ; déclarer `pub mod source;` dans ./mod.rs.
+
+Done when:
+  Les `Scenario` sont verts sur `embedding` et `--all-features`.
+
+Scenario: le texte par défaut suit les colonnes déclarées
+  Given une entité déclarant `title`, `summary` (nullable) et `body`, et une ligne au `title` entouré d'espaces, au `summary` nul et au `body` rempli
+  When `embedding_text` est appelée
+  Then `title` sans ses espaces, `"\n\n"`, `body` ; une colonne non déclarée n'y figure pas
+
+Scenario: une ligne sans texte rend une chaîne vide
+  Given une ligne aux colonnes déclarées vides ou blanches
+  When `embedding_text` est appelée
+  Then la chaîne vide
+
+Scenario: une surcharge remplace le défaut
+  Given une entité qui surcharge `embedding_text`
+  When elle est appelée
+  Then le texte de la surcharge
+
+Scenario: une déclaration valide est lue
+  Given l'entité du premier scénario
+  When `declaration` est appelée
+  Then son nom de table, sa colonne de clé primaire et ses trois colonnes dans l'ordre
+
+Scenario: les déclarations invalides sont refusées
+  Given des entités sans colonne, à colonne répétée, à colonne entière, à table de 47 octets et à nom de schéma
+  When `declaration` est appelée
+  Then `InvalidDeclaration` nommant `columns`, `columns`, `column_type`, `table_name`, `schema`
+
+Scenario: les noms hostiles sont refusés
+  Given `a"; drop table x; --`, `Titre`, `1a`, la chaîne vide et 64 octets
+  When les deux contrôles de nom sont appelés
+  Then `InvalidDeclaration` à chaque fois

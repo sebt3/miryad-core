@@ -1,0 +1,50 @@
+Spec: target — ce que le moteur sait d'une table vectorisée
+
+Platform: Rust/miryad-core/lib — SeaORM, `async-trait` ; feature `embedding`
+
+Purpose:
+  La vue type-érasée d'une table vectorisée, commune aux ressources et aux entrées de flux (DSD `miryad-core/embedding`, `FR-1`, `DEC-12`) : où écrire, quoi vectoriser, où chercher par mot-clé. Fichier neuf.
+
+Owns:
+  ./target.rs
+
+References:
+  ./source.sdd — `EmbeddableResource`, `Declaration` ; ../feeds/vector.sdd — la seconde implémentation
+
+Exposes:
+  `#[async_trait] pub(crate) trait Target: Send + Sync` — `fn table(&self) -> &str` ; `fn id_column(&self) -> &str` ; `fn source_columns(&self) -> &[String]` ; `async fn texts(&self, db: &DatabaseConnection, ids: &[i64]) -> Result<Vec<(i64, String)>, DbErr>`.
+  `pub(crate) struct ResourceTarget<E: EmbeddableResource>` — `new() -> Result<Self, EmbeddingError>` (valide par `declaration::<E>()`), `impl Target`.
+
+Must:
+  `texts` rend, pour chaque identifiant **présent**, le texte d'`E::embedding_text` sur la ligne lue par l'entité ; les identifiants absents ou hors de la plage `i32` sont omis ; l'ordre est indifférent ; une liste vide ne fait aucune requête.
+  La lecture est une lecture **système** : aucune politique d'accès ici, la recherche porte la sienne (./search.sdd).
+
+Must not:
+  Écrire. Tracer un texte.
+
+Raises:
+  `EmbeddingError::InvalidDeclaration` (construction) ; `DbErr`.
+
+Depends on:
+  ./source.sdd, ./error.sdd, @sea_orm, @async_trait.
+
+Tasks:
+  [ ] Lot 3, case E7 : tests d'abord (SQLite mémoire, entité de test), puis ./target.rs ; déclarer `pub(crate) mod target;` dans ./mod.rs.
+
+Done when:
+  Les `Scenario` sont verts sur `embedding` et `--all-features`.
+
+Scenario: la cible reflète la déclaration
+  Given une entité vectorisée valide, puis une invalide
+  When `ResourceTarget::new` est appelée
+  Then la table, la clé et les colonnes déclarées, puis `InvalidDeclaration`
+
+Scenario: les textes des lignes présentes
+  Given deux lignes en base et une ressource à texte surchargé
+  When `texts` reçoit leurs identifiants, un absent et `i64::MAX`
+  Then deux couples au texte surchargé
+
+Scenario: aucun identifiant, aucune requête
+  Given un `MockDatabase` sans attente
+  When `texts` reçoit une liste vide
+  Then liste vide

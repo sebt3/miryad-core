@@ -17,7 +17,7 @@ Exposes:
 Must:
   Une entrée d'identité absente pour ce flux est insérée ; les insertions suivent l'ordre **inverse** de la liste reçue, de sorte qu'un identifiant plus grand désigne une entrée plus haute dans le document.
   Une entrée d'identité connue dont un des champs `title`, `link`, `author`, `summary`, `content`, `published_at` ou `updated_at` diffère est mise à jour, `fetched_at` compris ; identique, elle n'est pas écrite.
-  Les dates se comparent à la microseconde (précision du stockage) : une relecture du même document n'écrit rien.
+  Les dates se comparent à la microseconde, les deux côtés tronqués avant comparaison : une relecture du même document n'écrit rien, que la base conserve ou non les nanosecondes (arbitré le 2026-11-29, `OI-10` ; reformulation sans changement de comportement).
   Charger les existantes de ce flux par lots d'identités (500 au plus par requête) ; insérer avec `ON CONFLICT (feed_id, identity) DO NOTHING`, un `RecordNotInserted` n'étant pas une erreur et son entrée pas une ajoutée.
   Écrire sur la connexion reçue : la transaction et le verrou du flux appartiennent à l'appelant.
 

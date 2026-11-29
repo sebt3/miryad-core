@@ -1,0 +1,53 @@
+Spec: vector_migration — colonnes d'embedding des entrées de flux (`m20261130_000001_add_feed_entry_embedding`)
+
+Platform: Rust/miryad-core/lib — sea-orm-migration ; features `feeds` **et** `embedding`
+
+Purpose:
+  Rendre la table des entrées vectorisable (DSD `miryad-core/embedding`, `FR-8`, `DEC-12`) par **une** migration de plus, qui ne réécrit pas celle des flux. Contrat de schéma immuable. Fichier neuf.
+
+Owns:
+  ./vector_migration.rs
+
+Can modify:
+  /src/matrix/store/test_support.rs
+  /src/lymaille/store/mod.rs
+  ./poll.rs
+  ./subscriptions.rs
+
+References:
+  ./migration.sdd — la table ; /src/embedding/migration.sdd — les helpers ; /src/migration/mod.sdd — assemblage
+
+Exposes:
+  `pub(crate) fn migrations() -> Vec<Box<dyn MigrationTrait>>`, ré-exporté par ./mod.rs sous le nom `vector_migrations`.
+
+Must:
+  Exactement une migration, `m20261130_000001_add_feed_entry_embedding`.
+  Base **non PostgreSQL** : `up` et `down` ne font rien et réussissent — la liste centrale reste applicable à une base SQLite (tests de la crate, DSD `embedding` `OI-4`) ; la recherche, elle, exige PostgreSQL.
+  PostgreSQL : `up` appelle `add_embedding_columns(db, "miryad_feeds_entries", &["title", "summary", "content"])` ; `down` appelle `drop_embedding_columns`. Une extension indisponible fait échouer `up` par `MRD-EMBEDDING-004` : un hôte qui active les deux features doit fournir `pgvector`.
+  **Aides de test** : tout assistant de test PostgreSQL qui applique le migrateur central pose un `search_path` portant le schéma neuf **puis `public`** (la chaîne `<schéma>,public`, sans espace), sans quoi le type `vector` est introuvable. Les quatre fichiers de `Can modify` pour la case V1, plus /tests/events_config.rs, porté par /src/events/config.sdd dans la même case.
+
+Must not:
+  Modifier `m20261129_000001_create_feeds`. Poser un index.
+
+Raises:
+  `DbErr`.
+
+Depends on:
+  /src/embedding/migration.sdd, @sea_orm_migration.
+
+Tasks:
+  [ ] Lot 3, case V1 : les assistants de test (`search_path` complété d'`public`) ; tests seuls, aucun comportement de production. Preuve : les tests PostgreSQL de ces fichiers verts sur le banc.
+  [ ] Lot 3, case V2 : tests d'abord (un par `Scenario`), puis ./vector_migration.rs ; déclarer le module dans ./mod.rs. L'enregistrement central est la case V3.
+
+Done when:
+  Les `Scenario` sont verts sur `feeds,embedding` et `--all-features`, banc joué.
+
+Scenario: sur SQLite la migration ne fait rien
+  Given une base SQLite migrée des flux
+  When `up` puis `down`
+  Then les deux réussissent et la table est inchangée
+
+Scenario: sur PostgreSQL la table devient vectorisable
+  Given sur le banc la table des entrées portant une entrée
+  When `up`, puis une modification du contenu, puis de `author`, puis `down`
+  Then les colonnes et le déclencheur, la révision avance pour le contenu seul, puis plus rien

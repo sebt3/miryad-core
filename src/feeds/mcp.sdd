@@ -18,11 +18,14 @@ Exposes:
   `pub fn register_feed_tools(registry: &mut McpToolRegistry, service: FeedsService) -> &mut McpToolRegistry` — enregistre, en `AccessPolicy::Public`, les sept outils :
     `feeds_subscriptions_list` (`page`?, `per_page`?), `feeds_subscribe` (`url`), `feeds_unsubscribe` (`feed_id`), `feeds_entries_list` (`feed_id`?, `unread`?, `liked`?, `page`?, `per_page`?), `feeds_entry_get` (`id`),
     `feeds_entry_set_state` (`id`, `read`?, `liked`?), `feeds_entries_mark_all_read` (`up_to`, `feed_id`?).
+  **Amendement 2026-11-29 (DSD `embedding` `FR-8`)** — sous `#[cfg(feature = "embedding")]` : `pub fn register_feed_search_tool(registry: &mut McpToolRegistry, service: EmbeddingService) -> &mut McpToolRegistry` enregistre `feeds_entries_search` en `AccessPolicy::Public`.
 
 Must:
   Chaque outil a un schéma d'entrée objet, `additionalProperties: false`, qui déclare ses paramètres et ses requis, et agit sur l'utilisateur de `resolve_user`.
   Rendre la même donnée JSON que la route REST jumelle ; les opérations sans corps rendent `{"ok": true}`.
   Traduire : `001`, `002` et `006` → `McpError::InvalidParams` ; `003` → `McpError::NotFound` ; `004` et `005` → `McpError::Internal` ; un `DbErr` → `McpError::Database`.
+  **Amendement 2026-11-29 (DSD `feeds` `OI-10`)** — test d'intégration `/tests/feeds_mcp.rs` : `FeedsService::new` lit les variables `MIRYAD_FEEDS_*` du processus (`FR-10`) et la crate interdit de les effacer (`unsafe`). Avant de construire le service, le test **vérifie** qu'aucune des six variables n'est posée et échoue sinon par un message qui nomme les variables fautives (jamais leurs valeurs) et dit de les retirer de l'environnement.
+  `feeds_entries_search` : schéma de `search_input_schema` et traduction de `mcp_error` (`/src/embedding/mcp.sdd`) ; utilisateur de `resolve_user` sur la base du service ; même JSON que la route jumelle ; panique à l'enregistrement si les entrées ne sont pas enregistrées dans le service. `register_feed_tools` reste à sept outils.
 
 Must not:
   Accepter un identifiant d'utilisateur en argument. Réimplémenter une règle des services.
@@ -37,6 +40,8 @@ Tasks:
   [x] Lot 2, case F18 : tests d'abord dans /tests/feeds_mcp.rs (`mcp_router` et `feeds_router` sur la même base SQLite migrée, `#![cfg(all(feature = "feeds", feature = "mcp"))]` ; le serveur de flux factice n'écoute que sur `127.0.0.1`, autorisé par la politique de montage), puis ./mcp.rs ; déclarer `#[cfg(feature = "mcp")] pub mod mcp;` dans ./mod.rs.
     Validé 2026-11-29 (synthèse validator PASS : sept outils aux @noms exacts en @AccessPolicy::@Public, @schémas @objet @additionalProperties:@false confrontés paramètre à paramètre à l'@Exposes (requis @url/@feed_id/@id/@up_to, optionnels ailleurs) ; @resolve_user sur le principal au patron @notifications, @grep aucun identifiant d'utilisateur en argument ; parité de DONNÉE par la lecture — aucune re-fabrication, les MÊMES @PagedResult/@EntryDetail/@vue qu'en REST, @{"ok":@true} et @{"marked":@n} exacts ; traduction bras à bras ; les quatre @Scenario — @6 @paires @assert_eq! @JSON sur la même base, écritures par outils vues en REST, @MRD-MCP-002 puis @MRD-MCP-005 aux @wire_message conformes ; montage par @new + @IP littérale jugée sans @DNS (@with_lookup @pub(crate), hors de portée d'une crate d'intégration — conforme à la lettre « politique de montage ») ; @batterie ciblée + fmt + @specdd lint rc 0, @cfg(@all) prouvé (crate vide sans @mcp).
     [?] Le validator : premier test d'intégration montant @FeedsService::@new — donc l'@environnement du process via @with_env (@FR-10, posée remplace). Une @MIRYAD_FEEDS_ALLOWED_CIDRS d'hôte sans @127.0.0.1 ferait échouer les abonnements, une @TIMEOUT_SECS invalide la construction. Choix provisoire : acter que les @runners n'exportent jamais @MIRYAD_FEEDS_* ; sinon verrouiller (nettoyage d'environnement en préambule, ou couture explicite) — décision du développeur principal.
+  [ ] Lot 3, case C4 (`OI-10`) : la vérification préalable dans /tests/feeds_mcp.rs, prouvée par une exécution avec `MIRYAD_FEEDS_MAX_BYTES=1` qui échoue sur le message attendu ; aucun changement de ./mcp.rs.
+  [ ] Lot 3, case V8 : tests d'abord (`Scenario` neuf, `banc_pg`), puis ./mcp.rs.
 
 Done when:
   Les `Scenario` sont verts sur `--features feeds,mcp` et `--all-features`.
@@ -60,3 +65,8 @@ Scenario: les erreurs prennent leur code MCP
   Given `ana` et une entrée d'un flux suivi par `ben` seul
   When elle la lit, puis s'abonne à `ftp://a/`
   Then `MRD-MCP-002` puis `MRD-MCP-005`
+
+Scenario: l'outil de recherche rend ce que rend la route
+  Given sur le banc des entrées vectorisées et deux comptes
+  When `feeds_entries_search` et la route reçoivent les mêmes paramètres, puis un argument `user_id`
+  Then le même JSON, limité aux flux de l'appelant, puis `InvalidParams`

@@ -1,0 +1,51 @@
+Spec: error — erreurs `MRD-EMBEDDING-*`
+
+Platform: Rust/miryad-core/lib — feature `embedding` (implique `triggers`, donc `events`, `workflow` et `db`)
+
+Purpose:
+  L'unique énumération d'erreurs de `src/embedding/` (DSD `miryad-core/embedding`) : un code par cas, un message fixe, et l'enveloppe qui laisse traverser un `DbErr`. Même forme que `../feeds/error.sdd`. Fichier neuf.
+
+Owns:
+  ./error.rs
+
+Can modify:
+  /Cargo.toml
+  /src/lib.rs
+
+References:
+  /dsd/miryad-core/embedding.md — `FR-6`, `DEC-2` ; ../feeds/error.sdd — précédent de forme ; /tooling.sdd — features
+
+Exposes:
+  `EmbeddingError` — enum `pub`, `#[derive(Clone, Debug, PartialEq, Eq)]`, `#[non_exhaustive]`, `Error` et `Display` (`"MRD-EMBEDDING-NNN: <message fixe>"`) :
+    `001 InvalidDeclaration` (déclaration de ressource, nom de table ou de colonne invalide, table enregistrée deux fois ou non enregistrée) ·
+    `002 InvalidQuery` (requête de recherche refusée) · `003 Forbidden` (la politique de lecture refuse l'appelant) ·
+    `004 ExtensionUnavailable` (base non PostgreSQL, extension `vector` absente, non créable ou hors du `search_path`) ·
+    `005 InvalidConfig` (fournisseur ou bornes invalides, base non PostgreSQL au montage).
+  `EmbeddingError::code(&self) -> &'static str` et `message(&self) -> String` (borné à 200 octets).
+  `InvalidDeclaration`, `InvalidQuery` et `InvalidConfig` portent un `&'static str` : le **nom** de la règle ou du paramètre fautif, jamais une valeur d'appelant.
+  `EmbeddingFailure` — enum `pub`, `#[non_exhaustive]`, `Debug` : `Invalid(EmbeddingError)` et `Db(sea_orm::DbErr)` ; `From` des deux ; `Display` (délègue), `Error`.
+
+Must:
+  Les variantes `003` et `004` sont sans donnée. Un code n'est attribué qu'une fois.
+
+Must not:
+  Embarquer dans un message un texte vectorisé, une requête de recherche, une URL de fournisseur ou une valeur d'appelant. Porter un `DbErr` dans `EmbeddingError`. Convertir vers `HookError`.
+
+Depends on:
+  @sea_orm.
+
+Tasks:
+  [ ] Lot 3, case E1 : tests d'abord (un par `Scenario`), puis ./error.rs, ./mod.rs réduit à `pub mod error;`, la déclaration `#[cfg(feature = "embedding")] pub mod embedding;` dans /src/lib.rs, et la ligne de feature de /Cargo.toml décrite par /tooling.sdd (amendement `embedding` du 2026-11-29).
+
+Done when:
+  Les `Scenario` sont verts sur `embedding` et `--all-features`.
+
+Scenario: chaque variante a un code et un message fixes
+  Given les cinq variantes
+  When elles sont affichées
+  Then `MRD-EMBEDDING-001` à `005`, distincts, au format `code: message`, et le nom porté par `001`, `002` et `005` y figure
+
+Scenario: un DbErr traverse nu
+  Given un `DbErr`
+  When il est converti en `EmbeddingFailure` puis affiché
+  Then la variante `Db`, le texte de l'erreur d'origine, aucun code `MRD-EMBEDDING`

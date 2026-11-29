@@ -6,9 +6,9 @@ Permettre à toute ressource `MiryadResource` de déclarer un champ texte vector
 
 ## Scope and Non-goals
 
-- **Ouverte le 2026-11-24** (user instruction), conception arbitrée sur le stockage, la déclaration, l'exécuteur et la dégradation ; conception révisée le 2026-11-29 après confrontation au code et aux dépendances (`DEC-4` à `DEC-9`) ; **rien n'est spécifié ni implémenté**. Remplace le cadrage « mémoire sémantique de `lymaille` » du 2026-11-23 : l'embedding est un axe de `MiryadResource`, distinct de `lymaille` (moteur d'inférence). `miryad-core/memoire-semantique` en devient un consommateur.
+- **Ouverte le 2026-11-24** (user instruction), conception arbitrée sur le stockage, la déclaration, l'exécuteur et la dégradation ; conception révisée le 2026-11-29 après confrontation au code et aux dépendances (`DEC-4` à `DEC-9`) ; specs rédigées et approuvées le 2026-11-29 (`SpecDD Realization`) ; **rien n'est implémenté**. Remplace le cadrage « mémoire sémantique de `lymaille` » du 2026-11-23 : l'embedding est un axe de `MiryadResource`, distinct de `lymaille` (moteur d'inférence). `miryad-core/memoire-semantique` en devient un consommateur.
 - Couvre : la déclaration sur le trait de ressource, la colonne vecteur et ses colonnes de réconciliation, la fourniture de l'`Embedder` au montage, la tâche de fond de réconciliation, la recherche k-NN, sa dégradation et ses surfaces REST, MCP et Rhai, et les entrées de flux stockées comme premier consommateur (`FR-8`, arbitré 2026-11-29).
-- **Non-goal :** un fournisseur d'embedding (le port est `lymaille::Embedder` ou son équivalent fourni au montage, jamais construit par la crate, `miryad-core#CON-1`) ; une table de vecteurs centrale ; tout repli hors PostgreSQL.
+- **Non-goal :** un fournisseur d'embedding (le port de la crate, `DEC-5`, est fourni au montage ; jamais construit par la crate, `miryad-core#CON-1`) ; une table de vecteurs centrale ; tout repli hors PostgreSQL.
 - **Non-goal :** la recherche sémantique sur les `Memory` et les skills de `lymaille` (`miryad-core/memoire-semantique`), consommateur ultérieur de cette Solution.
 - **Non-goal :** le découpage d'un texte en passages et les vecteurs multiples par ligne (`DEC-8`) ; un index vectoriel approché (`DEC-4`).
 
@@ -40,11 +40,11 @@ Permettre à toute ressource `MiryadResource` de déclarer un champ texte vector
     - **Source:** user instruction, 2026-11-24 (« écriture réussit, vecteur différé ») ; user instruction, 2026-11-29 (aucun verrou pendant l'appel)
     - **Verified by:** `AC-4`, `AC-9`
 
-- **FR-5 - MUST:** Une réconciliation fournie par la crate, exécutée par un step de workflow planifié (`DEC-3`), sélectionne les lignes sans vecteur, marquées à revectoriser, ou dont le modèle ou la dimension diffèrent du fournisseur courant. Elle les **réserve** par une transaction courte (`FOR UPDATE SKIP LOCKED`, bail), appelle le fournisseur **hors de toute transaction**, puis écrit le vecteur **seulement si la révision de la ligne n'a pas changé** (`DEC-7`). Elle est idempotente, sûre en multi-réplique et reprend seule après un crash, à l'expiration du bail ; son corps est indépendant de l'exécuteur. Un changement de modèle ou de dimension déclenche la réindexation complète sans code dédié ni migration. Erreur du fournisseur : retentative avec recul, jamais de perte.
+- **FR-5 - MUST:** Une réconciliation fournie par la crate, exécutée par un step de workflow planifié (`DEC-3`), sélectionne les lignes sans vecteur, marquées à revectoriser, ou dont le modèle ou la dimension diffèrent du fournisseur courant. Elle les **réserve** par une transaction courte (`FOR UPDATE SKIP LOCKED`, bail), appelle le fournisseur **hors de toute transaction**, puis écrit le vecteur **seulement si la révision de la ligne n'a pas changé** (`DEC-7`). Elle est idempotente, sûre en multi-réplique et reprend seule après un crash, à l'expiration du bail ; son corps est indépendant de l'exécuteur. Un changement de modèle ou de dimension déclenche la réindexation complète sans code dédié ni migration. Erreur du fournisseur : retentative avec recul, jamais de perte (`DEC-13`).
     - **Source:** user instruction, 2026-11-24 (réconciliation idempotente) ; user instruction, 2026-11-29 (bail et révision)
     - **Verified by:** `AC-4`, `AC-5`, `AC-9`
 
-- **FR-6 - MUST:** La recherche k-NN d'une ressource est **exacte** (`DEC-4`), porte sur les lignes vectorisées par le modèle et à la dimension du fournisseur courant, **et** applique la politique d'accès de la ressource (`OwnerOnly`, RBAC) dans la même requête SQL : un vecteur ne rend jamais une ligne que `GET` refuserait. Si le fournisseur est absent ou en erreur au moment de la requête, la recherche se replie sur un filtre par mot-clé sur les colonnes sources et la réponse porte un indicateur explicite `degraded` ; elle signale aussi le nombre de lignes non à jour (sans vecteur du modèle courant, ou à revectoriser). Une ligne à revectoriser reste cherchable sur son ancien vecteur tant que celui-ci est du modèle courant (`DEC-10`). La distance est la distance cosinus. Jamais de repli silencieux.
+- **FR-6 - MUST:** La recherche k-NN d'une ressource est **exacte** (`DEC-4`), porte sur les lignes vectorisées par le modèle et à la dimension du fournisseur courant, **et** applique la politique d'accès de la ressource (`OwnerOnly`, RBAC) dans la même requête SQL : un vecteur ne rend jamais une ligne que `GET` refuserait. Si le fournisseur est absent ou en erreur au moment de la requête, la recherche se replie sur un filtre par mot-clé sur les colonnes sources et la réponse porte un indicateur explicite `degraded` ; elle signale aussi, parmi les seules lignes que l'appelant peut lire, le nombre de lignes non à jour (jamais traitées par le modèle et la dimension courants, ou à revectoriser ; une ligne au texte vide, une fois traitée, n'y compte pas). Une ligne à revectoriser reste cherchable sur son ancien vecteur tant que celui-ci est du modèle courant (`DEC-10`). La distance est la distance cosinus. Jamais de repli silencieux.
     - **Source:** user instruction, 2026-11-24 (dégradation signalée) ; user instruction, 2026-11-29 (recherche exacte) ; `miryad-core/access-control`
     - **Verified by:** `AC-6`
 
@@ -142,8 +142,23 @@ Permettre à toute ressource `MiryadResource` de déclarer un champ texte vector
     - **Context:** une entrée n'est pas une ressource à propriétaire ; son accès passe par l'abonnement. Beaucoup de flux n'ont pas de résumé.
     - **Decision:** texte vectorisé de `FR-8` ; surfaces REST, MCP et `feed_reader`.
     - **Alternatives:** titre et résumé ; REST et MCP seuls.
-    - **Consequences:** le service d'embedding sert deux politiques d'accès, celle d'une ressource et l'abonnement.
+    - **Consequences:** le service d'embedding sert deux politiques d'accès, celle d'une ressource et l'abonnement. La migration qui rend les entrées vectorisables est obligatoire sous les deux features : sans effet sur SQLite, elle échoue sur un PostgreSQL sans `pgvector`, même sans fournisseur (arbitré le 2026-11-29 ; une migration à la demande de l'hôte est écartée).
     - **Source:** user instruction, 2026-11-29
+
+- **DEC-13 - Un échec s'espace par ligne et ne bloque pas les autres** (2026-11-29)
+    - **Context:** un lot échoue en entier ; un texte que le fournisseur refuse, retenté en tête, bloquerait toute la réconciliation (même défaut que l'octet nul des flux, `miryad-core/feeds#OI-9`).
+    - **Decision:** deux classes d'erreur. Indisponibilité : les lignes réservées reculent et le cycle s'arrête. Rejet : les textes sont renvoyés un par un et seul le refusé recule. Les lignes jamais en échec passent d'abord.
+    - **Consequences:** une colonne compagne compte les essais ; une écriture de l'application la remet à zéro.
+    - **Alternatives:** faire reculer le lot entier.
+    - **Source:** user instruction, 2026-11-29
+
+## SpecDD Realization
+
+- `SpecDD /src/embedding/mod.sdd` et ses enfants : le module (`FR-1` à `FR-7`, `FR-9`).
+- `SpecDD /src/lymaille/resource_module.sdd` : la recherche des agents (`FR-7`).
+- `SpecDD /src/feeds/vector.sdd`, `/src/feeds/vector_migration.sdd`, `/src/feeds/search.sdd`, et les amendements de `entries`, `rest`, `mcp`, `host` : les entrées de flux (`FR-8`).
+- `SpecDD /src/migration/mod.sdd`, `/src/lib.sdd`, `/tooling.sdd`, `/.github/workflows/workflows.sdd` : assemblage, dépendances et banc.
+- `SpecDD /miryad-core.sdd` : le lot 3.
 
 ## Acceptance Criteria
 

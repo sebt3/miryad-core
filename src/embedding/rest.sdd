@@ -1,0 +1,58 @@
+Spec: rest — la route REST de recherche d'une ressource
+
+Platform: Rust/miryad-core/lib — axum ; feature `embedding`
+
+Purpose:
+  La surface REST de ./search.sdd (DSD `miryad-core/embedding`, `FR-7`, `DEC-9`), montée à part : la liste existante ne change pas. Fichier neuf.
+
+Owns:
+  ./rest.rs
+
+References:
+  ./search.sdd ; /src/rest/mod.sdd — précédent de montage ; /src/rest/error.sdd ; /src/auth/dual.rs — contrat de principal ; ../feeds/rest.sdd — second appelant des fonctions `pub(crate)`
+
+Exposes:
+  `pub fn search_router<E, S>(service: EmbeddingService) -> Router<S>` — `E: EmbeddableResource`, `S: Clone + Send + Sync + 'static`, `MiryadAuthState: FromRef<S>` : `GET /api/v1/{resource_name}/search`.
+  `pub(crate) fn parse_search_query(params: &HashMap<String, String>) -> Result<SearchParams, RestError>` ; `pub(crate) fn rest_error(failure: EmbeddingFailure) -> RestError`.
+
+Must:
+  Panique au montage, message citant la ressource, si sa table n'est pas enregistrée dans le service (erreur de programmation, comme `resource_router`).
+  La route exige un principal et cherche sur la base du service. Rendre `200` et le `SearchResults<E::Model>` sérialisé.
+  Paramètres : `q` requis, `limit` entier positif ou nul, `max_distance` nombre ; absent ou illisible : `RestError::InvalidQuery` (`400`) nommant le paramètre ; les autres paramètres sont ignorés. Les bornes relèvent de ./search.sdd.
+  `rest_error` : `002` → `InvalidQuery` ; `003` → `Forbidden` ; `001`, `004`, `005` → `Internal` ; `Db` → `Database`.
+  Documenter : à fusionner à côté de `resource_router` de la même entité ; le segment `search` ne masque aucun identifiant, les identifiants étant entiers.
+
+Must not:
+  Tracer la requête. Modifier la liste. Contribuer au document OpenAPI ou à l'IR (**choix de cette version**).
+
+Raises:
+  `RestError`.
+
+Depends on:
+  ./search.sdd, ./config.sdd, ./error.sdd, /src/rest/error.sdd, /src/auth/mod.sdd, @axum.
+
+Tasks:
+  [ ] Lot 3, case E14 : tests d'abord (un par `Scenario`, service sans fournisseur ou `banc_pg`), puis ./rest.rs ; déclarer `pub mod rest;` dans ./mod.rs.
+
+Done when:
+  Les `Scenario` sont verts sur `embedding` et `--all-features`, banc joué.
+
+Scenario: la route cherche sous le principal
+  Given sur le banc une ressource `OwnerOnly` vectorisée et deux comptes, et `resource_router` fusionné avec `search_router`
+  When un compte appelle `/search?q=…&limit=1`, puis `/{id}` d'une de ses lignes, puis sans authentification
+  Then `200` avec sa ligne et sa distance, `200` sur la ligne, `401`
+
+Scenario: les paramètres illisibles sont des 400
+  Given la route montée
+  When sans `q`, avec `limit=abc`, `max_distance=x` puis `q=` vide
+  Then `400` à chaque fois
+
+Scenario: un refus d'accès est un 403
+  Given une ressource `AdminOnly` et un non-admin
+  When il cherche
+  Then `403`
+
+Scenario: une ressource non enregistrée ne se monte pas
+  Given un service sans la table de l'entité
+  When `search_router` est appelée
+  Then panique citant la ressource

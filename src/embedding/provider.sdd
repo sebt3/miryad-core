@@ -1,0 +1,69 @@
+Spec: provider — le port d'embedding de la crate
+
+Platform: Rust/miryad-core/lib — `async-trait` ; feature `embedding`
+
+Purpose:
+  Le port que l'application fournit au montage (DSD `miryad-core/embedding`, `FR-3`, `FR-9`, `DEC-5`), utilisable en objet dynamique, et le contrôle unique de ce qu'un fournisseur rend avant qu'un vecteur touche la base. La crate ne construit aucun fournisseur. Fichier neuf.
+
+Owns:
+  ./provider.rs
+
+References:
+  /dsd/miryad-core/embedding.md — `FR-3`, `FR-9`, `DEC-5`, `DEC-8` ; ./lymaille_provider.sdd — l'adaptateur
+
+Exposes:
+  `#[async_trait] pub trait EmbeddingProvider: Send + Sync + 'static` — `fn model_id(&self) -> &str` ; `fn dimensions(&self) -> usize` ; `async fn embed(&self, texts: &[String]) -> Result<Vec<Embedding>, ProviderError>`.
+  `Embedding` — `pub struct { pub vector: Vec<f64>, pub truncated: bool }`, `Clone`, `Debug` **manuel** (longueur et `truncated` seulement), `PartialEq`.
+  `ProviderError` — enum `pub`, `Clone`, `Copy`, `Debug`, `PartialEq`, `Eq`, `#[non_exhaustive]`, `Error`, `Display` fixe : `Unavailable` (panne passagère ou réponse inexploitable : le lot entier sera retenté) et `Rejected` (le service refuse ces textes : inutile de les renvoyer tels quels).
+  `pub(crate) async fn embed_checked(provider: &dyn EmbeddingProvider, texts: &[String]) -> Result<Vec<Embedding>, ProviderError>`.
+  `pub(crate) fn vector_literal(vector: &[f64]) -> String` — la forme texte `[a,b,c]` que PostgreSQL convertit en `vector`.
+
+Must:
+  Documenter le contrat du port sur le trait : un vecteur par texte, dans l'ordre, tous de la dimension annoncée ; un texte au-delà de la fenêtre du modèle est tronqué et signalé par `truncated` ; ni adresse, ni clé, ni texte dans une erreur ; le port ne retente pas de lui-même ; la durée d'un appel est bornée par l'implémentation.
+  `embed_checked` : une liste vide rend une liste vide **sans appeler** le fournisseur. Une réponse dont le nombre diffère du nombre de textes, ou dont un vecteur n'a pas `dimensions()` composantes, porte une composante non finie ou de valeur absolue supérieure à `f32::MAX`, ou est entièrement nul après la règle ci-dessous : `Unavailable`. Toute erreur du fournisseur traverse inchangée.
+  Une composante de valeur absolue inférieure à `f32::MIN_POSITIVE` s'écrit `0` (`vector_literal`) et compte comme nulle : PostgreSQL refuse un `float4` hors de portée, et la distance cosinus d'un vecteur nul n'est pas définie.
+
+Must not:
+  Faire une entrée-sortie. Tracer un texte ou un vecteur. Convertir par `as` entre flottants.
+
+Raises:
+  `ProviderError`.
+
+Depends on:
+  @async_trait.
+
+Tasks:
+  [ ] Lot 3, case E2 : tests d'abord (un par `Scenario`, fournisseurs factices locaux au module de test), puis ./provider.rs ; déclarer `pub mod provider;` dans ./mod.rs.
+
+Done when:
+  Les `Scenario` sont verts sur `embedding` et `--all-features`.
+
+Scenario: le port s'utilise en objet dynamique
+  Given un fournisseur factice dans un `Arc<dyn EmbeddingProvider>`
+  When `embed_checked` reçoit deux textes
+  Then deux vecteurs dans l'ordre, le signal `truncated` conservé
+
+Scenario: une liste vide n'appelle personne
+  Given un fournisseur qui compte ses appels
+  When `embed_checked` reçoit zéro texte
+  Then liste vide et zéro appel
+
+Scenario: une réponse inexploitable est une indisponibilité
+  Given des fournisseurs rendant un vecteur de trop, un vecteur trop court, une composante `NaN`, une composante infinie, une composante `1e39`, puis un vecteur nul et un vecteur dont toutes les composantes valent `1e-60`
+  When `embed_checked` est appelée
+  Then `Unavailable` à chaque fois
+
+Scenario: les erreurs du fournisseur traversent
+  Given un fournisseur rendant `Rejected`, puis `Unavailable`
+  When `embed_checked` est appelée
+  Then la même erreur
+
+Scenario: la forme texte d'un vecteur
+  Given `[1.0, -0.5, 1e-60, 0.0]`
+  When `vector_literal` est appelée
+  Then `[1,-0.5,0,0]`
+
+Scenario: un Debug ne montre pas le vecteur
+  Given un `Embedding` de composantes `0.123456`
+  When il est formaté par `Debug`
+  Then la longueur et `truncated`, jamais `0.123456`
