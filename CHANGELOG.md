@@ -6,7 +6,7 @@ instable avant `1.0` : un changement de version mineure peut être cassant.
 ## [0.5.0] — 2026-11-27
 
 Migration sur `lymaille` 0.4.0 et `vynil-core` 0.10.0 (DSD `miryad-core/lymaille#DEC-32`), le fil Matrix vérifié, et les Solutions
-neuves `dashboards`, `events`, `triggers` (lot 1, corrigées par les lots correctifs C1 et C2) et `notifications` (lot 2).
+neuves `dashboards`, `events`, `triggers` (lot 1, corrigées par les lots correctifs C1 et C2), `notifications` et `feeds` (lot 2).
 
 ### Ruptures
 
@@ -33,12 +33,13 @@ neuves `dashboards`, `events`, `triggers` (lot 1, corrigées par les lots correc
 - **`events`** (module neuf de la 0.5.0, sans impact pour un appelant venant de 0.4.x) : `EventConsumer::handle` rend
   `Result<Delivery, String>` (`Delivery::Done`, `Delivery::Deferred { until }`) ; le message d'erreur est journalisé par le dispatcher,
   jamais rendu ailleurs.
-- **Migrations** : cinq entrées ajoutées en fin de liste selon les features — `m20261124_000001_create_dashboards`
+- **Migrations** : six entrées ajoutées en fin de liste selon les features — `m20261124_000001_create_dashboards`
   (`miryad_dashboards`), `m20261124_000002_create_events` (`miryad_events`, `miryad_event_deliveries`),
   `m20261124_000003_create_triggers` (`miryad_workflow_triggers`), `m20261127_000001_create_trigger_firings`
-  (`miryad_trigger_firings`) et `m20261128_000001_create_notifications` (`miryad_notifications`,
-  `miryad_notification_mutes`). `m20261124_000002` est modifiée en place (exception actée le 2026-11-26 dans `AGENTS.md` : suivi des
-  essais sur les remises, colonne `dedup_key` unique du journal).
+  (`miryad_trigger_firings`), `m20261128_000001_create_notifications` (`miryad_notifications`,
+  `miryad_notification_mutes`) et `m20261129_000001_create_feeds` (`miryad_feeds`, `miryad_feeds_subscriptions`,
+  `miryad_feeds_entries`, `miryad_feeds_entry_states`). `m20261124_000002` est modifiée en place (exception
+  actée le 2026-11-26 dans `AGENTS.md` : suivi des essais sur les remises, colonne `dedup_key` unique du journal).
 
 ### Ajouts
 
@@ -65,6 +66,24 @@ neuves `dashboards`, `events`, `triggers` (lot 1, corrigées par les lots correc
   (dix routes de compte, préfixe réservé quand l'application fusionne le routeur ; sans fragment OpenAPI ni IR) et surface MCP
   à parité par `register_notification_tools` (dix outils). Câblage hôte : `NotificationsConsumer` dans la configuration d'`events`,
   `NotificationsJob` lié à l'objet périodique et `start_notifications` pour la chaîne de purge. Erreurs `MRD-NOTIFICATIONS-001` à `-005`.
+- **Feature `feeds`** (hors défaut, implique `triggers`, donc `events`, `workflow` et `db`, tire `feed-rs` et `ipnet`) : agrégation
+  Atom/RSS — abonnements par utilisateur plafonnés (200 par défaut, réglables, vérification double qui tient sous la concurrence),
+  récupération gardée contre les adresses non publiques après résolution (loopback, privées, métadonnées cloud ; la garde est revue
+  à chaque redirection, trois par défaut) avec revalidation conditionnelle `304` par `etag` et `last_modified` ; événement
+  `feeds.entry.created` d'audience « abonnés courants du flux » (portée `feeds/{id}`) émis quand une entrée nouvelle est retenue ;
+  step de workflow `feeds_poll` réservé aux runs du sujet système et sa liaison interne `feeds-poll` (interrogation des flux dus,
+  recul borné en cas d'échec). Surface REST `feeds_router` sous `/api/v1/feeds` (sept routes de compte, préfixe réservé quand
+  l'application fusionne le routeur ; sans fragment OpenAPI ni IR) et surface MCP à parité par `register_feed_tools` (sept outils) ;
+  module d'hôte Rhai `feed_reader`, en lecture seule, sous `lymaille`. Quatre tables posées en fin de liste par
+  `m20261129_000001_create_feeds` : `miryad_feeds`, `miryad_feeds_subscriptions`, `miryad_feeds_entries`,
+  `miryad_feeds_entry_states`. Module neuf de la 0.5.0, sans impact pour un appelant venant de 0.4.x. Câblage hôte :
+  `register_feed_events` sur son `EventKinds` (dans la configuration d'`events`), `FeedsService` construit une fois et passé
+  à toutes les surfaces — sa politique réseau lit les variables `MIRYAD_FEEDS_ALLOWED_CIDRS`, `MIRYAD_FEEDS_ALLOWED_HOSTS`,
+  `MIRYAD_FEEDS_DENIED_CIDRS`, `MIRYAD_FEEDS_MAX_BYTES`, `MIRYAD_FEEDS_TIMEOUT_SECS` et `MIRYAD_FEEDS_MAX_REDIRECTS`, qui
+  remplacent les valeurs montées (par défaut : listes vides, corps 2 MiB, 10 s, 3 redirections) et dont une valeur illisible
+  fait échouer la construction —, `FeedsPollStep` enregistré et `feeds_poll_binding` lié par `TriggersConfig::with_internal`,
+  fusion de `feeds_router`, `register_feed_tools` (avec `mcp`) et `FeedsHostModule` (avec `lymaille`). Erreurs
+  `MRD-FEEDS-001` à `-006`.
 
 ### Corrections
 
@@ -82,8 +101,8 @@ neuves `dashboards`, `events`, `triggers` (lot 1, corrigées par les lots correc
 
 - Les liens rustdoc vers des items privés sont convertis en texte (cycle I8, `workflow` et `lymaille`) ; limite documentée du rafraîchissement
   de jeton dans `matrix::import_session`.
-- Les quatre Solutions neuves sont documentées par leur DSD (`miryad-core/dashboards`, `miryad-core/events`,
-  `miryad-core/triggers`, `miryad-core/notifications`) et leurs specs de module ; la batterie passe à vingt-quatre combinaisons de test et de clippy
+- Les cinq Solutions neuves sont documentées par leur DSD (`miryad-core/dashboards`, `miryad-core/events`,
+  `miryad-core/triggers`, `miryad-core/notifications`, `miryad-core/feeds`) et leurs specs de module ; la batterie passe à vingt-quatre combinaisons de test et de clippy
   (amendement 2026-11-24 de `tooling.sdd`) ; la case P0 du 2026-11-27 ramène la batterie aux quatre profils (socle,
   defaut, vanyline, complet) et à la passe `cargo hack --each-feature` (amendement « profils supportés » de `tooling.sdd`).
 
@@ -91,6 +110,11 @@ neuves `dashboards`, `events`, `triggers` (lot 1, corrigées par les lots correc
 
 - Les relais des features amont (`lymaille-prometheus`, `lymaille-loki`, `lymaille-embedder`, `lymaille-feeds`, `DEC-33`) sont **reportés** à une version suivante.
 - Les tests d'intégration Restate `#[ignore]` (conditions `when` et exports, #84/#85) n'ont jamais tourné contre un vrai `restate-server`.
+- **`feeds`** : les entrées (`miryad_feeds_entries`) ne sont jamais purgées dans cette version — la table ne connait aucune
+  rétention (règle reportée après la 0.5.0, DSD `miryad-core/feeds` `OI-5`).
+- **`feeds`** : les scénarios de concurrence PostgreSQL — abonnement/désabonnement simultanés sur une même URL, plafond tenu
+  sous des abonnements simultanés, deux interrogations simultanées qui ne partagent aucun flux — sont écrits `#[ignore]` et
+  restent à jouer au banc : `MIRYAD_TEST_PG_URL=postgres://… cargo test --no-default-features --features feeds -- --ignored`.
 
 ## [0.4.1] — 2026-11-18
 
