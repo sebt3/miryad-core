@@ -32,7 +32,10 @@ Depends on:
   ./poll.sdd, ./config.sdd, /src/workflow/step.sdd, ../triggers/config.sdd, /src/users/user.sdd, @async_trait, @serde_json.
 
 Tasks:
-  [ ] Lot 2, case F16 : tests d'abord (un par `Scenario`), puis ./step.rs ; déclarer `pub mod step;` dans ./mod.rs. Si la case `on_failure` de /src/workflow/definition.sdd est déjà livrée, le littéral `StepDefinition` prend `OnFailure::default()`.
+  [x] Lot 2, case F16 : tests d'abord (un par `Scenario`), puis ./step.rs ; déclarer `pub mod step;` dans ./mod.rs. Si la case `on_failure` de /src/workflow/definition.sdd est déjà livrée, le littéral `StepDefinition` prend `OnFailure::default()`.
+    Validé 2026-11-29 (synthèse validator PASS : garde @trigger == @Some(@SYSTEM_SUBJECT) avant toute lecture de base, message exact non retentable, @MockDatabase zéro attente prouvant la non-requête ; @poll_due_avec si configuration posée, @poll_due sinon (@005 par relecture) ; @Db → @retryable @true message fixe détail au @warn seul, @Invalid → @false message @Display portant @005 ; @feeds_poll_binding — @InternalBinding::new validant l'intervalle (@300 @Ok, @5 @InvalidRegistration), @DAG un step @poll/@feeds_poll @config {}; @on_failure absent de @StepDefinition (non livré) — littéral à sept champs conforme à la clause ; les quatre @Scenario nommément, compteurs exacts du (2) ; les allows de @mod @fetch/@parse retirés ici (caducs PRUUVÉS par @clippy @-D @warnings vert sans eux, @poll les atteignant — ratifié en cycle au patron de @F11, @F20 n'a plus qu'à balayer le solde) ; @batterie ciblée + fmt + @specdd lint rc 0).
+    [?] Le validator : dans @run, @current().ok() est évalué comme argument de la délégation, donc textuellement avant le garde de @run_avec — lecture de @cellule sans effet de bord, aucune requête avant le garde (@prouvé). Choix provisoire : accepter ; reformuler si la lettre prime.
+    [?] Le validator : branche défensive hors spec — @serde_json::to_value du @PollReport ne peut pas échouer (entiers seuls), son @StepError de repli est inatteignable. Choix provisoire : garder en défensive, sans @unwrap.
 
 Done when:
   Les `Scenario` sont verts sur `feeds` et `--all-features`.

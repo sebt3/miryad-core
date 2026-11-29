@@ -20,12 +20,10 @@ pub mod entries;
 pub mod error;
 /// Récupération HTTP sous garde réseau (`./fetch.sdd`, case F6) : la seule sortie réseau du
 /// module. Module privé ; ses items `pub(crate)` restent atteignables par les enfants de
-/// `feeds` (`ingest`, case F10 ; step de poll, case F14).
-// allow(dead_code) — retiré par F20 (`./mod.sdd`, Tasks). Appelants actuels :
-// ./subscriptions.rs (case F11, `Fetcher::fetch` et `FetchOutcome`) et ./config.rs (le
-// `Fetcher`, le `Resolver` et le `SystemResolver`) ; le step de poll (case F14) atteindra
-// aussi le module (`./fetch.sdd`, Tasks).
-#[allow(dead_code)]
+/// `feeds`. Appelants : ./subscriptions.rs (case F11, `Fetcher::fetch` et `FetchOutcome`),
+/// ./config.rs (le `Fetcher`, le `Resolver` et le `SystemResolver`) et ./poll.rs (cases F14 et
+/// F15). L'`allow(dead_code)` que la case F20 (`./mod.sdd`, Tasks) devait retirer est levé dès
+/// la case F16 : `./poll.rs` atteint le module, plus aucun item n'y est mort.
 mod fetch;
 /// Écriture dédupliquée des entrées (`./ingest.sdd`, case F10) : la seule écriture de la table
 /// des entrées, insertions en ordre inverse du document, `ON CONFLICT (feed_id, identity) DO
@@ -37,11 +35,9 @@ mod ingest;
 pub(crate) mod migration;
 /// Analyse des documents de flux (`./parse.sdd`, case F7) : octets bruts vers entrées bornées,
 /// assainies, à identité stable. Module privé ; ses appelants sont `./subscriptions.rs`
-/// (case F11) et `./ingest.rs` (case F10).
-// allow(dead_code) — retiré par F20 (`./mod.sdd`, Tasks). Appelants actuels :
-// ./subscriptions.rs (case F11, `parse_feed` et `ParsedFeed`) et ./ingest.rs (case F10,
-// `ParsedEntry`) (`./parse.sdd`, Tasks).
-#[allow(dead_code)]
+/// (case F11, `parse_feed` et `ParsedFeed`), `./ingest.rs` (case F10, `ParsedEntry`) et
+/// `./poll.rs` (cases F14 et F15). L'`allow(dead_code)` que la case F20 (`./mod.sdd`, Tasks)
+/// devait retirer est levé dès la case F16 : plus aucun item n'y est mort.
 mod parse;
 /// Règles pures de la garde réseau (`./policy.sdd`, case F5) : URL, adresses, plafonds,
 /// environnement. Appliquées par `./fetch.rs` (case F6).
@@ -51,6 +47,9 @@ pub mod policy;
 /// entrées, replanification et recul borné en cas d'échec. Le step de workflow qui l'enveloppe
 /// est la case F16 (`./step.sdd`).
 pub mod poll;
+/// Step de workflow `feeds_poll` et liaison interne `feeds-poll` (`./step.sdd`, case F16) :
+/// l'interrogation des flux dus enveloppée dans un kind, réservée aux runs du sujet système.
+pub mod step;
 /// Vie des abonnements et des flux (`./subscriptions.sdd`, case F11) : s'abonner, se
 /// désabonner, lister — plafond double-vérifié, verrous ordonnés, création hors transaction.
 pub mod subscriptions;
