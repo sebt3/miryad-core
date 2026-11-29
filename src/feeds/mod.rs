@@ -47,6 +47,10 @@ pub mod policy;
 /// entrées, replanification et recul borné en cas d'échec. Le step de workflow qui l'enveloppe
 /// est la case F16 (`./step.sdd`).
 pub mod poll;
+/// Surface REST du module (`./rest.sdd`, case F17) : le routeur que l'hôte fusionne, sept
+/// routes sous `/api/v1/feeds`, aucune logique — `resolve_user`, ./subscriptions.rs et
+/// ./entries.rs, traduction de l'erreur.
+pub mod rest;
 /// Step de workflow `feeds_poll` et liaison interne `feeds-poll` (`./step.sdd`, case F16) :
 /// l'interrogation des flux dus enveloppée dans un kind, réservée aux runs du sujet système.
 pub mod step;

@@ -31,7 +31,10 @@ Depends on:
   ./subscriptions.sdd, ./entries.sdd, ./config.sdd, ./error.sdd, /src/rest/error.sdd, /src/auth/mod.sdd, /src/users/user.sdd, /src/query.sdd, @axum.
 
 Tasks:
-  [ ] Lot 2, case F17 : tests d'abord (routeur monté sur SQLite migré, serveur de flux factice, patron de ../notifications/rest.rs), puis ./rest.rs ; déclarer `pub mod rest;` dans ./mod.rs.
+  [x] Lot 2, case F17 : tests d'abord (routeur monté sur SQLite migré, serveur de flux factice, patron de ../notifications/rest.rs), puis ./rest.rs ; déclarer `pub mod rest;` dans ./mod.rs.
+    Validé 2026-11-29 (synthèse validator PASS : généric et @Extension au patron @conversations_router, sept routes aux chemins exacts, @AuthPrincipal avant tout accès base (@401 purement local), @resolve_user partout, @grep aucun identifiant d'utilisateur en requête ; @201/@200 sur le booléen + la vue, @204, @{"marked":@n} ; @deny_unknown_fields sur les trois corps — refus au @422 du @Scenario via le @json_body de @lymaille (l'extracteur @Json nu rendrait un @400 hors contrat) ; traduction bras à bras @001/@002/@006→@InvalidInput, @003→@NotFound, @004/@005→@Internal, @DbErr→@Database ; @grep — aucun @OpenAPI/@IR, aucune trace (aucun @warn! dans le fichier) ; les trois @Scenario nommément — @401 ×7 avec tables vides et compteur serveur figé, la séquence @201→@204 avec les quatre tables revenues à zéro, @422/@422/@404/@404 ; batterie ciblée + fmt + @specdd lint rc 0).
+    [?] Le validator, note de parité PRÉEXISTANTE (non introduite par F17) : les corps de @notifications (@Json nu, pas de @deny_unknown_fields) rendent un @400 sur syntaxe invalide là où @feeds et @lymaille rendent @422 — écart entre surfaces de compte hérité de leurs specs respectives. Choix provisoire : chaque surface reste sur le contrat de sa spec ; un arbitrage global des surfaces de compte est à trancher par le développeur principal.
+    [?] Tranché conforme par le validator : @InvalidInput porte le @message() fixe sans le code @MRD-FEEDS — à l'unisson exact du précédent @notifications ; le code rendu est @MRD-REST-005, documenté de /src/rest/error.rs.
 
 Done when:
   Les `Scenario` sont verts sur `feeds` et `--all-features`.
