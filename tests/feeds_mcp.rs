@@ -119,9 +119,39 @@ fn test_state(db: DatabaseConnection) -> MiryadAuthState {
     }
 }
 
+/// Vérification préalable (amendement 2026-11-29 « OI-10 » de `./src/feeds/mcp.sdd`) :
+/// `FeedsService::new` lit les variables `MIRYAD_FEEDS_*` du processus (`FR-10`) et la crate
+/// interdit de les effacer (`unsafe`). Appelé avant toute construction du service, ce helper
+/// échoue si l'une des six variables est posée (`std::env::var_os(..).is_some()`, valeur vide
+/// comprise), par un message qui nomme les variables fautives — jamais leurs valeurs — et dit de
+/// les retirer de l'environnement. Vérification en lecture seule : aucune modification ni nettoyage
+/// d'environnement, donc correcte quel que soit l'ordre des threads de test parallèles.
+fn verifier_environnement_propre() {
+    const VARIABLES: [&str; 6] = [
+        "MIRYAD_FEEDS_ALLOWED_CIDRS",
+        "MIRYAD_FEEDS_ALLOWED_HOSTS",
+        "MIRYAD_FEEDS_DENIED_CIDRS",
+        "MIRYAD_FEEDS_MAX_BYTES",
+        "MIRYAD_FEEDS_TIMEOUT_SECS",
+        "MIRYAD_FEEDS_MAX_REDIRECTS",
+    ];
+    let faultives: Vec<&str> = VARIABLES
+        .into_iter()
+        .filter(|nom| std::env::var_os(nom).is_some())
+        .collect();
+    assert!(
+        faultives.is_empty(),
+        "l'environnement pose {} : FeedsService::new lit les variables MIRYAD_FEEDS_* du \
+         processus (FR-10) et la crate interdit de les effacer (unsafe). Retirez-les de \
+         l'environnement avant de lancer ces tests (leurs valeurs ne sont pas affichées ici).",
+        faultives.join(", ")
+    );
+}
+
 /// Service de test : politique n'autorisant que `127.0.0.1/32` (le serveur factice n'écoute que
 /// sur la boucle locale, « autorisé par la politique de montage » de la spec), bornes par défaut.
 fn service(db: DatabaseConnection) -> FeedsService {
+    verifier_environnement_propre();
     let politique = FeedsNetPolicy {
         allowed_cidrs: vec!["127.0.0.1/32".parse::<IpNet>().expect("cidr de test")],
         ..Default::default()
