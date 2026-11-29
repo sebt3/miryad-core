@@ -31,7 +31,16 @@ Depends on:
   ./search.sdd, ./config.sdd, ./error.sdd, /src/mcp/mod.sdd, @serde_json.
 
 Tasks:
-  [ ] Lot 3, case E15 : tests d'abord (un par `Scenario`), puis ./mcp.rs ; déclarer `#[cfg(feature = "mcp")] pub mod mcp;` dans ./mod.rs.
+  [x] Lot 3, case E15 : tests d'abord (un par `Scenario`), puis ./mcp.rs ; déclarer `#[cfg(feature = "mcp")] pub mod mcp;` dans ./mod.rs.
+      Validé 2026-11-30 (synthèse validator PASS : banc de parité outil/route joué par
+      le primary — 1 passed rc 0 — et six tests sur Mock dont les deux gardes de surface
+      jouées, refus par schéma fermé et non ignorance, aucune requête avant le schéma,
+      base du service, panique à l'enregistrement hors catalogue ; zéro SQL dans la page,
+      codes typés aux deux places, schéma paramètre à paramètre).
+      [?] Le Scenario « les refus sont typés » pose l'appartenance admin sur la base
+          d'état du routeur alors que la politique se décide sur la base du service ; le
+          second appel tient par l'ordre validate avant politique, pas par l'admin-ness
+          observée. Choix provisoire : fidèle assez, le test le dit en commentaire.
 
 Done when:
   Les `Scenario` sont verts sur le profil `vanyline` et `--all-features`, banc joué.

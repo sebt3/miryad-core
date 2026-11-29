@@ -2,6 +2,8 @@ pub mod config;
 pub mod error;
 #[cfg(feature = "lymaille")]
 pub mod lymaille_provider;
+#[cfg(feature = "mcp")]
+pub mod mcp;
 pub mod migration;
 pub mod provider;
 pub mod reconcile;
