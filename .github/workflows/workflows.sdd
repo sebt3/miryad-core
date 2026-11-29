@@ -1,6 +1,6 @@
 Spec: CI et publication (GitHub Actions)
 
-Platform: GitHub Actions, ubuntu-latest, toolchain stable (dtolnay/rust-toolchain@stable), rustfmt et clippy inclus dans la toolchain stable
+Platform: GitHub Actions, ubuntu-latest, toolchain épinglée par ../../rust-toolchain.toml (rustfmt et clippy inclus)
 
 Purpose:
   Garder la crate saine par les tests sur la matrice de features, vérifier le formatage, faire
@@ -35,7 +35,9 @@ Must:
   Aucun carve-out : le pont GraphQL, dont les sites clippy gelés justifiaient l'exclusion de
     `--all-features` du job clippy (arbitré 2026-10-03, option A), est supprimé (2026-10-19) ; tout
     job clippy est bloquant.
-  Vérifier le formatage avec `cargo fmt -- --check` sur la toolchain stable (aucune option
+  Installer dans chaque job qui lance `cargo` la toolchain de `../../rust-toolchain.toml` par `rustup toolchain install`,
+    avant le cache ; aucun workflow ne nomme de version ni de canal (arbitré le 2026-11-29, voir `../../tooling.sdd`).
+  Vérifier le formatage avec `cargo fmt -- --check` sur la toolchain épinglée (aucune option
     instable dans `../../rustfmt.toml`).
   Mettre en cache lesArtifacts Cargo entre les steps (`Swatinem/rust-cache`).
   Refuser un tag `v*` dont la version ne correspond pas à celle de `Cargo.toml` avant toute

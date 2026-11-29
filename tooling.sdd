@@ -1,6 +1,6 @@
 Spec: Harnais qualité (clippy, rustfmt, lints)
 
-Platform: clippy 0.1.99 (stable 1.99.0), rustfmt stable, table [lints] de Cargo.toml
+Platform: Rust 1.100.1 (clippy 0.1.100, rustfmt) épinglé par rust-toolchain.toml, table [lints] de Cargo.toml
 
 Purpose:
   Définir le harnais qui guide les agents d'implémentation et le validateur : formatage
@@ -11,6 +11,7 @@ Purpose:
 
 Owns:
   ./rustfmt.toml
+  ./rust-toolchain.toml
 
 Can modify:
   ./Cargo.toml
@@ -75,12 +76,15 @@ Must:
   Formatter avec `cargo fmt --check` à la toolchain stable : `./rustfmt.toml` ne contient
     aucune option instable, aucun toolchain nightly n'est nécessaire.
   Exposer la batterie canonique dans ./AGENTS.md, reprise à l'identique par l'agent `validator`.
-  Suivre la stable roulante de CI (`dtolnay/rust-toolchain@stable`, non épinglée — acté
-    2026-10-04) : une montée de toolchain qui ajoute des lints dans les groupes `deny` rougit la
-    batterie et se traite par la correction des sites signalés, ou par `#[allow]` justifié quand
-    le contrat impose le code signalé (ex. `unused_async_trait_impl` apparu en clippy 1.99 sur
-    @FromRequestParts::from_request_parts, dont l'`async` est imposé par le trait axum) — jamais
-    par l'épinglage de la toolchain.
+  Épingler la toolchain dans `./rust-toolchain.toml` (version stable exacte, composants `clippy` et `rustfmt`), seule source
+    de la version pour le poste de travail, les agents et la CI (arbitré par le développeur principal le 2026-11-29 ;
+    remplace l'arbitrage du 2026-10-04 « suivre la stable roulante, jamais d'épinglage » : `main` est restée rouge sur un
+    lint apparu en CI que la batterie locale, plus ancienne, ne voyait pas). Une montée de version est une modification
+    volontaire de ce fichier et de la ligne `Platform` : elle ne se clôt que batterie verte, les lints neufs des groupes
+    `deny` se traitant par la correction des sites signalés, ou par `#[allow]` justifié quand le contrat impose le code
+    signalé (ex. `unused_async_trait_impl` apparu en clippy 1.99 sur @FromRequestParts::from_request_parts, dont l'`async`
+    est imposé par le trait axum). Ne pas corriger un lint par une API stabilisée à la version épinglée quand une écriture
+    équivalente plus ancienne existe : la crate est publiée et ses consommateurs compilent avec leur propre toolchain.
   **Amendement 2026-10-19 (feature `db`)** — prévaut sur la liste de combinaisons ci-dessus. La batterie compte **treize** combinaisons de tests et
     treize de clippy, `--all-features` comprise : défaut (`static-frontend` + `db`) ; `--no-default-features` ; `--no-default-features --features db` ;
     `--no-default-features --features swagger-ui` ; `--no-default-features --features swagger-ui,db` ; `--no-default-features --features

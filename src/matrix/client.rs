@@ -242,8 +242,7 @@ impl MatrixClient {
         self.inner
             .client
             .user_id()
-            .map(ToString::to_string)
-            .unwrap_or_default()
+            .map_or_else(String::new, ToString::to_string)
     }
 
     /// Envoie un message dans une salle (`src/matrix/client.sdd`). Rend l'identifiant de l'événement.

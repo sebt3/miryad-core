@@ -206,15 +206,13 @@ fn extract_groups_claim(jwt: &str) -> Vec<String> {
     let Ok(value) = serde_json::from_slice::<serde_json::Value>(&payload_json) else {
         return Vec::new();
     };
-    value
-        .get("groups")
-        .and_then(|g| g.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|v| v.as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default()
+    let Some(groups) = value.get("groups").and_then(|g| g.as_array()) else {
+        return Vec::new();
+    };
+    groups
+        .iter()
+        .filter_map(|v| v.as_str().map(str::to_string))
+        .collect()
 }
 
 impl OidcClient {

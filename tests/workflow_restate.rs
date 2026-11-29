@@ -755,14 +755,11 @@ async fn cibles_dispatchers(http: &reqwest::Client, admin_url: &str) -> Vec<Stri
     corps
         .get("rows")
         .and_then(Value::as_array)
-        .map(|lignes| {
-            lignes
-                .iter()
-                .filter_map(|ligne| ligne.get("target")?.as_str().map(str::to_string))
-                .filter(|t| t.contains("StepDispatcher"))
-                .collect()
-        })
-        .unwrap_or_default()
+        .into_iter()
+        .flatten()
+        .filter_map(|ligne| ligne.get("target")?.as_str().map(str::to_string))
+        .filter(|t| t.contains("StepDispatcher"))
+        .collect()
 }
 
 /// Attend (bornes de 30 s : la table est eventually consistent après l'achèvement du run)

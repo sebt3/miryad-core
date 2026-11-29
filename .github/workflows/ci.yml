@@ -28,8 +28,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Setup Rust stable
-        uses: dtolnay/rust-toolchain@stable
+      - name: Installer la toolchain épinglée (rust-toolchain.toml)
+        run: rustup toolchain install
 
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
@@ -43,10 +43,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Setup Rust stable
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt
+      - name: Installer la toolchain épinglée (rust-toolchain.toml)
+        run: rustup toolchain install
 
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
@@ -72,10 +70,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Setup Rust stable
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
+      - name: Installer la toolchain épinglée (rust-toolchain.toml)
+        run: rustup toolchain install
 
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
@@ -89,10 +85,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Setup Rust stable
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
+      - name: Installer la toolchain épinglée (rust-toolchain.toml)
+        run: rustup toolchain install
 
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
@@ -100,7 +94,7 @@ jobs:
       - name: Installer cargo-hack (action épinglée, tag publié v2.90.11 du 2026-11-26)
         uses: taiki-e/install-action@v2.90.11
         with:
-          tools: cargo-hack
+          tool: cargo-hack
 
       - name: cargo hack --each-feature clippy (chaque feature seule, bibliothèque seule)
         run: cargo hack --each-feature clippy -- -D warnings
@@ -111,8 +105,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Setup Rust stable
-        uses: dtolnay/rust-toolchain@stable
+      - name: Installer la toolchain épinglée (rust-toolchain.toml)
+        run: rustup toolchain install
 
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2

@@ -321,13 +321,10 @@ fn property_names(schema: &Value) -> Vec<String> {
 fn requis_tries(schema: &Value) -> Vec<String> {
     let mut requis: Vec<String> = schema["required"]
         .as_array()
-        .map(|tableau| {
-            tableau
-                .iter()
-                .map(|r| r.as_str().expect("requis chaîne").to_string())
-                .collect()
-        })
-        .unwrap_or_default();
+        .into_iter()
+        .flatten()
+        .map(|r| r.as_str().expect("requis chaîne").to_string())
+        .collect();
     requis.sort();
     requis
 }
