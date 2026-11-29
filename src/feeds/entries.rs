@@ -2,11 +2,11 @@
 //! `FR-2`, `FR-3`, `FR-8`) : les fonctions que `./rest.sdd`, `./mcp.sdd` et `./host.sdd`
 //! exposent. L'appartenance à un abonnement est la **seule** règle d'accès.
 //!
-//! Périmètre de la case F12 : la lecture seule — [`list_entries`] et [`get_entry`]. L'état en
-//! écriture — `set_entry_state` et `mark_all_read` (case F13 de ./entries.sdd) — n'est pas
-//! encore implémenté ici.
+//! Périmètre des cases F12 et F13 : la lecture — [`list_entries`] et [`get_entry`] — et
+//! l'état en écriture — [`set_entry_state`] et [`mark_all_read`] (case F13 de ./entries.sdd).
 
 use sea_orm::ColumnTrait as _;
+use sea_orm::ConnectionTrait as _;
 use sea_orm::EntityTrait as _;
 use sea_orm::ExprTrait as _;
 use sea_orm::Order;
@@ -14,6 +14,8 @@ use sea_orm::PaginatorTrait as _;
 use sea_orm::QueryFilter as _;
 use sea_orm::QueryOrder as _;
 use sea_orm::sea_query::Expr;
+use sea_orm::sea_query::InsertStatement;
+use sea_orm::sea_query::OnConflict;
 use sea_orm::sea_query::SelectStatement;
 use sea_orm::sea_query::SimpleExpr;
 
@@ -72,6 +74,16 @@ pub struct EntryFilter {
     pub unread_only: bool,
     /// Ne garder que les entrées avec `liked_at` pour l'appelant.
     pub liked_only: bool,
+}
+
+/// Changement d'état demandé (`./entries.sdd`, `Exposes`) : `Some(true)` pose la date si
+/// absente, `Some(false)` l'efface, `None` ne touche pas à cette colonne (`Must`).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct EntryStateChange {
+    /// Marque « lue » de l'appelant.
+    pub read: Option<bool>,
+    /// Marque « aimée » de l'appelant.
+    pub liked: Option<bool>,
 }
 
 /// Sous-requête corrélée « le flux de la ligne d'entrée est suivi par `user_id` » (`Must` de
@@ -236,9 +248,152 @@ pub async fn get_entry(
     })
 }
 
+/// Marquer l'entrée `entry_id` pour `user_id` (`./entries.sdd`, `Exposes`) : entrée absente ou
+/// d'un flux non suivi : `NotFound` sans distinction — la sélection porte la règle d'accès
+/// avant toute écriture. Puis la ligne d'état est créée si absente (`INSERT` sur la clé
+/// composée, `ON CONFLICT DO NOTHING`) et chaque drapeau demandé met à jour **sa seule
+/// colonne** : `Some(true)` pose la date là où elle est `NULL` seulement (jamais de
+/// réécriture), `Some(false)` l'efface, `None` n'émet aucun `SET`. Deux écritures concurrentes
+/// sur des colonnes différentes se conservent : chaque `UPDATE` ne touche qu'une colonne.
+///
+/// # Errors
+///
+/// [`FeedsError::NotFound`] (`MRD-FEEDS-003`) si l'entrée n'existe pas ou n'appartient à
+/// aucun flux suivi par `user_id` ; tout `DbErr` nu par [`FeedsFailure::Db`].
+pub async fn set_entry_state(
+    service: &FeedsService,
+    user_id: i32,
+    entry_id: i64,
+    change: EntryStateChange,
+) -> Result<(), FeedsFailure> {
+    let db = service.db();
+    let accessible = entry::Entity::find()
+        .filter(entry::Column::Id.eq(entry_id))
+        .filter(SimpleExpr::exists(abonnements_de(user_id)))
+        .one(db)
+        .await?;
+    if accessible.is_none() {
+        tracing::debug!("feeds set_entry_state: entree absente ou flux non suivi");
+        return Err(FeedsError::NotFound.into());
+    }
+    let _essai = state::Entity::insert(state::ActiveModel {
+        user_id: sea_orm::ActiveValue::Set(user_id),
+        entry_id: sea_orm::ActiveValue::Set(entry_id),
+        read_at: sea_orm::ActiveValue::Set(None),
+        liked_at: sea_orm::ActiveValue::Set(None),
+    })
+    .on_conflict_do_nothing_on([state::Column::UserId, state::Column::EntryId])
+    .exec(db)
+    .await?;
+    if let Some(lu) = change.read {
+        marquer_drapeau(db, user_id, entry_id, state::Column::ReadAt, lu).await?;
+    }
+    if let Some(aime) = change.liked {
+        marquer_drapeau(db, user_id, entry_id, state::Column::LikedAt, aime).await?;
+    }
+    Ok(())
+}
+
+/// Un seul `UPDATE` sur la seule colonne visée de la ligne d'état de (`user_id`, `entry_id`) :
+/// `true` pose l'horodatage du jour là où la colonne est `NULL` (`WHERE ... IS NULL` : une
+/// date existante n'est jamais réécrite), `false` la met à `NULL`.
+async fn marquer_drapeau<C: sea_orm::ConnectionTrait>(
+    db: &C,
+    user_id: i32,
+    entry_id: i64,
+    colonne: state::Column,
+    pose: bool,
+) -> Result<(), FeedsFailure> {
+    let update = state::Entity::update_many()
+        .col_expr(
+            colonne,
+            Expr::value(if pose {
+                Some(chrono::Utc::now())
+            } else {
+                None::<chrono::DateTime<chrono::Utc>>
+            }),
+        )
+        .filter(state::Column::UserId.eq(user_id))
+        .filter(state::Column::EntryId.eq(entry_id));
+    let _resultat = if pose {
+        update.filter(colonne.is_null()).exec(db).await?
+    } else {
+        update.exec(db).await?
+    };
+    Ok(())
+}
+
+/// Plafond d'entrées par lot de [`mark_all_read`] (`Must` de ./entries.sdd : « traitement par
+/// lots de 500 au plus »).
+const LOT_MARQUAGE: u64 = 500;
+
+/// Marquer lues toutes les entrées non lues d'`id <= up_to` des flux suivis par `user_id`,
+/// du flux donné ou de tous (`./entries.sdd`, `Exposes`) : jamais de chargement mémoire des
+/// entrées — chaque lot est une instruction unique `INSERT ... SELECT ... ON CONFLICT DO
+/// UPDATE` bornée par `LIMIT 500` sur la sélection des candidates (flux suivis, borne,
+/// drapeau lu non posé) ; le `DO UPDATE SET read_at = excluded.read_at WHERE read_at IS NULL`
+/// pose la date des lignes d'état existantes sans jamais en réécrire une. La boucle s'arrête
+/// dès qu'un lot marque moins de 500 entrées : la sélection est épuisée. Le rendu est le
+/// total marqué, additionné sans débordement. Un `feed_id` non suivi sélectionne zéro entrée.
+///
+/// # Errors
+///
+/// Tout `DbErr` nu par [`FeedsFailure::Db`].
+pub async fn mark_all_read(
+    service: &FeedsService,
+    user_id: i32,
+    feed_id: Option<i32>,
+    up_to: i64,
+) -> Result<u64, FeedsFailure> {
+    let db = service.db();
+    let now = chrono::Utc::now();
+    let mut total = 0_u64;
+    loop {
+        let mut candidats = SelectStatement::new();
+        candidats
+            .expr(Expr::val(user_id))
+            .expr(Expr::col((entry::Entity, entry::Column::Id)))
+            .expr(Expr::val(now))
+            .from(entry::Entity)
+            .and_where(SimpleExpr::exists(abonnements_de(user_id)))
+            .and_where_option(feed_id.map(|flux| entry::Column::FeedId.eq(flux)))
+            .and_where(entry::Column::Id.lte(up_to))
+            .and_where(SimpleExpr::not_exists(etat_drapeau_pose(
+                user_id,
+                state::Column::ReadAt,
+            )))
+            .limit(LOT_MARQUAGE);
+        let mut marquage = InsertStatement::new();
+        marquage.into_table(state::Entity);
+        marquage.columns([
+            state::Column::UserId,
+            state::Column::EntryId,
+            state::Column::ReadAt,
+        ]);
+        marquage
+            .select_from(candidats)
+            .map_err(|cause| sea_orm::DbErr::Custom(cause.to_string()))?;
+        marquage.on_conflict(
+            OnConflict::columns([state::Column::UserId, state::Column::EntryId])
+                .update_column(state::Column::ReadAt)
+                .action_and_where(Expr::col((state::Entity, state::Column::ReadAt)).is_null())
+                .to_owned(),
+        );
+        let resultat = db.execute(&marquage).await?;
+        let marquees = resultat.rows_affected();
+        total = total.saturating_add(marquees);
+        if marquees < LOT_MARQUAGE {
+            break;
+        }
+    }
+    Ok(total)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{EntryFilter, EntryItem, get_entry, list_entries};
+    use super::{
+        EntryFilter, EntryItem, EntryStateChange, get_entry, list_entries, mark_all_read, set_entry_state,
+    };
     use crate::feeds::config::{FeedsLimits, FeedsService};
     use crate::feeds::entity::{entry, feed, state, subscription};
     use crate::feeds::error::FeedsFailure;
@@ -250,11 +405,14 @@ mod tests {
     use async_trait::async_trait;
     use sea_orm::ActiveModelTrait as _;
     use sea_orm::ActiveValue::{NotSet, Set};
+    use sea_orm::ColumnTrait as _;
     use sea_orm::ConnectOptions;
     use sea_orm::Database;
     use sea_orm::DatabaseConnection;
     use sea_orm::EntityTrait as _;
+    use sea_orm::ExprTrait as _;
     use sea_orm::PaginatorTrait as _;
+    use sea_orm::QueryFilter as _;
     use sea_orm_migration::MigratorTrait as _;
     use std::net::{IpAddr, Ipv4Addr};
     use std::sync::Arc;
@@ -384,6 +542,19 @@ mod tests {
             .count(db)
             .await
             .expect("le comptage des états réussit")
+    }
+
+    /// Relecture directe de la ligne d'état de (`user_id`, entrée) — `None` si aucune ligne.
+    async fn relire_etat(db: &DatabaseConnection, user_id: i32, entree_id: i64) -> Option<state::Model> {
+        state::Entity::find()
+            .filter(
+                state::Column::UserId
+                    .eq(user_id)
+                    .and(state::Column::EntryId.eq(entree_id)),
+            )
+            .one(db)
+            .await
+            .expect("la relecture de l'état réussit")
     }
 
     /// Résolveur de test inutile ici : `fetch` n'est jamais appelé par la lecture.
@@ -567,13 +738,13 @@ mod tests {
         assert_eq!(page.per_page, 2);
     }
 
-    // ── Scenario « une entrée étrangère n'existe pas » (moitié lecture) ──────────────
+    // ── Scenario « une entrée étrangère n'existe pas » (les deux moitiés) ────────────
 
-    /// La moitié `get_entry` du Scenario : une entrée d'un flux suivi par `ben` seul et un
-    /// identifiant absent rendent tous deux `003`, sans distinction, et la lecture n'écrit
-    /// aucune ligne d'état. La moitié `set_entry_state` sera faite en case F13.
+    /// Une entrée d'un flux suivi par `ben` seul et un identifiant absent rendent tous deux
+    /// `003`, sans distinction, en lecture comme en écriture, et aucune ligne d'état n'est
+    /// écrite sur ce chemin.
     #[tokio::test]
-    async fn scenario_une_entree_etrangere_n_existe_pas_en_lecture() {
+    async fn scenario_une_entree_etrangere_n_existe_pas() {
         let db = base().await;
         let ana = utilisateur(&db, "ana").await;
         let ben = utilisateur(&db, "ben").await;
@@ -591,12 +762,28 @@ mod tests {
             .expect_err("un identifiant absent rend le même refus, sans distinction");
         assert_eq!(code(&refus), "MRD-FEEDS-003", "{refus}");
 
+        let refus = set_entry_state(
+            &service,
+            ana,
+            e.id,
+            EntryStateChange {
+                read: Some(true),
+                liked: Some(true),
+            },
+        )
+        .await
+        .expect_err("marquer une entrée d'un flux non suivi n'existe pas pour ana");
+        assert_eq!(code(&refus), "MRD-FEEDS-003", "{refus}");
+        let refus = set_entry_state(&service, ana, 999_999, EntryStateChange::default())
+            .await
+            .expect_err("marquer un identifiant absent rend le même refus, sans distinction");
+        assert_eq!(code(&refus), "MRD-FEEDS-003", "{refus}");
+
         assert_eq!(
             compter_etats(&db).await,
             0,
-            "la lecture n'écrit aucune ligne d'état"
+            "ni la lecture ni l'écriture sur une entrée étrangère n'écrivent de ligne d'état"
         );
-        // set_entry_state sur ces mêmes entrées : case F13 de ./entries.sdd.
     }
 
     // ── Scenario « le détail porte le contenu et l'état de l'appelant » ──────────────
@@ -648,5 +835,201 @@ mod tests {
             rendu.get("entry").is_none(),
             "rien n'est niché sous entry : {rendu}"
         );
+    }
+
+    // ── Scenario « chaque drapeau vit sa vie » ───────────────────────────────────────
+
+    /// Une entrée sans état : `ana` la marque lue deux fois (relecture entre les deux), puis
+    /// aimée, puis non lue, puis un changement vide. La seconde marque lue ne réécrit pas la
+    /// date ; l'amour ne touche pas `read_at` ; `Some(false)` efface `read_at` en conservant
+    /// `liked_at` ; le changement vide ne modifie rien.
+    #[tokio::test]
+    async fn scenario_chaque_drapeau_vit_sa_vie() {
+        let db = base().await;
+        let ana = utilisateur(&db, "ana").await;
+        let flux = inserer_flux(&db, "https://exemple.org/drapeaux.xml").await;
+        abonner(&db, ana, flux.id).await;
+        let e = inserer_entree(&db, flux.id, "e-drapeaux", None).await;
+        let service = service(db.clone());
+
+        // première marque lue : read_at posé, liked_at absent.
+        set_entry_state(
+            &service,
+            ana,
+            e.id,
+            EntryStateChange {
+                read: Some(true),
+                liked: None,
+            },
+        )
+        .await
+        .expect("ana marque lue une entrée de son flux");
+        let premier = relire_etat(&db, ana, e.id)
+            .await
+            .expect("la marque a créé la ligne d'état");
+        let date_lue = premier.read_at.expect("read_at est posé");
+        assert!(premier.liked_at.is_none(), "liked_at reste absent");
+
+        // relecture, puis seconde marque lue : read_at inchangé, pas réécrit.
+        let relue = get_entry(&service, ana, e.id)
+            .await
+            .expect("ana relit son entrée");
+        assert_eq!(
+            relue.entry.read_at,
+            Some(date_lue),
+            "relecture avant le second appel"
+        );
+        set_entry_state(
+            &service,
+            ana,
+            e.id,
+            EntryStateChange {
+                read: Some(true),
+                liked: None,
+            },
+        )
+        .await
+        .expect("la seconde marque lue réussit");
+        let relu = relire_etat(&db, ana, e.id)
+            .await
+            .expect("la ligne d'état est toujours là");
+        assert_eq!(
+            relu.read_at,
+            Some(date_lue),
+            "Some(true) ne réécrit pas une date existante"
+        );
+
+        // puis aimée : liked_at posé, read_at intact.
+        set_entry_state(
+            &service,
+            ana,
+            e.id,
+            EntryStateChange {
+                read: None,
+                liked: Some(true),
+            },
+        )
+        .await
+        .expect("ana aime son entrée");
+        let relu = relire_etat(&db, ana, e.id)
+            .await
+            .expect("la ligne d'état est toujours là");
+        let date_aimee = relu.liked_at.expect("liked_at est posé");
+        assert_eq!(relu.read_at, Some(date_lue), "None ne touche pas read_at");
+
+        // puis non lue : read_at effacé, liked_at CONSERVÉ.
+        set_entry_state(
+            &service,
+            ana,
+            e.id,
+            EntryStateChange {
+                read: Some(false),
+                liked: None,
+            },
+        )
+        .await
+        .expect("ana retire la lecture");
+        let relu = relire_etat(&db, ana, e.id)
+            .await
+            .expect("la ligne d'état est toujours là");
+        assert_eq!(relu.read_at, None, "Some(false) efface read_at");
+        assert_eq!(relu.liked_at, Some(date_aimee), "liked_at est conservé");
+
+        // changement vide : rien ne bouge.
+        set_entry_state(&service, ana, e.id, EntryStateChange::default())
+            .await
+            .expect("un changement vide réussit");
+        let relu = relire_etat(&db, ana, e.id)
+            .await
+            .expect("la ligne d'état est toujours là");
+        assert_eq!(relu.read_at, None, "le changement vide n'efface rien");
+        assert_eq!(
+            relu.liked_at,
+            Some(date_aimee),
+            "le changement vide ne réécrit rien"
+        );
+    }
+
+    // ── Scenario « tout marquer respecte la borne et les abonnements » ───────────────
+
+    /// Des entrées vues jusqu'à `N` dans deux flux d'`ana`, une plus récente (`id > N`), une
+    /// du flux de `ben` (`id <= N`) : `mark_all_read(None, N)` ne lit que les anciennes
+    /// d'`ana` et rend leur nombre ; la borne et l'abonnement bornent l'UPDATE ; `mark_all_read`
+    /// sur un flux non suivi rend zéro, sans erreur.
+    #[tokio::test]
+    async fn scenario_tout_marquer_respecte_la_borne_et_les_abonnements() {
+        let db = base().await;
+        let ana = utilisateur(&db, "ana").await;
+        let ben = utilisateur(&db, "ben").await;
+        let flux_ana_1 = inserer_flux(&db, "https://exemple.org/borne-1.xml").await;
+        let flux_ana_2 = inserer_flux(&db, "https://exemple.org/borne-2.xml").await;
+        let flux_ben = inserer_flux(&db, "https://exemple.org/borne-ben.xml").await;
+        abonner(&db, ana, flux_ana_1.id).await;
+        abonner(&db, ana, flux_ana_2.id).await;
+        abonner(&db, ben, flux_ben.id).await;
+        let a1 = inserer_entree(&db, flux_ana_1.id, "a1", None).await;
+        let a2 = inserer_entree(&db, flux_ana_1.id, "a2", None).await;
+        let b1 = inserer_entree(&db, flux_ben.id, "b1", None).await;
+        let a3 = inserer_entree(&db, flux_ana_2.id, "a3", None).await;
+        let n = a3.id;
+        let a4 = inserer_entree(&db, flux_ana_1.id, "a4", None).await;
+        assert!(b1.id <= n && a4.id > n, "les ids incrémentés posent la borne");
+        let service = service(db.clone());
+
+        let marquées = mark_all_read(&service, ana, None, n)
+            .await
+            .expect("ana marque tout jusqu'à N");
+        assert_eq!(marquées, 3, "ses trois anciennes, ni plus ni moins");
+        for entree in [a1.id, a2.id, a3.id] {
+            let relu = relire_etat(&db, ana, entree)
+                .await
+                .expect("les anciennes ont une ligne d'état");
+            assert!(relu.read_at.is_some(), "l'entrée {entree} est lue");
+        }
+        assert!(
+            relire_etat(&db, ana, a4.id).await.is_none(),
+            "la plus récente que la borne reste non lue, sans ligne d'état"
+        );
+        assert!(
+            relire_etat(&db, ana, b1.id).await.is_none(),
+            "l'entrée du flux de ben n'est pas à ana : aucune ligne"
+        );
+        assert!(
+            relire_etat(&db, ben, b1.id).await.is_none(),
+            "le marquage d'ana n'écrit rien pour ben"
+        );
+
+        let marquées = mark_all_read(&service, ana, Some(flux_ben.id), n)
+            .await
+            .expect("un flux non suivi marque zéro, sans erreur");
+        assert_eq!(marquées, 0, "un feed_id non suivi ne marqua jamais");
+    }
+
+    // ── Scenario « un grand retard se marque en entier » ─────────────────────────────
+
+    /// 1 201 entrées non lues dans le flux d'`ana` : `mark_all_read` les marque toutes, par
+    /// lots de 500 au plus — le nombre rendu, supérieur à un lot, prouve que la boucle de
+    /// lots épuise la sélection sans jamais charger les entrées en mémoire.
+    #[tokio::test]
+    async fn scenario_un_grand_retard_se_marque_en_entier() {
+        let db = base().await;
+        let ana = utilisateur(&db, "ana").await;
+        let flux = inserer_flux(&db, "https://exemple.org/retard.xml").await;
+        abonner(&db, ana, flux.id).await;
+        let mut derniere = None;
+        for index in 1..=1_201 {
+            derniere = Some(inserer_entree(&db, flux.id, &format!("r{index}"), None).await);
+        }
+        let up_to = derniere.expect("la dernière entrée du retard s'insère").id;
+        let service = service(db.clone());
+
+        let marquées = mark_all_read(&service, ana, None, up_to)
+            .await
+            .expect("le grand retard se marque d'un coup");
+        assert_eq!(
+            marquées, 1_201,
+            "les 1 201 sont marquées : au-delà d'un lot de 500, la boucle de lots mord"
+        );
+        assert_eq!(compter_etats(&db).await, 1_201, "une ligne d'état lue par entrée");
     }
 }
