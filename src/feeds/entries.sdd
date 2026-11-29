@@ -38,7 +38,9 @@ Depends on:
   ./entity.sdd, ./config.sdd, ./error.sdd, /src/query.sdd, @sea_orm, @chrono, @serde.
 
 Tasks:
-  [ ] Lot 2, case F12 : lecture — tests d'abord (`Scenario` de liste, de détail et d'accès), puis `list_entries` et `get_entry` ; déclarer `pub mod entries;` dans ./mod.rs.
+  [x] Lot 2, case F12 : lecture — tests d'abord (`Scenario` de liste, de détail et d'accès), puis `list_entries` et `get_entry` ; déclarer `pub mod entries;` dans ./mod.rs.
+    Validé 2026-11-29 (synthèse validator PASS : @EntryItem sans @content, @EntryDetail aplati @flatten prouvé en @JSON réel (@content/@id à la racine), @EXISTS abonnements corrélé dans la sélection même, @id @décroissant, filtres cumulatifs @EN @BASE, @total_items = sélection (@5≠@7 testé), page vide pour flux non suivi ; @003 sans distinction sur le @MÊME chemin ; états de l'@APPELANT — lu par @ben ⇒ @read_at @None pour @ana ; @Must not tenu — @LIMIT/@OFFSET borné page + @IN ≤ @per_page, pas de rechargement mémoire ; @F13 absent (grep) ; les quatre @Scenario nommément verts sur @feeds et @--all-features ; batterie ciblée + fmt + @specdd lint rc 0).
+    [?] Le validator : @get_entry fait deux requêtes (entrée puis état) là où un @LEFT @JOIN en ferait une — la spec est muette sur le nombre de requêtes, conforme ; à arbitrer seulement si la perf devient un sujet. Le [!] TDD de l'implementer (test @3 vert sur le @stub @003) est soldé par le corpus : le test @4 réussit un @get_entry registre, un @003 inconditionnel le ferait rougir — les deux verrouillent la règle d'accès dans les deux sens.
   [ ] Lot 2, case F13 : état — tests d'abord (`Scenario` de marquage), puis `set_entry_state` et `mark_all_read`.
 
 Done when:

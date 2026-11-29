@@ -13,6 +13,10 @@ pub mod audience;
 /// Aucune cellule globale, aucune requête à la construction.
 pub mod config;
 pub mod entity;
+/// Lecture des entrées et de leur état personnel (`./entries.sdd`, case F12) : liste suivie
+/// des abonnements et filtres en base, détail avec le contenu et l'état de l'appelant.
+/// L'écriture de l'état (`set_entry_state`, `mark_all_read`) relève de la case F13.
+pub mod entries;
 pub mod error;
 /// Récupération HTTP sous garde réseau (`./fetch.sdd`, case F6) : la seule sortie réseau du
 /// module. Module privé ; ses items `pub(crate)` restent atteignables par les enfants de
