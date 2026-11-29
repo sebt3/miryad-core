@@ -6,6 +6,7 @@ pub mod migration;
 pub mod provider;
 pub mod reconcile;
 pub mod source;
+pub mod step;
 pub(crate) mod target;
 #[cfg(test)]
 pub(crate) mod test_support;

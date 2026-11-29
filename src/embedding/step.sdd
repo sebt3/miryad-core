@@ -32,7 +32,17 @@ Depends on:
   ./reconcile.sdd, ./config.sdd, /src/workflow/step.sdd, ../triggers/config.sdd, /src/users/user.sdd, @async_trait, @serde_json.
 
 Tasks:
-  [ ] Lot 3, case E11 : tests d'abord (un par `Scenario`), puis ./step.rs ; déclarer `pub mod step;` dans ./mod.rs.
+  [x] Lot 3, case E11 : tests d'abord (un par `Scenario`), puis ./step.rs ; déclarer `pub mod step;` dans ./mod.rs.
+      Validé 2026-11-29 (synthèse validator PASS : quatre tests joués sur `embedding`
+      et `--all-features` ; refus du run d'utilisateur sans aucune requête, rapport
+      aux six compteurs, panne retentable à message fixe sans le texte de la base,
+      liaison `None`/décrite/`InvalidRegistration` à 5 dans les deux cas ; garde
+      `SYSTEM_SUBJECT` avant tout appel, `Db` retentable et `Invalid` non retentable,
+      zéro `allow` résiduel dans la page).
+      [?] La branche de repli de sérialisation du rapport (message fixe non
+          retentable) n'est pas dans le contrat — patron repris de `feeds_poll`,
+          atteignable seulement si le rapport ne sérialise plus. Choix provisoire :
+          défensif hors spec, comme chez les pairs.
 
 Done when:
   Les `Scenario` sont verts sur `embedding` et `--all-features`.
