@@ -29,7 +29,10 @@ Depends on:
   ./source.sdd, ./error.sdd, @sea_orm, @async_trait.
 
 Tasks:
-  [ ] Lot 3, case E7 : tests d'abord (SQLite mémoire, entité de test), puis ./target.rs ; déclarer `pub(crate) mod target;` dans ./mod.rs.
+  [x] Lot 3, case E7 : tests d'abord (SQLite mémoire, entité de test), puis ./target.rs ; déclarer `pub(crate) mod target;` dans ./mod.rs.
+    Validé 2026-11-29 (synthèse validator PASS : @texts lit @PAR @L'ENTITÉ (@E::find().@filter(@is_in).@all), texte rendu par @E::embedding_text y compris surcharge vérifiée en test, @i32::@try_from avant @IN, ordre indifférent, @MockDatabase journal vide prouvant l'absence de requête ; trois @tests un par @Scenario, entités locales autonomes ; @PhantomData(@fn() -> E) sans borne de plus ; trois @allow(@dead_code) citant @E9/@E12/@E17 vérifiés aux specs citées ; @target.rs sans @tracing ni écriture ; batterie ciblée rc @0 partout).
+    [?] Une liste non vide mais entièrement hors plage @i32 ne fait pas non plus de requête — comportement actuel cohérent avec « omis », hors @Scenario ; le @validator propose de le figer d'une phrase au @Must à @E17. Choix provisoire : court-circuit conservateur, sans @IN ().
+    [?] Clé de ligne non @Int omise silencieusement : @inatteignable par les @bounds de @RestEntity (@ValueType = @i32), bras défensif sans @unreachable! (@harnais). Choix provisoire : conserver.
 
 Done when:
   Les `Scenario` sont verts sur `embedding` et `--all-features`.

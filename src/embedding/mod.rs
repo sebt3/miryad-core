@@ -4,5 +4,6 @@ pub mod lymaille_provider;
 pub mod migration;
 pub mod provider;
 pub mod source;
+pub(crate) mod target;
 #[cfg(test)]
 pub(crate) mod test_support;
