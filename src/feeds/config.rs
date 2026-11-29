@@ -48,9 +48,6 @@ impl Default for FeedsLimits {
 /// Le service du module flux (`./config.sdd`) : la base, le récupérateur gardé et les bornes.
 /// Construit une fois par l'hôte, `Clone` ; passe à toutes les surfaces.
 #[derive(Clone)]
-// allow(dead_code) — champs lus par les appelants à venir : ./subscriptions.sdd (case F11)
-// lit `db`, ./ingest.sdd (case F10) lit `fetcher` ; `./config.sdd`, References.
-#[allow(dead_code)]
 pub struct FeedsService {
     db: DatabaseConnection,
     fetcher: Fetcher,
@@ -105,21 +102,16 @@ impl FeedsService {
     }
 
     /// La base du service.
-    // allow(dead_code) — appelants à venir : ./subscriptions.sdd et ./ingest.sdd (cases
-    // F10/F11) et le poll (case F14) lisent ces accesseurs ; `./config.sdd`, References.
-    #[allow(dead_code)]
     pub(crate) fn db(&self) -> &DatabaseConnection {
         &self.db
     }
 
     /// Le récupérateur gardé du service.
-    #[allow(dead_code)]
     pub(crate) fn fetcher(&self) -> &Fetcher {
         &self.fetcher
     }
 
     /// Les bornes du service.
-    #[allow(dead_code)]
     pub(crate) fn limits(&self) -> FeedsLimits {
         self.limits
     }

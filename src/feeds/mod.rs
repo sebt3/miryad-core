@@ -17,30 +17,34 @@ pub mod error;
 /// Récupération HTTP sous garde réseau (`./fetch.sdd`, case F6) : la seule sortie réseau du
 /// module. Module privé ; ses items `pub(crate)` restent atteignables par les enfants de
 /// `feeds` (`ingest`, case F10 ; step de poll, case F14).
-// allow(dead_code) — appelants : ./ingest.rs (case F10) et le step de poll (case F14),
-// casiers ultérieurs du lot ; ./fetch.rs n'a pas d'appelant avant eux (`./fetch.sdd`, Tasks).
+// allow(dead_code) — retiré par F20 (`./mod.sdd`, Tasks). Appelants actuels :
+// ./subscriptions.rs (case F11, `Fetcher::fetch` et `FetchOutcome`) et ./config.rs (le
+// `Fetcher`, le `Resolver` et le `SystemResolver`) ; le step de poll (case F14) atteindra
+// aussi le module (`./fetch.sdd`, Tasks).
 #[allow(dead_code)]
 mod fetch;
 /// Écriture dédupliquée des entrées (`./ingest.sdd`, case F10) : la seule écriture de la table
 /// des entrées, insertions en ordre inverse du document, `ON CONFLICT (feed_id, identity) DO
 /// NOTHING`. Module privé ; ses appelants sont ./subscriptions.rs (case F11) et le step de
 /// poll (case F14).
-// allow(dead_code) — appelants : ./subscriptions.rs (case F11) et le step de poll (case F14),
-// casiers ultérieurs du lot ; ./ingest.rs n'a pas d'appelant avant eux (`./ingest.sdd`, Tasks).
-#[allow(dead_code)]
 mod ingest;
 /// Migration interne du module (`./migration.sdd`), à assembler par `/src/migration/mod.rs`
 /// (case F3). Jamais `pub`.
 pub(crate) mod migration;
 /// Analyse des documents de flux (`./parse.sdd`, case F7) : octets bruts vers entrées bornées,
-/// assainies, à identité stable. Module privé ; son appelant est `./ingest.rs` (case F10).
-// allow(dead_code) — appelant : ./ingest.rs (case F10), casier ultérieur du lot ;
-// ./parse.rs n'a pas d'appelant avant lui (`./parse.sdd`, Tasks).
+/// assainies, à identité stable. Module privé ; ses appelants sont `./subscriptions.rs`
+/// (case F11) et `./ingest.rs` (case F10).
+// allow(dead_code) — retiré par F20 (`./mod.sdd`, Tasks). Appelants actuels :
+// ./subscriptions.rs (case F11, `parse_feed` et `ParsedFeed`) et ./ingest.rs (case F10,
+// `ParsedEntry`) (`./parse.sdd`, Tasks).
 #[allow(dead_code)]
 mod parse;
 /// Règles pures de la garde réseau (`./policy.sdd`, case F5) : URL, adresses, plafonds,
 /// environnement. Appliquées par `./fetch.rs` (case F6).
 pub mod policy;
+/// Vie des abonnements et des flux (`./subscriptions.sdd`, case F11) : s'abonner, se
+/// désabonner, lister — plafond double-vérifié, verrous ordonnés, création hors transaction.
+pub mod subscriptions;
 
 // ./mod.sdd `Exposes` : ré-export consommé par `/src/migration/mod.rs` depuis le clos de la
 // case d'assemblage (`/src/migration/mod.sdd`, amendement 2026-11-27).
