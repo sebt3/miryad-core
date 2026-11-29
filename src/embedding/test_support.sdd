@@ -29,7 +29,10 @@ Depends on:
   ./provider.sdd, @sea_orm, @rand, @tokio.
 
 Tasks:
-  [ ] Lot 3, case E5 : tests d'abord (un par `Scenario` ; le premier dans `mod banc_pg`), puis ./test_support.rs ; déclarer `#[cfg(test)] pub(crate) mod test_support;` dans ./mod.rs. Jouer le scénario `banc_pg` sur le banc avant de cocher : sans PostgreSQL joignable, `[!]`.
+  [x] Lot 3, case E5 : tests d'abord (un par `Scenario` ; le premier dans `mod banc_pg`), puis ./test_support.rs ; déclarer `#[cfg(test)] pub(crate) mod test_support;` dans ./mod.rs. Jouer le scénario `banc_pg` sur le banc avant de cocher : sans PostgreSQL joignable, `[!]`.
+    Validé 2026-11-29 (synthèse validator PASS : @banc rejoué par le @validator — @la_base_de_test_connait_le_type_vector @1 @passed rc @0 ; @search_path @"<schéma>,public" à la virgule sans espace vérifié au @source @sea-orm ; @panic fixe nommant @MIRYAD_TEST_PG_URL, @grep aucune @URL dans le fichier, épurage scrub aux échecs d'étapes ; aucun @CREATE @EXTENSION au fichier ni aux tests ; @mod @banc_pg et @ignore exacts au contrat ; @test @1 prouve création/@présence-au-schéma/@invisibilité-seconde-base par deux voies ; @test @2 prouve signal, attente porte fermée, @Rejected, déterminisme par rejeu, lots enregistrés — race @Notify/@atomic fermé ; batterie ciblée @fmt + @tests @embedding/@all-features + clippy @embedding @-D @warnings + @specdd @lint rc @0).
+    [?] @async_trait est utilisé en dur par le fichier mais absent du @Depends on de la présente spec (il vient par @./provider.sdd) — le @validator recommande l'amendement @Depends on à la prochaine passe spec. Choix provisoire : utiliser tel quel, dépendance directe déjà au graphe.
+    [?] Les schémas @t_* créés par @pg_db restent sur la base (patron @dashboards/migration.rs, « la base est jetable ») — le @validator propose de l'acter dans le @Must plutôt que de le laisser en référence implicite ; netteoyage en fin de test sinon. Choix provisoire : comportement actuel, sans nettoyage.
 
 Done when:
   Les `Scenario` sont verts sur `embedding` et `--all-features`, scénario `banc_pg` joué.

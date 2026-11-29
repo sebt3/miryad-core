@@ -3,3 +3,5 @@ pub mod error;
 pub mod lymaille_provider;
 pub mod provider;
 pub mod source;
+#[cfg(test)]
+pub(crate) mod test_support;
