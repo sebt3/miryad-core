@@ -73,7 +73,9 @@ pub async fn poll_due(service: &FeedsService) -> Result<PollReport, FeedsFailure
 ///
 /// [`FeedsError::NotConfigured`] (`MRD-FEEDS-005`) si `FEED_ENTRY_CREATED` n'est pas déclaré
 /// dans le registre porté par `events` ; tout `DbErr` nu par [`FeedsFailure::Db`] — un `DbErr`
-/// interrompt l'appel, le flux en cours restant réservé jusqu'à l'expiration du bail.
+/// interrompt l'appel. Celui de la transaction de succès a au préalable espacé le flux comme
+/// un échec (amendement 2026-11-29, `OI-9`) ; les autres le laissent réservé jusqu'à
+/// l'expiration du bail.
 pub(crate) async fn poll_due_avec(
     service: &FeedsService,
     events: &EventsConfig,
@@ -190,6 +192,22 @@ async fn traiter_flux(
                 }
                 Err(defaut) => {
                     rollback(tx).await;
+                    // Amendement 2026-11-29 (`OI-9`, ./poll.sdd `Must`) : un `DbErr` de la
+                    // transaction de succès (verrou, `store_entries`, écriture d'un événement
+                    // ou du flux) espace le flux comme un échec de récupération, hors transaction
+                    // et au mieux — l'échec de cette écriture est tracé et ignoré — puis
+                    // l'erreur d'origine remonte et interrompt l'appel comme avant. Un refus
+                    // d'émission devenu `NotConfigured` (`005`) ne tient pas au flux : il
+                    // n'espace rien.
+                    if matches!(defaut, FeedsFailure::Db(_))
+                        && let Err(_defaut_recul) = echec(db, flux, now, bornes).await
+                    {
+                        tracing::warn!(
+                            feed_id = flux.id,
+                            code = "MRD-FEEDS-002",
+                            "feeds poll: backoff after success transaction failure failed"
+                        );
+                    }
                     Err(defaut)
                 }
             }
@@ -1234,6 +1252,205 @@ mod tests {
         assert!(
             entrees_du_flux(&db, flux.id).await.is_empty(),
             "aucune entrée écrite"
+        );
+        assert_eq!(compter_evenements(&db).await, 0, "aucun événement écrit");
+    }
+
+    // ── Scenario « une entrée que la base refuse espace son flux » ────────────────────
+
+    /// Titre d'entrée que le déclencheur SQLite refuse (case C3, `OI-9`) : le choix est
+    /// arbitraire, seul compte qu'aucune autre entrée du banc ne le porte.
+    const TITRE_REFUSE: &str = "Entrée refusée par le banc";
+
+    /// Document Atom d'une seule entrée portant le titre refusé (identité `ko-1`).
+    fn doc_refuse() -> String {
+        format!(
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?><feed xmlns=\"http://www.w3.org/2005/Atom\"><title>Flux ko</title><updated>2026-11-01T10:00:00Z</updated><entry><title>{TITRE_REFUSE}</title><id>ko-1</id><link href=\"https://exemple.org/ko-1\"/><updated>2026-11-01T11:00:00Z</updated></entry></feed>"
+        )
+    }
+
+    /// Déclencheur SQLite `RAISE(ABORT)` sur la table des entrées migrée (panne provoquée de
+    /// la case C3) : tout `INSERT` d'une entrée portant ce titre avorte la requête — donc la
+    /// transaction de succès du poll — d'un `DbErr`.
+    async fn declencheur_refus(db: &DatabaseConnection, titre: &str) {
+        db.execute_unprepared(&format!(
+            "CREATE TRIGGER miryad_test_refus_entree BEFORE INSERT ON miryad_feeds_entries \
+             FOR EACH ROW WHEN NEW.title = '{titre}' \
+             BEGIN SELECT RAISE(ABORT, 'entrée refusée par le banc'); END"
+        ))
+        .await
+        .expect("le déclencheur SQLite se pose sur la table des entrées");
+    }
+
+    /// Case C3 (`OI-9`, ./poll.sdd `Must` amendé 2026-11-29). Deux flux échus, la base refusant
+    /// par déclencheur l'écriture d'une entrée du premier : le premier appel rend le `DbErr` nu
+    /// et interrompt l'appel — mais **espace** le flux comme un échec, hors transaction et au
+    /// mieux : `last_fetched_at` à `now`, `failure_count` 1, échéance au recul `900 × 2^1`
+    /// (au-delà du bail de 600 s), transaction annulée donc aucune entrée nouvelle. Le second
+    /// appel au même instant lit l'autre flux et **ne revisite pas** le premier — morsure de
+    /// l'interruption : sans le recul, l'échéance serait restée à celle du bail et le flux
+    /// reviendrait dans le lot.
+    #[tokio::test]
+    async fn scenario_une_entree_que_la_base_refuse_espace_son_flux() {
+        let script: FacteurReponse = Arc::new(|chemin, _tete| {
+            if chemin == "/ko.xml" {
+                Some(reponse_atomique(doc_refuse().as_bytes()))
+            } else {
+                let suffixe = chemin.trim_start_matches('/').trim_end_matches(".xml");
+                Some(reponse_atomique(
+                    atome(&format!("Flux {suffixe}"), suffixe, 2).as_bytes(),
+                ))
+            }
+        });
+        let (port, recues) = ecouteur_script(script).await;
+        let db = base().await;
+        declencheur_refus(&db, TITRE_REFUSE).await;
+        let maintenant = t0();
+        let ko = inserer_flux(
+            &db,
+            &format!("http://localhost:{port}/ko.xml"),
+            maintenant,
+            0,
+            None,
+            None,
+        )
+        .await;
+        let sain = inserer_flux(
+            &db,
+            &format!("http://localhost:{port}/sain.xml"),
+            maintenant,
+            0,
+            None,
+            None,
+        )
+        .await;
+        let service = service(db.clone(), FeedsLimits::default());
+        let events = config_evenements();
+
+        let refus = poll_due_avec(&service, &events, maintenant)
+            .await
+            .expect_err("l'entrée refusée par la base fait remonter le DbErr et interrompt l'appel");
+        assert!(
+            matches!(refus, FeedsFailure::Db(_)),
+            "le refus de la base remonte nu, sans code MRD-FEEDS : {refus}"
+        );
+        assert_eq!(
+            uris(&recues),
+            vec!["/ko.xml".to_string()],
+            "l'appel est interrompu : le second flux n'est pas lu au premier tour"
+        );
+
+        let ko1 = recharger_flux(&db, ko.id).await;
+        assert_eq!(
+            ko1.failure_count, 1,
+            "le DbErr de la transaction de succès espace le flux comme un échec"
+        );
+        assert_eq!(ko1.last_fetched_at, Some(maintenant), "date de lecture posée");
+        assert_eq!(
+            ko1.next_fetch_at,
+            apres(maintenant, 1_800),
+            "échéance au recul 900 × 2^1, et non au bail de 600 s"
+        );
+        assert_eq!(ko1.last_success_at, None, "aucun succès depuis");
+        assert!(
+            entrees_du_flux(&db, ko.id).await.is_empty(),
+            "transaction annulée : aucune entrée nouvelle"
+        );
+
+        let tour2 = poll_due_avec(&service, &events, maintenant)
+            .await
+            .expect("le second tour au même instant réussit");
+        assert_eq!(
+            tour2.claimed, 1,
+            "seul l'autre flux est échu : le recul du premier est au-delà de now"
+        );
+        assert_eq!(tour2.fetched, 1, "l'autre flux est lu");
+        assert_eq!(
+            uris(&recues).get(1).map(String::as_str),
+            Some("/sain.xml"),
+            "le second appel lit l'autre flux"
+        );
+        assert_eq!(
+            uris(&recues).iter().filter(|u| *u == "/ko.xml").count(),
+            1,
+            "le premier flux n'est pas revisité : {:?}",
+            uris(&recues)
+        );
+        assert_eq!(
+            recharger_flux(&db, sain.id).await.last_success_at,
+            Some(maintenant)
+        );
+    }
+
+    /// Case C3 (`OI-9`), l'autre versant du contrat amendé : un refus d'émission devenu
+    /// `NotConfigured` (`005`) **n'espace rien** — il ne tient pas au flux. Une configuration
+    /// qui déclare le type (la porte du `005` est passée) mais borne la charge utile à un octet
+    /// fait refuser `emit_once_avec` (`PayloadInvalid` mappé en `005`) au deuxième tour : le
+    /// refus remonte, la transaction est annulée, et le flux reste à l'échéance de sa
+    /// réservation (bail 600 s), compteur à 0 — aucun recul.
+    #[tokio::test]
+    async fn refus_emission_devenu_notconfigured_n_espace_rien() {
+        let nombre = Arc::new(Mutex::new(1usize));
+        let script_nombre = Arc::clone(&nombre);
+        let script: FacteurReponse = Arc::new(move |chemin, _tete| {
+            let suffixe = chemin.trim_start_matches('/').trim_end_matches(".xml");
+            let rendu = *script_nombre.lock().expect("verrou de test");
+            Some(reponse_atomique(
+                atome(&format!("Flux {suffixe}"), suffixe, rendu).as_bytes(),
+            ))
+        });
+        let (port, _recues) = ecouteur_script(script).await;
+        let db = base().await;
+        let maintenant = t0();
+        let flux = inserer_flux(
+            &db,
+            &format!("http://localhost:{port}/p.xml"),
+            maintenant,
+            0,
+            None,
+            None,
+        )
+        .await;
+        let service = service(db.clone(), FeedsLimits::default());
+        let events = config_evenements();
+
+        // Premier succès : le flux a un `last_success_at`, l'émission devient possible au tour
+        // suivant, où une entrée nouvelle arrive.
+        let tour1 = poll_due_avec(&service, &events, maintenant)
+            .await
+            .expect("le premier tour réussit");
+        assert_eq!(tour1.new_entries, 1, "l'entrée initiale est écrite");
+        *nombre.lock().expect("verrou de test") = 2;
+
+        let tour2_instant = apres(maintenant, 900);
+        let events_bornee = config_evenements().with_limits(crate::events::config::EventLimits {
+            max_payload_bytes: 1,
+            ..Default::default()
+        });
+        let refus = poll_due_avec(&service, &events_bornee, tour2_instant)
+            .await
+            .expect_err("une charge utile hors borne fait refuser l'émission : l'appel est interrompu");
+        assert_eq!(code(&refus), "MRD-FEEDS-005", "{refus}");
+
+        let relu = recharger_flux(&db, flux.id).await;
+        assert_eq!(
+            relu.failure_count, 0,
+            "un refus d'émission n'espace rien : compteur à 0"
+        );
+        assert_eq!(
+            relu.next_fetch_at,
+            apres(tour2_instant, 600),
+            "laissé à l'échéance de sa réservation (bail 600 s), sans recul"
+        );
+        assert_eq!(
+            relu.last_fetched_at,
+            Some(maintenant),
+            "la date de lecture du succès précédent est intacte"
+        );
+        assert_eq!(
+            entrees_du_flux(&db, flux.id).await.len(),
+            1,
+            "transaction annulée : l'entrée nouvelle n'est pas écrite"
         );
         assert_eq!(compter_evenements(&db).await, 0, "aucun événement écrit");
     }
