@@ -1,3 +1,4 @@
+pub mod config;
 pub mod error;
 #[cfg(feature = "lymaille")]
 pub mod lymaille_provider;
