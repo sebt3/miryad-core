@@ -21,9 +21,9 @@ use sea_orm_migration::prelude::*;
 const NAME: &str = "m20261130_000001_add_feed_entry_embedding";
 
 /// Migrations du module à assembler par l'hôte (`/src/migration/mod.sdd`, case V3, en toute fin
-/// de liste) : une seule entrée.
+/// de liste) : une seule entrée. Consommé hors `cfg(test)` par `/src/migration/mod.rs` via le
+/// ré-export `vector_migrations` de ./mod.rs (case V3 close).
 #[must_use]
-#[allow(dead_code)] // case V3 (./vector_migration.sdd) : consommé par /src/migration/mod.rs via le ré-export `vector_migrations`
 pub(crate) fn migrations() -> Vec<Box<dyn sea_orm_migration::MigrationTrait>> {
     vec![Box::new(Migration)]
 }

@@ -88,6 +88,17 @@ impl sea_orm_migration::MigratorTrait for Migrator {
         #[cfg(feature = "feeds")]
         let migrations: Vec<Box<dyn sea_orm_migration::MigrationTrait>> =
             migrations.into_iter().chain(crate::feeds::migrations()).collect();
+        // Amendement 2026-11-29 (`feeds` et `embedding`, case V3 du lot 3) : toute fin de liste,
+        // après l'entrée `feeds` (`m20261129_000001_create_feeds`), jamais avant une entrée
+        // existante. L'une des deux features seule n'ajoute rien — le garde est la conjunction
+        // des deux ; le ré-export `vector_migrations` de `crate::feeds` n'existe que sous
+        // `embedding` (`../feeds/vector_migration.sdd`, une entrée :
+        // `m20261130_000001_add_feed_entry_embedding`).
+        #[cfg(all(feature = "feeds", feature = "embedding"))]
+        let migrations: Vec<Box<dyn sea_orm_migration::MigrationTrait>> = migrations
+            .into_iter()
+            .chain(crate::feeds::vector_migrations())
+            .collect();
         migrations
     }
 
@@ -194,6 +205,8 @@ mod tests {
         stems.push("m20261128_000001_create_notifications");
         #[cfg(feature = "feeds")]
         stems.push("m20261129_000001_create_feeds");
+        #[cfg(all(feature = "feeds", feature = "embedding"))]
+        stems.push("m20261130_000001_add_feed_entry_embedding");
         stems
     }
 
@@ -433,8 +446,12 @@ mod tests {
         // en fin de liste après `events` et, le cas échéant, `triggers` (amendement 2026-11-27) ;
         // sous `feeds`, c'est la migration du module feeds, ajoutée en **toute fin de liste**
         // après `events`, `triggers` et, le cas échéant, `notifications` (amendement 2026-11-27,
-        // case F3 du lot 2). C'est elle que `down(Some(1))` défait.
-        let expected_last = if cfg!(feature = "feeds") {
+        // case F3 du lot 2) ; sous `feeds` **et** `embedding`, c'est la migration de vectorisation
+        // des entrées de flux, ajoutée après la sienne en toute fin de liste (amendement
+        // 2026-11-29, case V3 du lot 3). C'est elle que `down(Some(1))` défait.
+        let expected_last = if cfg!(all(feature = "feeds", feature = "embedding")) {
+            "m20261130_000001_add_feed_entry_embedding"
+        } else if cfg!(feature = "feeds") {
             "m20261129_000001_create_feeds"
         } else if cfg!(feature = "notifications") {
             "m20261128_000001_create_notifications"
@@ -571,7 +588,12 @@ mod tests {
                 .expect("has_table probe succeeds"),
             "les tables miryad_matrix_* existent après up"
         );
-        let expected_last: &str = if cfg!(feature = "feeds") {
+        let expected_last: &str = if cfg!(all(feature = "feeds", feature = "embedding")) {
+            // Sous `feeds` **et** `embedding`, la migration de vectorisation des entrées de flux
+            // est ajoutée en toute fin de liste après celle des flux (amendement 2026-11-29, case
+            // V3 du lot 3) : elle ferme le tracking.
+            "m20261130_000001_add_feed_entry_embedding"
+        } else if cfg!(feature = "feeds") {
             // La migration du module feeds est ajoutée en toute fin de liste après `events`,
             // `triggers` et, le cas échéant, `notifications` (amendement 2026-11-27, case F3 du
             // lot 2) : elle ferme le tracking.
@@ -659,7 +681,9 @@ mod tests {
     /// sienne) : la vérrou « dernière entrée » est retiré — c'est la migration des flux qui ferme
     /// alors le tracking, vérroué par le test neuf ci-dessous — et un cran préalable défait feeds
     /// pour que le cran du contrat reste celui des notifications, sur le patron des `down` gatés
-    /// du test dashboards (précédent `cfg(not(feature = "events"))`).
+    /// du test dashboards (précédent `cfg(not(feature = "events"))`). Sous `feeds` **et**
+    /// `embedding` (amendement 2026-11-29, case V3 du lot 3) : un cran de vectorisation précède
+    /// celui des flux, même patron.
     #[cfg(feature = "notifications")]
     #[tokio::test]
     async fn notifications_tables_are_applied_last_and_removed_first() {
@@ -686,10 +710,14 @@ mod tests {
             Some("m20261128_000001_create_notifications"),
             "la migration des notifications est la dernière entrée du tracking"
         );
+        #[cfg(all(feature = "feeds", feature = "embedding"))]
+        Migrator::down(&db, Some(1))
+            .await
+            .expect("down Some(1) défait d'abord la migration de vectorisation des entrées de flux (amendement 2026-11-29, case V3 du lot 3, en toute fin de liste après celle des flux)");
         #[cfg(feature = "feeds")]
         Migrator::down(&db, Some(1))
             .await
-            .expect("down Some(1) défait d'abord la migration du module feeds (amendement 2026-11-27, case F3 du lot 2, en toute fin de liste après la sienne)");
+            .expect("down Some(1) défait puis la migration du module feeds (amendement 2026-11-27, case F3 du lot 2, en toute fin de liste après la sienne)");
         Migrator::down(&db, Some(1))
             .await
             .expect("down Some(1) défait la migration des notifications en tête");
@@ -722,6 +750,11 @@ mod tests {
     /// disparaissent après un `down` d'un seul cran, qui la défait en tête sans toucher aux
     /// tables chaînées avant elle (les tables d'`events`, impliquées par `triggers`, et celles de
     /// `notifications` le cas échéant). Patron du test N3 ci-dessus.
+    /// Sous `embedding` en plus de `feeds` (amendement 2026-11-29, case V3 du lot 3, en toute fin
+    /// de liste après la sienne) : les verrous « dernière entrée » sont retirés — c'est la
+    /// migration de vectorisation qui ferme alors le tracking, verrouillée par les tests neufs ci-
+    /// dessous — et un cran préalable défait la vectorisation pour que le cran du contrat reste
+    /// celui des flux, sur le patron des `down` gatés de feeds au test des notifications.
     #[cfg(feature = "feeds")]
     #[tokio::test]
     async fn feeds_tables_are_applied_last_and_removed_first() {
@@ -741,17 +774,24 @@ mod tests {
                 "les quatre tables du module feeds existent après up : {table}"
             );
         }
+        #[cfg(not(feature = "embedding"))]
         let files = Migrator::get_migration_files();
+        #[cfg(not(feature = "embedding"))]
         assert_eq!(
             files.last().map(sea_orm_migration::Migration::name),
             Some("m20261129_000001_create_feeds"),
             "la migration des flux est le dernier nom de @migrations"
         );
+        #[cfg(not(feature = "embedding"))]
         assert_eq!(
             dedicated_versions(&db).await.last().map(String::as_str),
             Some("m20261129_000001_create_feeds"),
             "la migration des flux est la dernière entrée du tracking"
         );
+        #[cfg(feature = "embedding")]
+        Migrator::down(&db, Some(1))
+            .await
+            .expect("down Some(1) défait d'abord la migration de vectorisation des entrées de flux (amendement 2026-11-29, case V3 du lot 3, en toute fin de liste après la sienne)");
         Migrator::down(&db, Some(1))
             .await
             .expect("down Some(1) défait la migration des flux en tête");
@@ -790,10 +830,103 @@ mod tests {
         );
     }
 
+    /// Scenario (amendement 2026-11-29, case V3 du lot 3, volet énumération sous les deux
+    /// features) : la vectorisation des entrées de flux ferme la liste.
+    /// `m20261130_000001_add_feed_entry_embedding` est le dernier nom de @migrations, positionnée
+    /// juste après la migration des flux `m20261129_000001_create_feeds`, jamais avant une entrée
+    /// existante.
+    #[cfg(all(feature = "feeds", feature = "embedding"))]
+    #[test]
+    fn feed_entry_embedding_closes_the_registration_under_both_features() {
+        let files = Migrator::get_migration_files();
+        let names: Vec<&str> = files.iter().map(sea_orm_migration::Migration::name).collect();
+        assert_eq!(
+            names.last().copied(),
+            Some("m20261130_000001_add_feed_entry_embedding"),
+            "la migration de vectorisation est le dernier nom de @migrations"
+        );
+        assert!(
+            names.windows(2).any(|pair| pair
+                == [
+                    "m20261129_000001_create_feeds",
+                    "m20261130_000001_add_feed_entry_embedding",
+                ]),
+            "l'entrée est placée après celle des flux, en toute fin de liste"
+        );
+    }
+
+    /// Scenario (amendement 2026-11-29, case V3 du lot 3, volet « une seule des deux features »)
+    /// : sur tout graphe où l'une des deux features manque — `feeds` seul, `embedding` seul ou
+    /// toute combinaison sans les deux — aucune énumération ne porte l'entrée de vectorisation.
+    #[cfg(not(all(feature = "feeds", feature = "embedding")))]
+    #[test]
+    fn feed_entry_embedding_is_absent_under_a_single_feature() {
+        let files = Migrator::get_migration_files();
+        let names: Vec<&str> = files.iter().map(sea_orm_migration::Migration::name).collect();
+        assert!(
+            !names.contains(&"m20261130_000001_add_feed_entry_embedding"),
+            "l'une des deux features `feeds` et `embedding` seule n'ajoute rien : {names:?}"
+        );
+    }
+
+    /// Scenario (amendement 2026-11-29, case V3 du lot 3, volet chaîne SQLite sous
+    /// `--all-features`) : `up` complet puis remontée. La chaîne complète s'applique sur SQLite,
+    /// la vectorisation comprise — no-op sur base non PostgreSQL (`../feeds/vector_migration.sdd`
+    /// `Must`) : aucune colonne `embedding` n'apparaît sur `miryad_feeds_entries`. La remontée
+    /// défait l'entrée en tête : sa ligne de tracking part au premier cran, le schéma des flux
+    /// reste en place.
+    #[cfg(all(feature = "feeds", feature = "embedding"))]
+    #[tokio::test]
+    async fn feed_entry_embedding_chain_applies_and_rolls_back_on_sqlite() {
+        let db = fresh_db().await;
+        Migrator::up(&db, None)
+            .await
+            .expect("la chaîne complète s'applique sur SQLite, vectorisation comprise");
+        let manager = SchemaManager::new(&db);
+        assert!(
+            manager
+                .has_table("miryad_feeds_entries")
+                .await
+                .expect("has_table probe succeeds"),
+            "la chaîne des flux a été appliquée jusqu'à ses tables"
+        );
+        assert!(
+            !manager
+                .has_column("miryad_feeds_entries", "embedding")
+                .await
+                .expect("has_column probe succeeds"),
+            "up est un no-op sur SQLite : aucune colonne d'embedding n'est posée"
+        );
+        assert_eq!(
+            dedicated_versions(&db).await.last().map(String::as_str),
+            Some("m20261130_000001_add_feed_entry_embedding"),
+            "l'entrée de vectorisation ferme le tracking"
+        );
+        Migrator::down(&db, Some(1))
+            .await
+            .expect("down Some(1) défait la migration de vectorisation en tête");
+        assert!(
+            !dedicated_versions(&db)
+                .await
+                .iter()
+                .any(|version| version == "m20261130_000001_add_feed_entry_embedding"),
+            "le cran retire l'entrée de vectorisation du tracking"
+        );
+        assert!(
+            manager
+                .has_table("miryad_feeds_entries")
+                .await
+                .expect("has_table probe succeeds"),
+            "le down no-op sur SQLite ne touche aucun schéma : la table des flux reste en place"
+        );
+    }
+
     /// Remonte les migrations des modules ajoutés en fin de liste après `lymaille`
     /// (`dashboards`, `events`, `triggers` — amendements 2026-11-24, dans cet ordre d'ajout —
     /// puis `notifications` — amendement 2026-11-27 — puis `feeds` — amendement 2026-11-27, case
-    /// F3 du lot 2, en toute fin de liste), une par une en ordre inverse, sans toucher
+    /// F3 du lot 2, en toute fin de liste — puis la vectorisation des entrées de flux sous
+    /// `feeds` **et** `embedding` — amendement 2026-11-29, case V3 du lot 3, en toute fin de
+    /// liste), une par une en ordre inverse, sans toucher
     /// au module lymaille. Func séparée pour la limite `too_many_lines` du harnais, même raison
     /// que les sondes compactes ci-dessous.
     #[cfg(all(
@@ -810,7 +943,12 @@ mod tests {
                 .await
                 .expect("has_column probe succeeds")
         }
-        let expected_last = if cfg!(feature = "feeds") {
+        let expected_last = if cfg!(all(feature = "feeds", feature = "embedding")) {
+            // Sous `feeds` **et** `embedding`, la migration de vectorisation des entrées de flux
+            // ferme le tracking, ajoutée en toute fin de liste après celle des flux (amendement
+            // 2026-11-29, case V3 du lot 3).
+            "m20261130_000001_add_feed_entry_embedding"
+        } else if cfg!(feature = "feeds") {
             // Sous `feeds`, la migration du module ferme le tracking, ajoutée en toute fin de
             // liste après `events`, `triggers` et, le cas échéant, `notifications` (amendement
             // 2026-11-27, case F3 du lot 2).
@@ -834,22 +972,35 @@ mod tests {
             "sous les modules ajoutés après `lymaille`, c'est la dernière ajoutée en fin de \
              liste qui ferme le tracking"
         );
-        let queueued: Vec<(&str, &str)> = vec![
+        let queueued: Vec<(&str, Option<&str>)> = vec![
+            // Sous `feeds` **et** `embedding`, la vectorisation ferme la liste et se défait en
+            // tête (amendement 2026-11-29, case V3 du lot 3). Sa sonde de table est `None` :
+            // hors PostgreSQL le `down` est un no-op (`../feeds/vector_migration.sdd` `Must`) —
+            // seule la ligne de tracking bouge, la table des entrées reste en place et sera
+            // défaite au cran des flux.
+            #[cfg(all(feature = "feeds", feature = "embedding"))]
+            ("m20261130_000001_add_feed_entry_embedding", None),
             #[cfg(feature = "feeds")]
-            ("m20261129_000001_create_feeds", "miryad_feeds"),
+            ("m20261129_000001_create_feeds", Some("miryad_feeds")),
             #[cfg(feature = "notifications")]
-            ("m20261128_000001_create_notifications", "miryad_notifications"),
+            (
+                "m20261128_000001_create_notifications",
+                Some("miryad_notifications"),
+            ),
             #[cfg(feature = "triggers")]
             (
                 "m20261127_000001_create_trigger_firings",
-                "miryad_trigger_firings",
+                Some("miryad_trigger_firings"),
             ),
             #[cfg(feature = "triggers")]
-            ("m20261124_000003_create_triggers", "miryad_workflow_triggers"),
+            (
+                "m20261124_000003_create_triggers",
+                Some("miryad_workflow_triggers"),
+            ),
             #[cfg(feature = "events")]
-            ("m20261124_000002_create_events", "miryad_events"),
+            ("m20261124_000002_create_events", Some("miryad_events")),
             #[cfg(feature = "dashboards")]
-            ("m20261124_000001_create_dashboards", "miryad_dashboards"),
+            ("m20261124_000001_create_dashboards", Some("miryad_dashboards")),
         ];
         for (stem, table) in queueued {
             Migrator::down(db, Some(1))
@@ -859,10 +1010,18 @@ mod tests {
                 !dedicated_versions(db).await.iter().any(|v| v == stem),
                 "le pas retire bien l'entrée {stem} du tracking"
             );
-            assert!(
-                !has_table(manager, table).await,
-                "le pas retire la table {table} avant celles du module lymaille"
-            );
+            if let Some(table) = table {
+                assert!(
+                    !has_table(manager, table).await,
+                    "le pas retire la table {table} avant celles du module lymaille"
+                );
+            } else {
+                assert!(
+                    has_table(manager, "miryad_feeds_entries").await,
+                    "le pas de vectorisation ne touche aucun schéma sur SQLite (no-op) et \
+                     laisse la table des entrées en place : {stem}"
+                );
+            }
         }
         assert!(
             has_column(manager, "miryad_lymaille_catalog_toolsets", "managed_by").await,
@@ -980,7 +1139,9 @@ mod tests {
     /// toutes), et `down(Some(1))` la défait en premier sans toucher aux tables historiques.
     /// Sous `events` puis `triggers` (amendement 2026-11-24, fin de liste après `dashboards`),
     /// ces deux migrations ferment la liste avant elle : elles sont défaits d'abord, et la
-    /// remontée de `miryad_dashboards` intervient au deuxième ou troisième pas.
+    /// remontée de `miryad_dashboards` intervient au deuxième ou troisième pas. Sous `feeds`
+    /// (case F3 du lot 2) puis sous `feeds` **et** `embedding` (amendement 2026-11-29, case V3 du
+    /// lot 3), les crans de vectorisation et des flux précèdent les siens, même patron.
     #[cfg(feature = "dashboards")]
     #[tokio::test]
     async fn dashboards_table_is_applied_last_and_removed_first() {
@@ -1002,10 +1163,14 @@ mod tests {
             Some("m20261124_000001_create_dashboards"),
             "la migration du module dashboards est la dernière entrée du tracking"
         );
+        #[cfg(all(feature = "feeds", feature = "embedding"))]
+        Migrator::down(&db, Some(1))
+            .await
+            .expect("down Some(1) défait d'abord la migration de vectorisation des entrées de flux (amendement 2026-11-29, case V3 du lot 3, en toute fin de liste après celle des flux)");
         #[cfg(feature = "feeds")]
         Migrator::down(&db, Some(1))
             .await
-            .expect("down Some(1) défait d'abord la migration du module feeds (amendement 2026-11-27, case F3 du lot 2, en toute fin de liste après `notifications`)");
+            .expect("down Some(1) défait puis la migration du module feeds (amendement 2026-11-27, case F3 du lot 2, en toute fin de liste après `notifications`)");
         #[cfg(feature = "notifications")]
         Migrator::down(&db, Some(1))
             .await

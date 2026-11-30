@@ -102,9 +102,9 @@ pub use subscriptions::{SubscriptionView, list_subscriptions, subscribe, unsubsc
 // case d'assemblage (`/src/migration/mod.sdd`, amendement 2026-11-27).
 pub(crate) use migration::migrations;
 // ./mod.sdd amendement 2026-11-29 : ré-export de ./vector_migration.sdd (`Exposes`), consommé
-// par `/src/migration/mod.rs` à la case V3 — l'`allow` est retiré au clos de cette case.
+// par `/src/migration/mod.rs` depuis le clos de la case V3 d'assemblage
+// (`/src/migration/mod.sdd`, amendement 2026-11-29).
 #[cfg(feature = "embedding")]
-#[allow(unused_imports)] // case V3 (./vector_migration.sdd) : consommé par /src/migration/mod.rs
 pub(crate) use vector_migration::migrations as vector_migrations;
 
 // Le Scenario « la surface plate existe sous feeds » (`./mod.sdd`) est verrouillé par le témoin

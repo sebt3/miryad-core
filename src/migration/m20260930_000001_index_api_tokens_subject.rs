@@ -179,7 +179,8 @@ mod tests {
     /// 2026-11-24, et l'amendement 2026-11-26 qui ajoute la table des tirs en fin de liste, puis
     /// l'amendement 2026-11-27 qui ajoute la migration des notifications en toute fin, puis
     /// l'amendement 2026-11-27 (case F3 du lot 2) qui ajoute la migration des flux en **toute**
-    /// fin, chacune en dernier).
+    /// fin, et l'amendement 2026-11-29 (case V3 du lot 3) qui ajoute la vectorisation des entrées
+    /// de flux sous `feeds` **et** `embedding`, chacune en dernier).
     #[tokio::test]
     async fn get_migration_files_registers_the_index_migration_after_the_three_internals() {
         let files = Migrator::get_migration_files();
@@ -216,6 +217,8 @@ mod tests {
         expected.push("m20261128_000001_create_notifications");
         #[cfg(feature = "feeds")]
         expected.push("m20261129_000001_create_feeds");
+        #[cfg(all(feature = "feeds", feature = "embedding"))]
+        expected.push("m20261130_000001_add_feed_entry_embedding");
 
         assert_eq!(
             names, expected,
@@ -227,9 +230,11 @@ mod tests {
              `events` puis `triggers` c'est la migration de chacun de ces modules, dans cet ordre \
              d'ajout, et sous `notifications` c'est la migration du module notifications, ajoutée \
              après elles toutes, et sous `feeds` c'est la migration du module feeds, ajoutée en \
-             toute fin de liste après elles toutes (amendements 2026-10-06, 2026-11-02, \
+             toute fin de liste après elles toutes, et sous `feeds` **et** `embedding` c'est la \
+             vectorisation des entrées de flux, ajoutée en toute fin de liste après la sienne \
+             (amendements 2026-10-06, 2026-11-02, \
              2026-11-03, du 2026-11-13, du 2026-11-14, du 2026-11-22, du 2026-11-24, du \
-             2026-11-26 et du 2026-11-27)"
+             2026-11-26, du 2026-11-27 et du 2026-11-29)"
         );
     }
 }

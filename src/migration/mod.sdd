@@ -367,7 +367,22 @@ Tasks:
   [x] Lot 2, case F3 (2026-11-27) : après la case F2. Tests d'abord (le Scenario neuf ci-dessous), puis ./mod.rs ; retirer les `allow` de /src/feeds/ liés à `migrations()` ; aligner les verrous
     d'énumération des tests de ./mod.rs et de ./m20260930_000001_index_api_tokens_subject.rs (tests seuls, ratifié dans `/AGENTS.md`). Ces fichiers sont modifiables pour cette case.
     Validé 2026-11-28 (synthèse validator PASS : chaînage @cfg(feeds) en toute fin de liste, diff purement additif, @up/@down de @m20260930_000001 intouchables (test seul) ; les six points du piège N3 tenus — @cfg!(feeds) en tête des trois @expected_last, @feeds en tête de @undo_module_tails, cran @feeds du test @dashboards, @push gatés aux deux énumérations, gate @cfg(not(feeds)) du verrou « dernière entrée » au patron @cfg(not(events)), sonde durcie aux deux tables @events ; @grep @allow vide dans @src/feeds/ ; @feeds_tables_are_applied_last_and_removed_first verrouille le @Scenario neuf (@get_migration_files, @tracking, quatre tables posées puis défaites par @down @Some(1), @notifications en place) ; six tests d'ordre verts nommément sous @--all-features, @triggers seul joué par prudence rc 0 ; fmt + @specdd lint rc 0).
-  [ ] Lot 3, case V3 (après V1 et V2) : tests d'abord (nom en fin de liste sous les deux features, absent sous une seule ; `up` puis `down` complets sur SQLite sous `--all-features`), puis ./mod.rs. L'alignement du test inline d'ordre est admis (ratifié le 2026-11-26).
+  [x] Lot 3, case V3 (après V1 et V2) : tests d'abord (nom en fin de liste sous les deux features, absent sous une seule ; `up` puis `down` complets sur SQLite sous `--all-features`), puis ./mod.rs. L'alignement du test inline d'ordre est admis (ratifié le 2026-11-26).
+      Validé 2026-11-30 (synthèse validator PASS au deuxième passage — le premier était
+      FAIL pour un `manual_contains` du test d'absence, rouge sur defaut/feeds/embedding
+      et invisible aux deux profils joués d'abord ; corrigé, cinq clippy rc 0) : chaînage
+      `vector_migrations` en toute fin de liste sous les deux features seules, absent
+      sous une seule, verrouillé aux deux graphes ; alignement du test inline d'ordre sans
+      toucher up/down ; allows V3 retirés, nécessité de chaque retrait vérifiée par le
+      graphe.
+      [?] « up puis down complets » : interprété au patron du fichier — up(None) complet
+          puis crans bornés, le down(None) intégral butant sur la frontière lymaille
+          consignée. Choix provisoire : le patron des cases antérieures.
+      [?] Le Scenario F3 « la migration des flux ferme la liste » garde un Given
+          `--all-features` dont le Then « feeds dernier nom » est battu par
+          l'amendement 2026-11-29 ; le test gate cette clause et le test neuf la reprend
+          sur vector. Choix provisoire : le test mord sous feeds seul, l'amendement du
+          texte attend un cycle éditorial.
 
 Done when:
   Les dix `Scenario` (neuf originaux, un pour l'amendement 2026-09-23) sont chacun vérifiés par au
