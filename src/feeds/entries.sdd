@@ -47,7 +47,19 @@ Tasks:
     Validé 2026-11-29 (synthèse validator PASS : @EntryStateChange au contrat ; @set_entry_state — @EXISTS avant toute écriture, @INSERT ON @CONFLICT @DO @NOTHING sur la @PK composée puis un @UPDATE par drapeau, @Some(true) @SET @WHERE colonne @IS @NULL (non-réécriture structurelle, date inchangée prouvée par relecture intercalée), @Some(false) @SET @NULL, @None aucun @UPDATE, @liked_at conservé après effacement ; @mark_all_read — @INSERT..SELECT..@ON @CONFLICT @DO @UPDATE avec garde, construit @sea-query (pas de @SQL nu), @LIMIT 500 porté par le @SELECT des deux backend, sélection niant déjà les lues (jamais comptées), boucle exacte @500+500+201=@1201 mesurée, @saturating_add, flux non suivi → @0 sans erreur, la récente sans ligne ; @Must not tenu (un seul @statement par lot, rien en mémoire) ; les sept @Scenario verts nommément sur @feeds et @--all-features ; batterie ciblée + fmt + @specdd lint rc 0).
     [?] Le validator : le rejeu @mark_all_read(@None) complet rend @0 par construction mais n'est joué tel quel par aucun @Scenario (@6 rejoue via flux non suivi) — une assertion de plus dans @6 le verrouillerait. Choix provisoire : raisonnement concluant + @1201 lignes assertées ; durcir à l'occasion.
     [?] Le validator : la forme @INSERT..SELECT..@ON @CONFLICT est grammaticalement portée par @PG (constructeur commun @sea-query, @SQLite prouvé à l'exécution) mais non exécutée sur @PG par la batterie — à confirmer au premier banc @PostgreSQL du module (avec les deux @Scenario concurrence de F11).
-  [ ] Lot 3, case V4 : tests d'abord (`Scenario` neuf), puis les deux fonctions dans ./entries.rs ; aucun changement des fonctions publiques.
+  [x] Lot 3, case V4 : tests d'abord (`Scenario` neuf), puis les deux fonctions dans ./entries.rs ; aucun changement des fonctions publiques.
+      Validé 2026-11-30 (synthèse validator PASS : diff additif seul, fonctions publiques
+      byte pour byte inchangées ; `subscribed_condition` partagé avec `abonnements_de` —
+      la règle écrite une fois ; court-circuit liste vide vérrouillé anti-vacuité ; ordre
+      reçu et étrangère omise mordus par l'égalité exacte ; relecture bornée en une
+      requête ; deux allows citant la case consommatrice).
+      [?] Le Done when dit « verts sur feeds et --all-features » : le Scenario neuf est
+          gated embedding et n'existe pas sous feeds seul — verts prouvés sous
+          feeds,embedding et --all-features. Choix provisoire : le wording lu « la feature
+          du module seule, la nouveauté là où elle existe ».
+      [?] Identifiants en double dans la liste reçue : rendu dupliqué, la spec est muette
+          et V6 rend des identifiants distincts. Choix provisoire : pas de
+          dédoubleunnage.
 
 Done when:
   Les `Scenario` sont verts sur `feeds` et `--all-features`.
