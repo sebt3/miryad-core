@@ -6,7 +6,8 @@ instable avant `1.0` : un changement de version mineure peut être cassant.
 ## [0.5.0] — 2026-11-27
 
 Migration sur `lymaille` 0.4.0 et `vynil-core` 0.10.0 (DSD `miryad-core/lymaille#DEC-32`), le fil Matrix vérifié, et les Solutions
-neuves `dashboards`, `events`, `triggers` (lot 1, corrigées par les lots correctifs C1 et C2), `notifications` et `feeds` (lot 2).
+neuves `dashboards`, `events`, `triggers` (lot 1, corrigées par les lots correctifs C1 et C2), `notifications` et `feeds` (lot 2),
+`embedding` (lot 3, avec ses correctifs pour `feeds`).
 
 ### Ruptures
 
@@ -33,12 +34,13 @@ neuves `dashboards`, `events`, `triggers` (lot 1, corrigées par les lots correc
 - **`events`** (module neuf de la 0.5.0, sans impact pour un appelant venant de 0.4.x) : `EventConsumer::handle` rend
   `Result<Delivery, String>` (`Delivery::Done`, `Delivery::Deferred { until }`) ; le message d'erreur est journalisé par le dispatcher,
   jamais rendu ailleurs.
-- **Migrations** : six entrées ajoutées en fin de liste selon les features — `m20261124_000001_create_dashboards`
+- **Migrations** : sept entrées ajoutées en fin de liste selon les features — `m20261124_000001_create_dashboards`
   (`miryad_dashboards`), `m20261124_000002_create_events` (`miryad_events`, `miryad_event_deliveries`),
   `m20261124_000003_create_triggers` (`miryad_workflow_triggers`), `m20261127_000001_create_trigger_firings`
   (`miryad_trigger_firings`), `m20261128_000001_create_notifications` (`miryad_notifications`,
   `miryad_notification_mutes`) et `m20261129_000001_create_feeds` (`miryad_feeds`, `miryad_feeds_subscriptions`,
-  `miryad_feeds_entries`, `miryad_feeds_entry_states`). `m20261124_000002` est modifiée en place (exception
+  `miryad_feeds_entries`, `miryad_feeds_entry_states`) et `m20261130_000001_add_feed_entry_embedding` (colonnes
+  d'embedding de `miryad_feeds_entries`, sous `feeds` et `embedding` combinés). `m20261124_000002` est modifiée en place (exception
   actée le 2026-11-26 dans `AGENTS.md` : suivi des essais sur les remises, colonne `dedup_key` unique du journal).
 
 ### Ajouts
@@ -84,6 +86,31 @@ neuves `dashboards`, `events`, `triggers` (lot 1, corrigées par les lots correc
   fait échouer la construction —, `FeedsPollStep` enregistré et `feeds_poll_binding` lié par `TriggersConfig::with_internal`,
   fusion de `feeds_router`, `register_feed_tools` (avec `mcp`) et `FeedsHostModule` (avec `lymaille`). Erreurs
   `MRD-FEEDS-001` à `-006`.
+- **Feature `embedding`** (hors défaut, implique `triggers`, donc `events`, `workflow` et `db`, tire `sea-orm/sqlx-postgres`
+  et active sous `lymaille` la feature `embedder` de celui-ci) : plongaisons sémantiques — une ressource déclare ses colonnes
+  sources du texte à vectoriser (`EmbeddableResource`, texte par défaut leur concaténation, surchargeable) ; le helper de
+  migration `add_embedding_columns` pose sur sa table une colonne `vector` sans dimension ni index, ses colonnes compagnes
+  (modèle, date de vectorisation, révision, échéance de réservation) et un déclencheur PostgreSQL qui marque la ligne à
+  revectoriser sur tout chemin d'écriture ; `drop_embedding_columns` les retire, l'extension jamais. L'`EmbeddingService`
+  construit une fois par l'hôte (base, fournisseur, bornes, entités enregistrées par `register`) est **inerte sans
+  fournisseur** : aucune tâche de fond et recherche en repli mot-clé. Le fournisseur est l'objet dynamique du port
+  `EmbeddingProvider` fourni au montage ; sous `lymaille`, `LymailleProvider` l'adapte de `lymaille::Embedder`. Réconciliation
+  par le step `embedding_reconcile` (`EmbeddingReconcileStep`) et sa liaison interne `embedding_reconcile_binding` (par
+  `TriggersConfig::with_internal`, au rythme du fournisseur) : lignes réservées par bail (`FOR UPDATE SKIP LOCKED`), appel au
+  fournisseur hors de toute transaction, vecteur écrit seulement si la révision n'a pas changé ; un changement de modèle ou de
+  dimension réindexe tout sans migration. Recherche exacte par distance cosinus, **sans index vectoriel**, portant la condition
+  d'accès de la ressource dans la même requête ; paramètres `q`, `limit` (10 par défaut, 50 au plus) et distance maximale
+  `max_distance` facultative ; sans fournisseur ou fournisseur en panne, repli mot-clé à jokers échappés explicitement
+  signalé (`degraded`, seuil ignoré) avec compte des lignes non à jour ; jamais de repli silencieux. Surfaces : REST
+  `search_router` montant `GET /api/v1/{resource_name}/search` **à fusionner à côté de** `resource_router` (composant séparé,
+  sans fragment OpenAPI ni IR), outil MCP `{resource_name}_search` par `register_search_tool` (avec `mcp`) et recherche des
+  agents par `register_search` du module de ressources — fonctions Rhai `search/2` et `search/3`, `searchable` dans `describe`
+  (avec `lymaille`). Sous `feeds`, les entrées de flux stockées sont cherchables dans les seuls flux suivis — texte titre puis
+  contenu (résumé à défaut) retiré de son balisage — par `feeds_search_router` sur `GET /api/v1/feeds/entries/search`, outil
+  MCP `feeds_entries_search` (`register_feed_search_tool`, les sept outils flux intacts) et `FeedsHostModule::with_search` ;
+  colonnes posées sur `miryad_feeds_entries` par `m20261130_000001_add_feed_entry_embedding`. Exige PostgreSQL et l'extension
+  `vector` (créée par un super-utilisateur, son schéma dans le `search_path`) ; aucune nouvelle crate sous la seule feature.
+  Module neuf de la 0.5.0, sans impact pour un appelant venant de 0.4.x. Erreurs `MRD-EMBEDDING-001` à `-005`.
 
 ### Corrections
 
@@ -96,13 +123,22 @@ neuves `dashboards`, `events`, `triggers` (lot 1, corrigées par les lots correc
   `feeds/1` ne couvre plus `feeds/12`, `feeds/` ne couvre plus `feeds/1`.
 - **`dashboards`** : les schémas d'hôte sont compilés en mode hors ligne (`jsonschema` `offline`, aucune résolution de `$ref` externe) ;
   la borne du nom de type de widget (64 octets) est verrouillée au registre.
+- **`feeds`** (correctifs du lot 3) : l'hôte littéral IPv6 est reconnu typé — `host_str()` le rendait entre crochets, la
+  littérale passait par la résolution de nom et la garde réseau était contournée sur une redirection ; les octets nuls
+  (`U+0000`, que PostgreSQL refuse) sont retirés de tout champ rendu avant le calcul des bornes et de l'identité, et un titre
+  n'est jamais échappé — il s'affiche comme texte ; un `DbErr` de la transaction de succès espace son flux : rollback puis recul
+  hors transaction, et l'erreur d'émission `005` n'espace rien.
+- **`feeds`** (tests des correctifs du lot 3) : les tests d'intégration MCP vérifient d'abord les six variables
+  `MIRYAD_FEEDS_*` (échec les nommant, jamais leurs valeurs) ; les sondes de catalogue des tests de migration sont restreintes
+  au schéma courant ; le miroir DDL des bases de test PostgreSQL est aligné sur les migrations d'`events` (`dedup_key`, index
+  des échéances).
 
 ### Documentation
 
 - Les liens rustdoc vers des items privés sont convertis en texte (cycle I8, `workflow` et `lymaille`) ; limite documentée du rafraîchissement
   de jeton dans `matrix::import_session`.
-- Les cinq Solutions neuves sont documentées par leur DSD (`miryad-core/dashboards`, `miryad-core/events`,
-  `miryad-core/triggers`, `miryad-core/notifications`, `miryad-core/feeds`) et leurs specs de module ; la batterie passe à vingt-quatre combinaisons de test et de clippy
+- Les six Solutions neuves sont documentées par leur DSD (`miryad-core/dashboards`, `miryad-core/events`,
+  `miryad-core/triggers`, `miryad-core/notifications`, `miryad-core/feeds`, `miryad-core/embedding`) et leurs specs de module ; la batterie passe à vingt-quatre combinaisons de test et de clippy
   (amendement 2026-11-24 de `tooling.sdd`) ; la case P0 du 2026-11-27 ramène la batterie aux quatre profils (socle,
   defaut, vanyline, complet) et à la passe `cargo hack --each-feature` (amendement « profils supportés » de `tooling.sdd`).
 
@@ -113,8 +149,14 @@ neuves `dashboards`, `events`, `triggers` (lot 1, corrigées par les lots correc
 - **`feeds`** : les entrées (`miryad_feeds_entries`) ne sont jamais purgées dans cette version — la table ne connait aucune
   rétention (règle reportée après la 0.5.0, DSD `miryad-core/feeds` `OI-5`).
 - **`feeds`** : les scénarios de concurrence PostgreSQL — abonnement/désabonnement simultanés sur une même URL, plafond tenu
-  sous des abonnements simultanés, deux interrogations simultanées qui ne partagent aucun flux — sont écrits `#[ignore]` et
-  restent à jouer au banc : `MIRYAD_TEST_PG_URL=postgres://… cargo test --no-default-features --features feeds -- --ignored`.
+  sous des abonnements simultanés, deux interrogations simultanées qui ne partagent aucun flux — et les bancs d'`embedding`
+  (migration, réconciliation, recherche, parités REST/MCP et module d'agents) ont été **joués** sur le banc `pgvector` du poste
+  pendant le lot 3 ; ils restent `#[ignore]` hors des courses ciblées et sont rejoués par le job CI `banc-pg` (service
+  `pgvector/pgvector:pg17` jetable, extension `vector` créée en `public` avant les tests, garde « aucun test exécuté »).
+- **`embedding`** : la recherche est exacte, sans index vectoriel — coût linéaire, tenable à l'ordre de grandeur visé
+  (10⁴ lignes), **non mesuré** (mesure ouverte en DSD `miryad-core/embedding` `OI-2`).
+- **`embedding`** : un vecteur d'une ressource dont le texte surchargé lit une colonne **non déclarée** comme source reste
+  périmé, sans signal (DSD `miryad-core/embedding` `DEC-6`) ; ajouter une colonne source demande une migration.
 
 ## [0.4.1] — 2026-11-18
 
