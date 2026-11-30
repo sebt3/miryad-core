@@ -40,11 +40,11 @@ pub(crate) struct ParsedEntry {
     pub(crate) link: Option<String>,
     /// Nom du premier auteur, borné à 512 octets, nuls retirés (`OI-9`).
     pub(crate) author: Option<String>,
-    /// Résumé en HTML sûr : toujours assaini (un texte `text/plain` est échappé), nuls retirés
-    /// (`OI-9`).
+    /// Résumé en HTML sûr : un texte `text/plain` est échappé, les autres types passent par
+    /// `ammonia::clean` (réglage par défaut), nuls retirés (`OI-9`).
     pub(crate) summary: Option<String>,
     /// Contenu en HTML sûr : gardé seulement s'il est `text/html` ou `application/xhtml+xml`,
-    /// nuls retirés (`OI-9`).
+    /// assaini par `ammonia::clean` (réglage par défaut), nuls retirés (`OI-9`).
     pub(crate) content: Option<String>,
     /// Date de publication, si le document en porte une.
     pub(crate) published_at: Option<DateTime<Utc>>,
@@ -152,14 +152,15 @@ fn rendu_titre(texte: &Text) -> String {
 }
 
 /// Rendu d'un résumé : un texte `text/plain` est échappé (il sera affiché comme du HTML sûr) ;
-/// les autres types ont déjà été assainis par `feed-rs` (`./parse.sdd`, `Must`). Les caractères
-/// `U+0000` sont retirés avant l'échappement (`OI-9`).
+/// les autres types passent par `ammonia::clean` (réglage par défaut), quoi que `feed-rs` ait
+/// déjà assaini (`./parse.sdd`, `Must`, amendement 2026-11-30). Les caractères `U+0000` sont
+/// retirés avant l'assainissement (`OI-9`).
 fn rendu_texte(texte: &Text) -> String {
     let contenu = retirer_nuls(&texte.content);
     if est_texte_brut(texte.content_type.as_str()) {
         echapper(&contenu)
     } else {
-        contenu
+        ammonia::clean(&contenu)
     }
 }
 
@@ -168,15 +169,15 @@ fn est_texte_brut(type_contenu: &str) -> bool {
     type_contenu.eq_ignore_ascii_case("text/plain")
 }
 
-/// Contenu gardé : `text/html` ou `application/xhtml+xml` seulement, assaini par `feed-rs` ;
-/// tout autre type est écarté (`./parse.sdd`, `Must`). Les caractères `U+0000` sont retirés
-/// (`OI-9` : l'assainissement de `feed-rs` en ôte la plupart en parsant le HTML, le retrait
-/// verrouille le contrat quel que soit le type).
+/// Contenu gardé : `text/html` ou `application/xhtml+xml` seulement, assaini par
+/// `ammonia::clean` (réglage par défaut), quoi que `feed-rs` ait déjà assaini (`./parse.sdd`,
+/// `Must`, amendement 2026-11-30) ; tout autre type est écarté. Les caractères `U+0000` sont
+/// retirés avant l'assainissement (`OI-9`).
 fn contenu_sur(contenu: &Content) -> Option<String> {
     let type_contenu = contenu.content_type.as_str();
     let sur = est_contenu_html(type_contenu);
     if sur {
-        contenu.body.as_ref().map(|b| retirer_nuls(b))
+        contenu.body.as_ref().map(|b| ammonia::clean(&retirer_nuls(b)))
     } else {
         None
     }
@@ -834,5 +835,50 @@ mod tests {
             Some(resume_attendu),
             "un résumé texte reste échappé"
         );
+    }
+
+    /// Scenario « un type écrit autrement n'échappe pas à l'assainissement » (amendement
+    /// 2026-11-30 de `./parse.sdd`, DSD `feeds` `DEC-8`) : un Atom dont trois entrées déclarent
+    /// leur contenu `TEXT/HTML`, `Text/Html` et `APPLICATION/XHTML+XML`, chacun portant,
+    /// échappés, un paragraphe `<p>sain</p>`, un `<script>` et une image à `onerror=`. Chaque
+    /// contenu est rendu, garde `<p>sain</p>` et ne porte ni `<script` ni `onerror`.
+    #[test]
+    fn scenario_un_type_ecrit_autrement_n_echappe_pas_a_l_assainissement() {
+        let corps = "&lt;p&gt;sain&lt;/p&gt;&lt;script&gt;alert(1)&lt;/script&gt;&lt;img src=\"x\" onerror=\"alert(1)\"/&gt;";
+        let document = format!(
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n\
+             <feed xmlns=\"http://www.w3.org/2005/Atom\">\n  \
+             <title>Flux de types</title>\n  \
+             <updated>2026-11-01T00:00:00Z</updated>\n  \
+             <entry>\n    <title>Type majuscule</title>\n    <id>type-1</id>\n    \
+             <updated>2026-11-01T00:00:00Z</updated>\n    \
+             <content type=\"TEXT/HTML\">{corps}</content>\n  </entry>\n  \
+             <entry>\n    <title>Type mixte</title>\n    <id>type-2</id>\n    \
+             <updated>2026-11-01T00:00:00Z</updated>\n    \
+             <content type=\"Text/Html\">{corps}</content>\n  </entry>\n  \
+             <entry>\n    <title>Type xhtml</title>\n    <id>type-3</id>\n    \
+             <updated>2026-11-01T00:00:00Z</updated>\n    \
+             <content type=\"APPLICATION/XHTML+XML\">{corps}</content>\n  </entry>\n</feed>"
+        );
+        let flux = parse_feed(document.as_bytes(), &url_du_flux(), 10).expect("le document est analysable");
+        assert_eq!(flux.entries.len(), 3, "trois entrées");
+        for (index, entree) in flux.entries.iter().enumerate() {
+            let contenu = entree
+                .content
+                .as_deref()
+                .unwrap_or_else(|| panic!("le contenu de l'entrée {index} est rendu"));
+            assert!(
+                contenu.contains("<p>sain</p>"),
+                "le contenu de l'entrée {index} garde <p>sain</p> : {contenu}"
+            );
+            assert!(
+                !contenu.contains("<script"),
+                "le contenu de l'entrée {index} ne porte ni <script : {contenu}"
+            );
+            assert!(
+                !contenu.contains("onerror"),
+                "le contenu de l'entrée {index} ne porte ni onerror : {contenu}"
+            );
+        }
     }
 }
