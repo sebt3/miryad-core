@@ -149,9 +149,9 @@ mod tests {
             (EmbeddingError::Forbidden, "MRD-EMBEDDING-003", None),
             (EmbeddingError::ExtensionUnavailable, "MRD-EMBEDDING-004", None),
             (
-                EmbeddingError::InvalidConfig("MIRYAD_EMBEDDING_MAX_INPUT_BYTES"),
+                EmbeddingError::InvalidConfig("batch_size"),
                 "MRD-EMBEDDING-005",
-                Some("MIRYAD_EMBEDDING_MAX_INPUT_BYTES"),
+                Some("batch_size"),
             ),
         ];
         assert_eq!(cases.len(), 5, "les 5 variantes de la spec sont couvertes");

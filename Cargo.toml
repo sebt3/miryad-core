@@ -5,7 +5,6 @@ edition = "2024"
 description = "Moteur générique (auth OIDC, RBAC, REST/MCP, workflow) derrière le template d'application miryad — une ligne de trait par entité, tout le reste est fourni"
 license = "BSD-3-Clause AND Apache-2.0"
 repository = "https://github.com/sebt3/miryad-core"
-homepage = "https://github.com/sebt3/miryad-core"
 documentation = "https://docs.rs/miryad-core"
 readme = "README.md"
 keywords = ["axum", "sea-orm", "rbac", "oidc", "crud"]
@@ -175,7 +174,8 @@ notifications = ["events"]
 # en dépendance directe — la crate assainit elle-même tout HTML qu'elle garde.
 feeds = ["triggers", "dep:feed-rs", "dep:ammonia", "dep:ipnet", "tokio/net"]
 # Plongaisons (Solution `embedding`) : déclencheurs + `sqlx-postgres` (seule feature, hors
-# `lymaille-pg`, qui met `sqlx-postgres` dans le graphe — contrôle de graphe de tooling.sdd).
+# `lymaille-pg`, qui met `sqlx-postgres` dans le graphe — contrôle de graphe de tooling.sdd). La feature contracte aussi
+# `lymaille?/embedder`.
 embedding = ["triggers", "sea-orm/sqlx-postgres", "lymaille?/embedder"]
 # Tableaux de bord (Solution `dashboards`) : registre à schéma JSON (`jsonschema`, déjà tirée par
 # `mcp`) et export des définitions (`ts-rs`, déjà tirée par `lymaille`) — aucune dépendance nouvelle.
