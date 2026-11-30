@@ -82,9 +82,6 @@ pub(crate) enum Comportement {
     /// Le service refuse ces textes → `ProviderError::Rejected` pour tout lot les contenant.
     Rejected,
     /// Panne concernant ces textes → `ProviderError::Unavailable` pour tout lot les contenant.
-    // [!] Case E17 : variante au contrat de ./test_support.sdd (`Exposes`, comportements par
-    // texte) mais sans constructeur de test à ce jour — signalée, non masquée ; à trancher.
-    #[allow(dead_code)]
     Unavailable,
     /// Le vecteur de ce texte porte le signal `truncated` (`FR-9`).
     Truncated,
@@ -253,12 +250,19 @@ impl EmbeddingProvider for ScriptedProvider {
         if let Some(erreur) = panne_globale {
             return Err(erreur);
         }
-        for texte in texts {
-            match comportements.get(texte) {
-                Some(Comportement::Rejected) => return Err(ProviderError::Rejected),
-                Some(Comportement::Unavailable) => return Err(ProviderError::Unavailable),
-                Some(Comportement::Truncated) | None => {}
-            }
+        // Amendement 2026-11-30 : un lot portant à la fois un texte `Rejected` et un texte
+        // `Unavailable` rend `Rejected`, quel que soit leur ordre.
+        if texts
+            .iter()
+            .any(|texte| comportements.get(texte) == Some(&Comportement::Rejected))
+        {
+            return Err(ProviderError::Rejected);
+        }
+        if texts
+            .iter()
+            .any(|texte| comportements.get(texte) == Some(&Comportement::Unavailable))
+        {
+            return Err(ProviderError::Unavailable);
         }
         Ok(texts
             .iter()
@@ -436,6 +440,41 @@ mod tests {
             appels.get(1).expect("un second lot"),
             appels.get(2).expect("un troisième lot"),
             "les deux lots suivants, identiques, sont enregistrés tels quels"
+        );
+    }
+
+    /// Scenario « le refus prime sur la panne » : un texte programmé `Rejected` et un autre
+    /// `Unavailable`. `embed` reçoit les deux dans un ordre puis dans l'autre, puis le second
+    /// seul : `Rejected`, `Rejected`, puis `Unavailable`.
+    #[tokio::test]
+    async fn le_refus_prime_sur_la_panne() {
+        let fournisseur = ScriptedProvider::nouveau("scripte", 3)
+            .avec_comportement("refuse", Comportement::Rejected)
+            .avec_comportement("panne", Comportement::Unavailable);
+
+        let premier = fournisseur
+            .embed(&["refuse".to_string(), "panne".to_string()])
+            .await;
+        assert_eq!(
+            premier.map(|_| ()),
+            Err(ProviderError::Rejected),
+            "le refus prime sur la panne, quel que soit l'ordre"
+        );
+
+        let second = fournisseur
+            .embed(&["panne".to_string(), "refuse".to_string()])
+            .await;
+        assert_eq!(
+            second.map(|_| ()),
+            Err(ProviderError::Rejected),
+            "le refus prime sur la panne, quel que soit l'ordre"
+        );
+
+        let seul = fournisseur.embed(&["panne".to_string()]).await;
+        assert_eq!(
+            seul.map(|_| ()),
+            Err(ProviderError::Unavailable),
+            "le texte seul rend la panne"
         );
     }
 }

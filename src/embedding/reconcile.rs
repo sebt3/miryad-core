@@ -1210,6 +1210,93 @@ mod tests {
             assert!(bail, "le second refus est espace avec un recul plus long");
         }
 
+        /// Scenario « une panne pendant le renvoi un par un arrête le run » : cinq lignes
+        /// insérées dans cet ordre — ordinaire, texte `Rejected`, texte `Unavailable`, deux
+        /// ordinaires — et un lot de 4. Un appel groupé puis trois unitaires dans l'ordre
+        /// d'insertion et aucun autre ; la première ligne est écrite ; la deuxième, la troisième
+        /// et la quatrième, jamais renvoyée, sont à `attempts` 1 avec leur échéance et sans
+        /// vecteur ; le rapport compte `claimed` 4, `embedded` 1, `failed` 3 ; la cinquième
+        /// n'est ni réservée ni touchée.
+        #[tokio::test]
+        #[ignore = "exige PostgreSQL (MIRYAD_TEST_PG_URL)"]
+        async fn scenario_une_panne_pendant_le_renvoi_un_par_un_arrete_le_run() {
+            let db = table_posee(&[
+                "texte ordinaire un",
+                "texte refuse",
+                "texte panne",
+                "texte ordinaire deux",
+                "texte ordinaire trois",
+            ])
+            .await;
+            let fournisseur = Arc::new(
+                ScriptedProvider::nouveau("m1", 3)
+                    .avec_comportement("texte refuse", Comportement::Rejected)
+                    .avec_comportement("texte panne", Comportement::Unavailable),
+            );
+            let service = service_sur(
+                &db,
+                Arc::clone(&fournisseur),
+                EmbeddingLimits {
+                    batch_size: 4,
+                    ..EmbeddingLimits::default()
+                },
+            );
+
+            let rapport = reconcile(&service).await.expect("le run reussit");
+            assert_eq!(rapport.claimed, 4, "quatre lignes reservees");
+            assert_eq!(rapport.embedded, 1, "la premiere ligne est ecrite");
+            assert_eq!(rapport.failed, 3, "refuse, panne et ordinaire restant");
+            assert_eq!(rapport.empty, 0);
+            assert_eq!(rapport.superseded, 0);
+            assert_eq!(rapport.truncated, 0);
+
+            let appels = fournisseur.appels();
+            assert_eq!(
+                appels,
+                vec![
+                    vec![
+                        "texte ordinaire un".to_string(),
+                        "texte refuse".to_string(),
+                        "texte panne".to_string(),
+                        "texte ordinaire deux".to_string(),
+                    ],
+                    vec!["texte ordinaire un".to_string()],
+                    vec!["texte refuse".to_string()],
+                    vec!["texte panne".to_string()],
+                ],
+                "un appel groupe puis trois unitaires dans l'ordre d'insertion, aucun autre"
+            );
+
+            let (nul, dims, modele, embedded, stale, attempts, bail) = etat_crate(&db, 1).await;
+            assert!(!nul, "la premiere ligne a son vecteur");
+            assert_eq!(dims, Some(3));
+            assert_eq!(modele.as_deref(), Some("m1"));
+            assert!(embedded);
+            assert!(!stale);
+            assert_eq!(attempts, 0);
+            assert!(!bail);
+
+            for id in 2..=4 {
+                let (nul, dims, modele, embedded, stale, attempts, bail) = etat_crate(&db, id).await;
+                assert!(nul, "la ligne {id} n'a pas de vecteur");
+                assert_eq!(dims, None);
+                assert_eq!(modele, None, "la ligne {id} n'a aucune autre colonne ecrite");
+                assert!(!embedded);
+                assert!(stale, "la ligne {id} reste a traiter");
+                assert_eq!(attempts, 1, "la ligne {id} compte un essai");
+                assert!(bail, "la ligne {id} porte le recul");
+            }
+
+            let (nul, dims, modele, embedded, stale, attempts, bail) = etat_crate(&db, 5).await;
+            assert!(nul, "la cinquieme ligne n'est pas reservee");
+            assert_eq!(dims, None);
+            assert_eq!(modele, None);
+            assert!(!embedded);
+            assert!(stale, "la cinquieme ligne n'est pas touchee");
+            assert_eq!(attempts, 0);
+            assert!(!bail);
+        }
+
         /// Scenario « une troncature se signale sans le texte » : un fournisseur qui tronque un
         /// texte contenant `secret`. `truncated` vaut 1, une trace warn porte la table et
         /// l'identifiant, et `secret` ne parait dans aucune trace.
