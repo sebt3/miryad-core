@@ -28,7 +28,18 @@ Depends on:
   /src/embedding/search.sdd, /src/embedding/config.sdd, ./entries.sdd, ./vector.sdd.
 
 Tasks:
-  [ ] Lot 3, case V6 : tests d'abord (un par `Scenario`, `banc_pg`), puis ./search.rs ; déclarer le module dans ./mod.rs.
+  [x] Lot 3, case V6 : tests d'abord (un par `Scenario`, `banc_pg`), puis ./search.rs ; déclarer le module dans ./mod.rs.
+      Validé 2026-11-30 (synthèse validator PASS : les deux bancs joués par le primary —
+      2 passed rc 0 — abonnements disjoints, plus proche chez autrui écartée, distances
+      croissantes, repli dans les flux suivis, distances `None` ; troisième Scenario vert
+      sur MockDatabase à zéro attente ; ordre du `Must` tenu, rien de réimplémenté,
+      `degraded` et `not_up_to_date` passés tels quels).
+      [?] Le troisième Scenario n'est pas sur banc alors que la tâche dit `banc_pg` : il
+          ne consulte aucune base et le Mock à zéro attente prouve de surcroît l'absence
+          de requête. Choix provisoire : la voie Mock, précédent E12.
+      [?] Les deux `allow(dead_code)` de entries.rs citant V6 sont devenus no-op (le
+          consommateur est là). Choix provisoire : retirés à la première main sur
+          entries.rs — demandés à la case V7.
 
 Done when:
   Les `Scenario` sont verts sur `feeds,embedding` et `--all-features`, banc joué.

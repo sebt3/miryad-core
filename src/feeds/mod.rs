@@ -67,6 +67,11 @@ pub mod poll;
 /// routes sous `/api/v1/feeds`, aucune logique — `resolve_user`, ./subscriptions.rs et
 /// ./entries.rs, traduction de l'erreur.
 pub mod rest;
+/// Recherche sémantique des entrées suivies (`./search.sdd`, case V6), compilée seulement sous
+/// la feature `embedding` en plus de `feeds` (`./mod.sdd`, amendement 2026-11-29) : le moteur
+/// commun des surfaces, délégation à `../embedding` sous la condition d'abonnement.
+#[cfg(feature = "embedding")]
+pub mod search;
 /// Step de workflow `feeds_poll` et liaison interne `feeds-poll` (`./step.sdd`, case F16) :
 /// l'interrogation des flux dus enveloppée dans un kind, réservée aux runs du sujet système.
 pub mod step;
@@ -101,6 +106,9 @@ pub use mcp::register_feed_tools;
 pub use policy::{FeedsNetPolicy, IpNet};
 pub use poll::{PollReport, poll_due};
 pub use rest::feeds_router;
+// ./mod.sdd amendement 2026-11-29 : ré-export plat de ./search.sdd (`Exposes`), sous `embedding`.
+#[cfg(feature = "embedding")]
+pub use search::search_entries;
 pub use step::{FeedsPollStep, feeds_poll_binding};
 pub use subscriptions::{SubscriptionView, list_subscriptions, subscribe, unsubscribe};
 // ./mod.sdd amendement 2026-11-29 : ré-export plat de ./vector.sdd (`Exposes`), sous `embedding`.
