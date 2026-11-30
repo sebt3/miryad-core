@@ -134,6 +134,7 @@ pub(crate) use migration::migrations;
 #[cfg(feature = "embedding")]
 pub(crate) use vector_migration::migrations as vector_migrations;
 
-// Le Scenario « la surface plate existe sous feeds » (`./mod.sdd`) est verrouillé par le témoin
-// `feeds_gated_surface` de `/src/lib.rs`, sous le même gating que ce module (patron des cases
-// `notifications` et `triggers` de la racine) — aucun témoin inline ne s'ajoute ici.
+// Le Scenario « la surface plate existe sous feeds » (`./mod.sdd`) est verrouillé par les témoins
+// `feeds_gated_surface` et `feeds_search_gated_surface` (amendement 2026-11-29, case V10) de
+// `/src/lib.rs`, sous le même gating que ce module (patron des cases `notifications` et
+// `triggers` de la racine) — aucun témoin inline ne s'ajoute ici.

@@ -37,7 +37,16 @@ Depends on:
 Tasks:
   [x] Lot 2, case F20 : tests d'abord (témoin de compilation nommant chaque ré-export plat, et surface de la racine décrite à /src/lib.sdd), puis ./mod.rs, la doc de crate et les tests de surface de /src/lib.rs (modifiable pour cette case).
     Validé 2026-11-29 (synthèse validator PASS : déclarations exactement l'@Exposes, @fetch/@ingest/@parse/@migration jamais @pub, @grep @pub use — vingt-sept @items nom à nom, aucun de trop ; @doc de module aux six @items de @câblage + « entrées jamais purgées » + @triade @title/@summary/@content, prose périmée partie ; @lib.rs — ligne de @tableau « @hors défaut » / « @implique @triggers » avec @feed-rs/@ipnet véridiques au @manifest, @feeds_gated_surface au @patron @notifications (les vingt-sept @noms @plat @nommés, @cfg @mcp/@lymaille compris), @all_features_surface enrichi, @scénarios existants verts rejoués ; @Done @when tenu — témoin compilé sous @feeds, @feeds+mcp, @feeds+lymaille et @--all-features, @grep @allow : deux @allows @permanents justifiés seulement, zéro @dead_code/@unused_imports provisoire ; @verrou @feeds_entry_created_porte_sa_description — @notifiable() est l'SEUL accesseur de @description, @gated @notifications : sous @feeds @seul la @description est @réellement @inobservable, @tranchant consigné ; @batterie ciblée + fmt + @specdd lint rc 0).
-  [ ] Lot 3, case V10 : tests d'abord (témoin de compilation des ré-exports neufs), puis ./mod.rs et les tests de surface de /src/lib.rs (modifiable pour cette case).
+  [x] Lot 3, case V10 : tests d'abord (témoin de compilation des ré-exports neufs), puis ./mod.rs et les tests de surface de /src/lib.rs (modifiable pour cette case).
+      Validé 2026-11-30 (synthèse validator PASS : zéro allow provisoire citant une case
+      dans les deux modules — le solde distribué E17/V5–V9 vérifié vide, allows
+      contractuels intacts ; parité des ré-exports neufs nom à nom sous les bonnes
+      features, `vector_migrations` vivant par l'appelant de migration/mod.rs ; témoin
+      `feeds_search_gated_surface` au patron E17, scindé pour le seuil `too_many_lines`
+      sans allow)
+      [?] La ligne `feeds` du tableau des features ne dit pas la tranche recherche sous
+          feeds+embedding : rien de la tâche ni de lib.sdd ne l'exigeait à V10. Choix
+          provisoire : non touchée, un amendement de lib.sdd est nécessaire pour la dire.
 
 Done when:
   Le témoin compile sous `feeds`, `--features feeds,mcp`, `--features feeds,lymaille` et `--all-features`, sans `allow` provisoire.

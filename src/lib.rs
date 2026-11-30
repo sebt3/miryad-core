@@ -625,8 +625,8 @@ mod tests {
         );
     }
 
-    /// Scénario verrouillé : « la surface plate existe sous feeds » (`./feeds/mod.sdd`, case
-    /// F20) et « surface sous feeds » (`./lib.sdd`, amendement 2026-11-27). Sous
+    /// Scénario verrouillé : « la surface plate existe sous feeds » (`./feeds/mod.sdd`, cases
+    /// F20 et V10) et « surface sous feeds » (`./lib.sdd`, amendement 2026-11-27). Sous
     /// `--no-default-features --features feeds` (qui implique `triggers`, donc `events`,
     /// `workflow` et `db`, dans `[features]`), le module gate résout par les chemins plats
     /// `miryad_core::feeds::…` — types en position `Option`, items de fonction référencés sans
@@ -634,7 +634,9 @@ mod tests {
     /// feature `feeds` hors `default`, impliquant `triggers`, et le `///` de la déclaration
     /// porte la même implication. Sous les features additionnelles, `register_feed_tools`
     /// (`mcp`) et `FeedsHostModule` (`lymaille`) s'ajoutent à la surface, au `cfg` près de
-    /// l'`Exposes` de `./feeds/mod.sdd`.
+    /// l'`Exposes` de `./feeds/mod.sdd`. Les ré-exports neufs de la recherche, sous `embedding`
+    /// en plus de `feeds` (amendement 2026-11-29, case V10), sont nommés par le test distinct
+    /// `feeds_search_gated_surface` — seuil `too_many_lines` du harnais oblige.
     #[cfg(feature = "feeds")]
     #[test]
     fn feeds_gated_surface() {
@@ -743,6 +745,33 @@ mod tests {
             "le `///` de `pub mod feeds` doit dire l'implication de `triggers` (`Must` de \
              `./lib.sdd`, amendement 2026-11-27) : `{mod_doc}`"
         );
+    }
+
+    /// Scénario verrouillé : « la surface plate existe sous feeds » (`./feeds/mod.sdd`,
+    /// amendement 2026-11-29, case V10) — la tranche des ré-exports neufs de la recherche,
+    /// complémentaire de `feeds_gated_surface` (case F20). Sous
+    /// `--no-default-features --features feeds,embedding`, les chemins plats neufs
+    /// `miryad_core::feeds::…` résolvent — items de fonction référencés sans appel,
+    /// `feeds_search_router` résolu sous les bornes `where` qu'il exige, jamais instancié
+    /// (patron d'`embedding_gated_surface`) — et `register_feed_search_tool` s'y ajoute sous
+    /// `mcp` en plus (case V8 de `./feeds/mcp.sdd`). Le ré-export `pub(crate)`
+    /// `vector_migrations` est prouvé vivant par son appelant de `./migration/mod.rs` (case V3).
+    #[cfg(all(feature = "feeds", feature = "embedding"))]
+    #[test]
+    fn feeds_search_gated_surface() {
+        fn _feed_search_resolves<S>()
+        where
+            S: Clone + Send + Sync + 'static,
+            crate::auth::MiryadAuthState: axum::extract::FromRef<S>,
+        {
+            std::hint::black_box(crate::feeds::search_entries);
+            std::hint::black_box(crate::feeds::register_feed_entries);
+            std::hint::black_box(crate::feeds::feeds_search_router::<S>);
+        }
+        #[cfg(feature = "mcp")]
+        fn _register_feed_search_tool_resolves() {
+            std::hint::black_box(crate::feeds::register_feed_search_tool);
+        }
     }
 
     /// Verrou de la description du type `feeds.entry.created` (solde du `[?]` de
