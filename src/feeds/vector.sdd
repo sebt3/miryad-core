@@ -48,7 +48,11 @@ Tasks:
           non exigé ici. Choix provisoire : conservé.
       [?] `&#XH;` hexadécimal majuscule accepté sans que la spec le nomme. Choix
           provisoire : extension tolérée, non mordue.
-  [ ] Lot correctif C3, case K2 : test d'abord (`Scenario` « des esperluettes en masse restent linéaires », rouge sur le code livré), puis ./vector.rs.
+  [x] Lot correctif C3, case K2 : test d'abord (`Scenario` « des esperluettes en masse restent linéaires », rouge sur le code livré), puis ./vector.rs.
+      Validé 2026-11-30 (terminée par le primary après les essais délégués) : `Scenario`
+      précisé — sa première rédaction admettait un test qui ne verrouillait ni la borne ni
+      la frontière de caractère ; quatre mutations rouges (recherche non bornée, borne 499,
+      borne 8, fenêtre non reculée à la frontière) ; aucune indexation en production.
 
 Done when:
   Les `Scenario` sont verts sur `feeds,embedding` et `--all-features`.
@@ -69,9 +73,9 @@ Scenario: les entrées malformées ne paniquent pas
   Then un texte, sans panique
 
 Scenario: des esperluettes en masse restent linéaires
-  Given un million de `&` sans `;`, puis, séparés par des espaces, une référence au nom de 33 octets, un `&` suivi de caractères multi-octets à cheval sur la borne puis d'un `;`, et `&#x41;`
+  Given un million de `&` sans `;`, puis, séparés par des espaces : une référence numérique à zéros en tête au nom de 32 octets, la même au nom de 33 octets, `&amp;` suivi d'un texte plaçant un caractère multi-octets à cheval sur la fin des 33 octets qui suivent le `&`, et `&#x41;`
   When `strip_markup` est appelée
-  Then tout reste tel quel sauf la dernière référence, qui vaut `A`, en moins de dix secondes en profil de test
+  Then les références au nom de 32 octets, `&amp;` et `&#x41;` sont décodées, celle de 33 octets et la masse restent telles quelles, en moins de dix secondes en profil de test
 
 Scenario: les entrées ne s'enregistrent qu'une fois
   Given un service d'embedding

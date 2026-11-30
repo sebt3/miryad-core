@@ -23,6 +23,10 @@ use crate::embedding::target::Target;
 /// Table vectorisée des entrées (`./vector.sdd`, `Must`).
 const TABLE: &str = "miryad_feeds_entries";
 
+/// Fenêtre de recherche du `;` d'une référence : un nom de 32 octets au plus, et le `;`
+/// (`./vector.sdd`, amendement 2026-11-30).
+const FENETRE_REFERENCE_BYTES: usize = 33;
+
 /// Cible de vectorisation des entrées de flux (`./vector.sdd`, `Exposes`) : vue type-érasée de
 /// `miryad_feeds_entries` par le trait `Target` de l'embedding.
 pub(crate) struct FeedEntryTarget {
@@ -161,9 +165,15 @@ fn decoder_entites(texte: &str) -> String {
 /// La référence posée après un `&` déjà consommé : nom, et sa valeur décodée plus la suite du
 /// texte. Les six entités nommées du contrat et les références numériques `&#N;` et `&#xH;`
 /// valides — jamais `U+0000` ; une référence inconnue, vide, débordante ou à un de ces cas
-/// n'est pas une référence et reste telle quelle.
+/// n'est pas une référence et reste telle quelle. Son nom fait au plus 32 octets : le `;` n'est
+/// cherché que dans cette fenêtre, ce qui tient le décodage linéaire (`./vector.sdd`,
+/// amendement 2026-11-30).
 fn reference(corps: &str) -> Option<(char, &str)> {
-    let (nom, suite) = corps.split_once(';')?;
+    // Fenêtre reculée à une frontière de caractère : un caractère à cheval sur sa fin ne doit
+    // pas faire perdre une référence qui le précède.
+    let limite = corps.floor_char_boundary(FENETRE_REFERENCE_BYTES);
+    let (nom, _) = corps.get(..limite)?.split_once(';')?;
+    let suite = corps.get(nom.len().saturating_add(1)..)?;
     let valeur = match nom.strip_prefix('#') {
         Some(chiffres) => {
             let (base, nombre) = match chiffres.strip_prefix(['x', 'X']) {
@@ -276,6 +286,30 @@ mod tests {
             million,
             "<".repeat(1_000_000),
             "un million de < rendus sans panique"
+        );
+    }
+
+    /// Scenario « des esperluettes en masse restent linéaires » : la durée verrouille la
+    /// linéarité ; les références à zéros en tête de 32 et 33 octets verrouillent la borne des
+    /// deux côtés ; le `é` posé à cheval sur la fin de la fenêtre verrouille la frontière.
+    #[test]
+    fn scenario_des_esperluettes_en_masse_restent_lineaires() {
+        let masse = "&".repeat(1_000_000);
+        let nom_de_32 = format!("&#x{}41;", "0".repeat(28));
+        let nom_de_33 = format!("&#x{}41;", "0".repeat(29));
+        // Après le `&` : `amp;` puis 28 octets, le `é` occupe les octets 32 et 33.
+        let suite = format!("{}é", "c".repeat(28));
+        let entree = format!("{masse} {nom_de_32} {nom_de_33} &amp;{suite} &#x41;");
+        let attendu = format!("{masse} A {nom_de_33} &{suite} A");
+
+        let debut = std::time::Instant::now();
+        let obtenu = strip_markup(&entree);
+        let duree = debut.elapsed();
+
+        assert_eq!(obtenu, attendu);
+        assert!(
+            duree.as_secs() < 10,
+            "moins de dix secondes en profil de test, mesuré {duree:?}"
         );
     }
 
