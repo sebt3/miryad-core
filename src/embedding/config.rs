@@ -145,37 +145,22 @@ impl EmbeddingService {
         self.provider.is_some()
     }
 
-    // Pas encore d'appelant hors tests : consommé par la case E9 (./reconcile.sdd) et la case
-    // E12 (./search.sdd) — allow admis par ./mod.sdd (Must, cases E1 à E16) jusqu'à E17.
-    #[allow(dead_code)]
     pub(crate) fn db(&self) -> &DatabaseConnection {
         &self.db
     }
 
-    // Pas encore d'appelant hors tests : consommé par la case E9 (./reconcile.sdd) et la case
-    // E12 (./search.sdd) — allow admis par ./mod.sdd (Must, cases E1 à E16) jusqu'à E17.
-    #[allow(dead_code)]
     pub(crate) fn provider(&self) -> Option<&dyn EmbeddingProvider> {
         self.provider.as_deref()
     }
 
-    // Pas encore d'appelant hors tests : consommé par la case E9 (./reconcile.sdd) et la case
-    // E12 (./search.sdd) — allow admis par ./mod.sdd (Must, cases E1 à E16) jusqu'à E17.
-    #[allow(dead_code)]
     pub(crate) fn limits(&self) -> EmbeddingLimits {
         self.limits
     }
 
-    // Pas encore d'appelant hors tests : consommé par la case E9 (./reconcile.sdd) — allow admis
-    // par ./mod.sdd (Must, cases E1 à E16) jusqu'à E17.
-    #[allow(dead_code)]
     pub(crate) fn targets(&self) -> Vec<&dyn Target> {
         self.targets.iter().map(|target| &**target).collect()
     }
 
-    // Pas encore d'appelant hors tests : consommé par la case E12 (./search.sdd) — allow admis
-    // par ./mod.sdd (Must, cases E1 à E16) jusqu'à E17.
-    #[allow(dead_code)]
     pub(crate) fn target(&self, table: &str) -> Option<&dyn Target> {
         let index = self.targets.partition_point(|target| target.table() < table);
         self.targets

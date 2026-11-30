@@ -90,7 +90,6 @@ impl std::error::Error for ProviderError {}
 /// composante est non finie ou de valeur absolue supérieure à `f32::MAX`, ou qui est entièrement
 /// nulle — une composante de valeur absolue inférieure à `f32::MIN_POSITIVE` comptant comme
 /// nulle — vaut [`ProviderError::Unavailable`]. Toute erreur du fournisseur traverse inchangée.
-#[allow(dead_code)] // Case E9 (./reconcile.sdd) puis E12 (./search.sdd) : premières appelantes ; allow admis par ./mod.sdd (Must, cases E1 à E16) jusqu'à E17.
 pub(crate) async fn embed_checked(
     provider: &dyn EmbeddingProvider,
     texts: &[String],
@@ -129,7 +128,6 @@ pub(crate) async fn embed_checked(
 /// La forme texte `[a,b,c]` que PostgreSQL convertit en `vector` (`./provider.sdd`, `Exposes`) :
 /// chaque composante au format flottant court, une composante de valeur absolue inférieure à
 /// `f32::MIN_POSITIVE` écrite `0`.
-#[allow(dead_code)] // Case E9 (./reconcile.sdd) puis E12 (./search.sdd) : premières appelantes ; allow admis par ./mod.sdd (Must, cases E1 à E16) jusqu'à E17.
 pub(crate) fn vector_literal(vector: &[f64]) -> String {
     let min_positive = f64::from(f32::MIN_POSITIVE);
     let mut rendu = String::from("[");

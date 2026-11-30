@@ -116,6 +116,7 @@
 //! | `triggers` | Déclencheurs de workflow : liaisons paramétrées par horaire ou par événement, réveillées par l'objet périodique de `workflow`, consommées via le journal d'événements ; hors défaut, implique `events` (donc `workflow` et `db`) | aucune de plus (via `events`) |
 //! | `notifications` | Boîte de réception : notifications créées à la remise des événements, lecture groupée, marquage, coupures, purge par l'objet périodique de `workflow` ; surfaces REST et MCP fournies par la crate ; hors défaut, implique `events` (donc `workflow` et `db`) | aucune de plus (via `events`) |
 //! | `feeds` | Flux Atom et RSS : abonnements, récupération gardée, entrées dédoublonnées ; surfaces REST et MCP fournies par la crate ; hors défaut, implique `triggers` (donc `events`, `workflow` et `db`) | `feed-rs`, `ipnet` |
+//! | `embedding` | Plongaisons sémantiques : colonnes `vector`, réconciliation par step et recherche exacte sans index ; surfaces REST et MCP fournies par la crate ; hors défaut, implique `triggers` (donc `events`, `workflow` et `db`) ; exige PostgreSQL et `pgvector` | `sea-orm/sqlx-postgres` |
 //!
 //! Voir aussi la bibliothèque [`dsd/`](https://github.com/sebt3/miryad-core/tree/main/dsd) : le Domain
 //! [`miryad-core`](https://github.com/sebt3/miryad-core/blob/main/dsd/miryad-core.md) et une Solution par
@@ -768,6 +769,126 @@ mod tests {
         );
     }
 
+    /// Scénario verrouillé : « la surface plate existe sous embedding » (`./embedding/mod.sdd`,
+    /// case E17) et « surface sous embedding » (`./lib.sdd`, amendement 2026-11-29). Sous
+    /// `--no-default-features --features embedding` (qui implique `triggers`, donc `events`,
+    /// `workflow` et `db`, et ajoute `sea-orm/sqlx-postgres`, dans `[features]`), le module gate
+    /// résout par les chemins plats `miryad_core::embedding::…` — types en position `Option`,
+    /// items de fonction référencés sans appel — et la doc de crate honore l'amendement : le
+    /// tableau nomme la feature `embedding` hors `default`, impliquant `triggers`, et exigeant
+    /// PostgreSQL et `pgvector` ; le `///` de la déclaration porte la même implication. Sous les
+    /// features additionnelles, `register_search_tool` (`mcp`) et `LymailleProvider`
+    /// (`lymaille`) s'ajoutent à la surface, au `cfg` près de l'`Exposes` de
+    /// `./embedding/mod.sdd`.
+    #[cfg(feature = "embedding")]
+    #[test]
+    fn embedding_gated_surface() {
+        // Témoins en position de type, groupés par tranche de sept paramètres ou moins (seuil
+        // `clippy::too_many_arguments`, harnais `pedantic`) — jamais instanciés.
+        fn witness_error_provider(
+            _: Option<crate::embedding::EmbeddingError>,
+            _: Option<crate::embedding::EmbeddingFailure>,
+            _: Option<crate::embedding::Embedding>,
+            _: Option<&dyn crate::embedding::EmbeddingProvider>,
+            _: Option<crate::embedding::ProviderError>,
+        ) {
+        }
+        fn witness_service(
+            _: Option<crate::embedding::EmbeddingLimits>,
+            _: Option<crate::embedding::EmbeddingService>,
+            _: Option<crate::embedding::ReconcileReport>,
+            _: Option<crate::embedding::EmbeddingReconcileStep>,
+        ) {
+        }
+        fn witness_search(
+            _: Option<crate::embedding::SearchParams>,
+            _: Option<crate::embedding::SearchHit<()>>,
+            _: Option<crate::embedding::SearchResults<()>>,
+        ) {
+        }
+        // `search_router` est générique sur la ressource et l'état de l'hôte : résolu sous les
+        // bornes `where` qu'il exige, jamais instancié (patron de `all_features_surface`).
+        fn _search_router_resolves<E, S>()
+        where
+            E: crate::embedding::EmbeddableResource,
+            S: Clone + Send + Sync + 'static,
+            crate::auth::MiryadAuthState: axum::extract::FromRef<S>,
+        {
+            std::hint::black_box(crate::embedding::default_text::<E>);
+            std::hint::black_box(crate::embedding::search::<E>);
+            std::hint::black_box(crate::embedding::search_router::<E, S>);
+        }
+        #[cfg(feature = "mcp")]
+        fn _register_search_tool_resolves<E: crate::embedding::EmbeddableResource>() {
+            std::hint::black_box(crate::embedding::register_search_tool::<E>);
+        }
+        // `LymailleProvider` n'existe que sous `lymaille` en plus d'`embedding` (`Exposes` de
+        // `./embedding/mod.sdd`) ; en position de type, jamais instancié.
+        #[cfg(feature = "lymaille")]
+        fn _witness_lymaille(_: Option<crate::embedding::LymailleProvider<()>>) {}
+        witness_error_provider(None, None, None, None, None);
+        witness_service(None, None, None, None);
+        witness_search(None, None, None);
+        // Fonctions et constantes référencées en valeur sans être appelées — leur sémantique est
+        // prouvée dans les tests inline de leurs fichiers (patron de
+        // `notifications_gated_surface`).
+        std::hint::black_box(crate::embedding::add_embedding_columns::<sea_orm::DatabaseConnection>);
+        std::hint::black_box(crate::embedding::drop_embedding_columns::<sea_orm::DatabaseConnection>);
+        std::hint::black_box(crate::embedding::reconcile);
+        std::hint::black_box(crate::embedding::embedding_reconcile_binding);
+        std::hint::black_box(crate::embedding::DEFAULT_SEARCH_LIMIT);
+        std::hint::black_box(crate::embedding::MAX_SEARCH_LIMIT);
+        std::hint::black_box(crate::embedding::MAX_QUERY_BYTES);
+        let lib = crate_source();
+        let doc = crate_doc_block(lib);
+        let embedding_row = doc
+            .lines()
+            .find(|line| line.trim_start().starts_with("//! | `embedding`"))
+            .expect(
+                "le tableau des features de la doc de crate doit nommer `embedding` \
+                 (`Must` de `./lib.sdd`, amendement 2026-11-29)",
+            );
+        assert!(
+            embedding_row.contains("hors défaut") && embedding_row.contains("implique `triggers`"),
+            "la ligne `embedding` doit dire la feature hors défaut et impliquant `triggers` : \
+             `{embedding_row}`"
+        );
+        assert!(
+            embedding_row.contains("PostgreSQL") && embedding_row.contains("pgvector"),
+            "la ligne `embedding` doit dire l'exigence de PostgreSQL et de `pgvector` \
+             (amendement 2026-11-29 de `./lib.sdd`) : `{embedding_row}`"
+        );
+        let decl_at = lib
+            .find("pub mod embedding;")
+            .expect("`pub mod embedding` est déclaré à la racine");
+        // Même collecte que `notifications_gated_surface` : saut des lignes d'attribut avant le
+        // bloc `///`, garde anti-vacuité.
+        let mod_doc: String = lib[..decl_at]
+            .lines()
+            .rev()
+            .skip_while(|line| {
+                let trimmed = line.trim_start();
+                trimmed.is_empty() || trimmed.starts_with("#[")
+            })
+            .take_while(|line| line.trim_start().starts_with("///"))
+            .map(str::trim)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            !mod_doc.is_empty(),
+            "la collecte du `///` de `pub mod embedding` doit trouver un bloc de doc non vide \
+             (garde anti-vacuité) : `{mod_doc}`"
+        );
+        assert!(
+            mod_doc.contains("implique `triggers`"),
+            "le `///` de `pub mod embedding` doit dire l'implication de `triggers` (`Must` de \
+             `./lib.sdd`, amendement 2026-11-29) : `{mod_doc}`"
+        );
+    }
+
     // Les six tests de contrat documentaire (`test_lint_exemption_alignment`,
     // `query_doc_matches_reality`, `hook_error_doc`, `doc_links_feature_stable`,
     // `documented_paths_resolve`, `bin_target_unaffected`) comparent le contrat racine au source
@@ -1117,7 +1238,8 @@ mod tests {
     /// modules toujours compilés par témoins de types, `workflow` par ses quatre items promis,
     /// `frontend` et `mcp` par l'item de leur routeur sous bornes, jamais appelé ; `dashboards`,
     /// `events` et `triggers` s'y ajoutent depuis l'amendement 2026-11-24 par des témoins de
-    /// leurs modules gates, `notifications` et `feeds` depuis l'amendement 2026-11-27.
+    /// leurs modules gates, `notifications` et `feeds` depuis l'amendement 2026-11-27, et
+    /// `embedding` depuis l'amendement 2026-11-29.
     #[cfg(all(feature = "static-frontend", feature = "mcp", feature = "workflow"))]
     #[test]
     fn all_features_surface() {
@@ -1180,6 +1302,14 @@ mod tests {
         // témoins de types, jamais instanciés.
         #[cfg(feature = "feeds")]
         fn witness_feeds(_: Option<crate::feeds::FeedsError>, _: Option<crate::feeds::FeedsService>) {}
+        // Amendement 2026-11-29 (`embedding`) : même contrat pour le module gated de plus —
+        // témoins de types, jamais instanciés.
+        #[cfg(feature = "embedding")]
+        fn witness_embedding(
+            _: Option<crate::embedding::EmbeddingError>,
+            _: Option<crate::embedding::EmbeddingService>,
+        ) {
+        }
         witness(None, None, None, None);
         witness_always(None, None, None, None);
         witness_workflow(None, None, None, None);
@@ -1193,6 +1323,8 @@ mod tests {
         witness_notifications(None, None);
         #[cfg(feature = "feeds")]
         witness_feeds(None, None);
+        #[cfg(feature = "embedding")]
+        witness_embedding(None, None);
     }
 
     /// Scénario verrouillé : « l'exécutable miryad reste hors de l'exemption racine »

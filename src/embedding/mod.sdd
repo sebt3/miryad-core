@@ -33,7 +33,21 @@ Depends on:
   les enfants listés en `References`.
 
 Tasks:
-  [ ] Lot 3, case E17 : tests d'abord (témoin de compilation nommant chaque ré-export plat, et surface de la racine de /src/lib.sdd), puis ./mod.rs, la doc de crate et les tests de surface de /src/lib.rs (modifiable pour cette case).
+  [x] Lot 3, case E17 : tests d'abord (témoin de compilation nommant chaque ré-export plat, et surface de la racine de /src/lib.sdd), puis ./mod.rs, la doc de crate et les tests de surface de /src/lib.rs (modifiable pour cette case).
+      Validé 2026-11-30 (synthèse validator PASS au deuxième passage — le premier était
+      FAIL, les livrables /src/lib.rs manquaient : ligne `embedding` du tableau des
+      features, témoin racine `embedding_gated_surface`, `witness_embedding` de
+      `all_features_surface` — livrés depuis, conformes à l'amendement 2026-11-29 de
+      lib.sdd ; surface plate nommément verrouillée sous les bonnes features, dix-sept
+      allows provisoires retirés avec appelants vérifiés un par un, la garde de config.rs
+      reconfirmée comme allow contractuel permanent).
+      [!] `Comportement::Unavailable` (test_support.rs) : exigée par l'`Exposes` de
+          test_support.sdd, jouée par aucun test — les pannes `Unavailable` passent par
+          le chemin global `en_panne`, jamais par le texte programmé ; un
+          `allow(dead_code)` restreint à la variante subsiste, hors de l'exception
+          littérale du `Must` qui n'admet que les allows citant une case V. À trancher :
+          test programmant un texte `Unavailable`, ou variante retirée de la spec et du
+          code.
 
 Done when:
   Le témoin compile sous `embedding`, `--features embedding,mcp`, `--features embedding,lymaille` et `--all-features`.

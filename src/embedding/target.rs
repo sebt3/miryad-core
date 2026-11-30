@@ -24,9 +24,6 @@ use crate::embedding::source::declaration;
 /// Vue type-érasée d'une table vectorisée (`./target.sdd`, `Exposes`) : où écrire, quoi
 /// vectoriser, où chercher par mot-clé. Commune aux ressources (`ResourceTarget`) et aux entrées
 /// de flux (`../feeds/vector.sdd`).
-// Pas encore d'appelant : consommé par la case E9 (./reconcile.sdd) et les cases E12/E13
-// (./search.sdd), vérifiés dans leurs Tasks — allow admis par ./mod.sdd (case E17 le retire).
-#[allow(dead_code)]
 #[async_trait]
 pub(crate) trait Target: Send + Sync {
     /// Nom de la table vectorisée, sans schéma.
@@ -51,9 +48,6 @@ pub(crate) trait Target: Send + Sync {
 
 /// La cible d'une ressource vectorisée (`./target.sdd`, `Exposes`) : la déclaration lue au
 /// montage par `declaration::<E>()`, plus la marque du type d'entité pour lire les lignes.
-// Pas encore d'appelant hors tests : consommé par la case E9 (./reconcile.sdd) et les cases
-// E12/E13 (./search.sdd) — allow admis par ./mod.sdd (case E17 le retire).
-#[allow(dead_code)]
 pub(crate) struct ResourceTarget<E: EmbeddableResource> {
     /// Déclaration validée à la construction : table, colonne de clé, colonnes sources.
     declaration: Declaration,
@@ -69,9 +63,6 @@ impl<E: EmbeddableResource> ResourceTarget<E> {
     /// # Errors
     ///
     /// [`EmbeddingError::InvalidDeclaration`] nommant la règle violée par la déclaration.
-    // Pas encore d'appelant hors tests : consommé par la case E9 (./reconcile.sdd) et les cases
-    // E12/E13 (./search.sdd) — allow admis par ./mod.sdd (case E17 le retire).
-    #[allow(dead_code)]
     pub(crate) fn new() -> Result<Self, EmbeddingError> {
         Ok(Self {
             declaration: declaration::<E>()?,

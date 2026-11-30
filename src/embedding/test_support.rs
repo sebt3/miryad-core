@@ -77,13 +77,14 @@ pub(crate) async fn pg_db() -> DatabaseConnection {
 
 /// Comportement programmé pour un texte (`./test_support.sdd`, `Exposes`) : erreur par lot
 /// (`Rejected`, `Unavailable`) ou signal `truncated` porté par le vecteur de ce texte.
-#[allow(dead_code)]
-// Cases E9 (./reconcile.sdd) et E12 (./search.sdd) : premières consommatrices de Unavailable et Truncated ; allow admis par ./mod.sdd (Must, cases E1 à E16) jusqu'à E17.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Comportement {
     /// Le service refuse ces textes → `ProviderError::Rejected` pour tout lot les contenant.
     Rejected,
     /// Panne concernant ces textes → `ProviderError::Unavailable` pour tout lot les contenant.
+    // [!] Case E17 : variante au contrat de ./test_support.sdd (`Exposes`, comportements par
+    // texte) mais sans constructeur de test à ce jour — signalée, non masquée ; à trancher.
+    #[allow(dead_code)]
     Unavailable,
     /// Le vecteur de ce texte porte le signal `truncated` (`FR-9`).
     Truncated,
@@ -176,7 +177,6 @@ impl ScriptedProvider {
     }
 
     /// Fixe le vecteur rendu pour `texte` (sinon le vecteur est le déterministe du texte).
-    #[allow(dead_code)] // Cases E9 (./reconcile.sdd) et E12 (./search.sdd) : premières consommatrices de la fixation texte par texte ; allow admis par ./mod.sdd (Must, cases E1 à E16) jusqu'à E17.
     pub(crate) fn avec_vecteur(self, texte: &str, vecteur: Vec<f64>) -> Self {
         self.etat
             .lock()
@@ -197,7 +197,6 @@ impl ScriptedProvider {
     }
 
     /// Panne globale : tout lot rend `erreur`, quel que soit son contenu.
-    #[allow(dead_code)] // Cases E9 (./reconcile.sdd) et E12 (./search.sdd) : premières consommatrices de la panne globale ; allow admis par ./mod.sdd (Must, cases E1 à E16) jusqu'à E17.
     pub(crate) fn en_panne(self, erreur: ProviderError) -> Self {
         self.etat
             .lock()

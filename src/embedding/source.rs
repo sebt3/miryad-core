@@ -77,9 +77,6 @@ pub fn default_text<E: EmbeddableResource>(model: &E::Model) -> String {
 }
 
 /// Déclaration lue depuis le type d'entité, prête à être interpolée en SQL (`./source.sdd`).
-// Les champs n'ont pas encore d'appelant : consommés par la case E7 (./target.sdd,
-// `ResourceTarget`) — allow admis par ./mod.sdd (case E17 les retire).
-#[allow(dead_code)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Declaration {
     /// Nom de la table de l'entité, sans schéma.
@@ -98,9 +95,6 @@ pub(crate) struct Declaration {
 /// Rend [`EmbeddingError::InvalidDeclaration`] nommant la règle violée : `"schema"` (l'entité
 /// déclare un nom de schéma), `"table_name"`, `"columns"` (aucune colonne, plus de seize, ou un
 /// doublon), `"column_name"` ou `"column_type"` (type autre que `Char`, `String` ou `Text`).
-// Pas encore d'appelant : consommé par la case E7 (./target.sdd, `ResourceTarget::new`) —
-// allow admis par ./mod.sdd (case E17 le retire).
-#[allow(dead_code)]
 pub(crate) fn declaration<E: EmbeddableResource>() -> Result<Declaration, EmbeddingError> {
     let entity = E::default();
     if entity.schema_name().is_some() {
@@ -165,9 +159,6 @@ fn is_safe_identifier(name: &str, max_bytes: usize) -> bool {
 /// # Errors
 ///
 /// Rend [`EmbeddingError::InvalidDeclaration("table_name")`] hors de cette forme.
-// Pas encore d'appelant : consommé par la case E6 (./migration.sdd, garde avant requête) —
-// allow admis par ./mod.sdd (case E17 le retire).
-#[allow(dead_code)]
 pub(crate) fn check_table_name(name: &str) -> Result<(), EmbeddingError> {
     if is_safe_identifier(name, MAX_TABLE_NAME_BYTES) {
         Ok(())
@@ -182,9 +173,6 @@ pub(crate) fn check_table_name(name: &str) -> Result<(), EmbeddingError> {
 /// # Errors
 ///
 /// Rend [`EmbeddingError::InvalidDeclaration("column_name")`] hors de cette forme.
-// Pas encore d'appelant : consommé par la case E6 (./migration.sdd, garde avant requête) —
-// allow admis par ./mod.sdd (case E17 le retire).
-#[allow(dead_code)]
 pub(crate) fn check_column_name(name: &str) -> Result<(), EmbeddingError> {
     if is_safe_identifier(name, MAX_COLUMN_NAME_BYTES) {
         Ok(())
