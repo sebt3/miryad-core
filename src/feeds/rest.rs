@@ -245,6 +245,63 @@ async fn read_all_handler(
     Ok(Json(Marked { marked }))
 }
 
+/// Table vectorisée des entrées, cible de `register_feed_entries` (`./vector.sdd`,
+/// `TABLE_ENTREES` de ./search.rs) : son absence dans le service est une erreur de montage.
+#[cfg(feature = "embedding")]
+const TABLE_ENTREES: &str = "miryad_feeds_entries";
+
+/// Monte `GET /api/v1/feeds/entries/search` (`./rest.sdd`, amendement 2026-11-29 — DSD
+/// `embedding` `FR-8`), **à fusionner à côté** de [`feeds_router`] (montage de l'hôte) : le
+/// routeur des flux ne change pas et le segment `search` ne masque aucun identifiant d'entrée,
+/// entier. Aucune logique : exiger le principal, lire les paramètres par `parse_search_query`,
+/// résoudre l'utilisateur sur la base du service, appeler `search_entries` de ./search.rs,
+/// traduire l'erreur par `rest_error` de /src/embedding/rest.rs. La route ne contribue ni au
+/// document `OpenAPI` ni à l'IR (`Must not` de ./rest.sdd) et ne trace jamais la requête. Le
+/// `service` est une `Extension` propre au routeur, jamais un état global.
+///
+/// # Panics
+///
+/// Refuse au montage, comme `search_router` de /src/embedding/rest.rs (erreur de programmation) :
+/// la table des entrées de flux doit être enregistrée dans le `service`
+/// (`register_feed_entries` de ./vector.sdd). Le message cite la table.
+#[cfg(feature = "embedding")]
+pub fn feeds_search_router<S>(service: crate::embedding::config::EmbeddingService) -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+    MiryadAuthState: FromRef<S>,
+{
+    // Erreur de programmation, jamais une requête : la cible doit être enregistrée au montage.
+    assert!(
+        service.target(TABLE_ENTREES).is_some(),
+        "`feeds` has no embedding target registered for table `{TABLE_ENTREES}` — refusing to mount its search router",
+    );
+    Router::new().nest(
+        "/api/v1/feeds",
+        Router::new()
+            .route("/entries/search", get(search_entries_handler))
+            .layer(Extension(service)),
+    )
+}
+
+/// La route de recherche : exige un principal (contrat dual-auth de /src/auth/dual.rs), lit les
+/// paramètres par `parse_search_query`, résout l'utilisateur de `resolve_user` sur la base du
+/// service — jamais un identifiant venu de la requête — puis rend `200` le
+/// `SearchResults<EntryItem>` de ./search.rs. Erreurs par `rest_error` de /src/embedding/rest.rs.
+/// Aucune trace de la requête.
+#[cfg(feature = "embedding")]
+async fn search_entries_handler(
+    principal: AuthPrincipal,
+    Extension(service): Extension<crate::embedding::config::EmbeddingService>,
+    Query(params): Query<std::collections::HashMap<String, String>>,
+) -> Result<Json<crate::embedding::search::SearchResults<entries::EntryItem>>, RestError> {
+    let params = crate::embedding::rest::parse_search_query(&params)?;
+    let user = resolve_user(service.db(), &principal.subject, principal.email.as_deref()).await?;
+    let rendu = crate::feeds::search::search_entries(&service, user.id, params)
+        .await
+        .map_err(crate::embedding::rest::rest_error)?;
+    Ok(Json(rendu))
+}
+
 #[cfg(test)]
 mod tests {
     //! Les trois `Scenario` de ./rest.sdd : routeur monté sur SQLite migré, serveur de flux
@@ -252,13 +309,19 @@ mod tests {
     //! de ../notifications/rest.rs (Bearer émis par `issue_token`).
 
     use super::feeds_router;
+    #[cfg(feature = "embedding")]
+    use super::feeds_search_router;
     use crate::auth::oidc::MockOidcClient;
     use crate::auth::{MiryadAuthState, issue_token};
+    #[cfg(feature = "embedding")]
+    use crate::embedding::config::EmbeddingService;
     use crate::feeds::config::{FeedsLimits, FeedsService};
     use crate::feeds::entity::{entry, feed, state, subscription};
     use crate::feeds::fetch::Resolver;
     use crate::feeds::policy::{FeedsNetPolicy, IpNet};
     use crate::feeds::subscriptions::subscribe;
+    #[cfg(feature = "embedding")]
+    use crate::feeds::vector::register_feed_entries;
     use crate::migration::Migrator;
     use crate::users::resolve_user;
     use async_trait::async_trait;
@@ -268,10 +331,18 @@ mod tests {
     use sea_orm::ConnectOptions;
     use sea_orm::Database;
     use sea_orm::DatabaseConnection;
+    #[cfg(feature = "embedding")]
+    use sea_orm::DbBackend;
     use sea_orm::EntityTrait as _;
+    #[cfg(feature = "embedding")]
+    use sea_orm::MockDatabase;
     use sea_orm::PaginatorTrait as _;
+    #[cfg(feature = "embedding")]
+    use sea_orm::Value;
     use sea_orm_migration::MigratorTrait as _;
     use serde_json::json;
+    #[cfg(feature = "embedding")]
+    use std::collections::BTreeMap;
     use std::fmt::Write as _;
     use std::net::{IpAddr, Ipv4Addr};
     use std::sync::Arc;
@@ -924,5 +995,452 @@ mod tests {
             1,
             "l'abonnement de ben est intact"
         );
+    }
+
+    // ── Case V7 — surface REST de la recherche (./rest.sdd, amendement 2026-11-29) ─────
+    // Trame : ../embedding/rest.rs (case E14) — composant monté à part, paramètres par
+    // `parse_search_query`, erreurs par `rest_error`, principal exigé, zéro OpenAPI ni IR.
+    // Le `Scenario` « la route cherche dans les seuls flux suivis » est le banc de
+    // `mod banc_pg_recherche`.
+
+    /// Base PostgreSQL fictive sans aucune attente : toute requête qui l'atteint est une
+    /// erreur, le témoin clonée prouve qu'aucune n'est partie (patron de ../embedding/rest.rs).
+    #[cfg(feature = "embedding")]
+    fn mock_nu_recherche() -> (DatabaseConnection, DatabaseConnection) {
+        let db = MockDatabase::new(DbBackend::Postgres).into_connection();
+        let temoin = db.clone();
+        (db, temoin)
+    }
+
+    /// La ligne `ana` (clé `cle`) rendue au `SELECT` de `resolve_user` sur la base du service.
+    #[cfg(feature = "embedding")]
+    fn ligne_utilisateur_recherche(cle: i32, sujet: &str) -> BTreeMap<String, Value> {
+        let mut ligne = BTreeMap::new();
+        ligne.insert("id".to_string(), Value::Int(Some(cle)));
+        ligne.insert("subject".to_string(), Value::String(Some(sujet.to_string())));
+        ligne.insert("email".to_string(), Value::String(None));
+        ligne.insert("display_name".to_string(), Value::String(None));
+        ligne.insert(
+            "created_at".to_string(),
+            Value::ChronoDateTimeUtc(Some(
+                chrono::DateTime::parse_from_rfc3339("2026-01-01T00:00:00+00:00")
+                    .expect("date de test")
+                    .with_timezone(&chrono::Utc),
+            )),
+        );
+        ligne
+    }
+
+    /// Le `nombre` rendu par la requête de compte « à traiter » du repli.
+    #[cfg(feature = "embedding")]
+    fn ligne_compte_recherche(nombre: i64) -> BTreeMap<String, Value> {
+        let mut ligne = BTreeMap::new();
+        ligne.insert("nombre".to_string(), Value::BigInt(Some(nombre)));
+        ligne
+    }
+
+    /// Service d'embedding portant la cible des entrées, sans fournisseur : la voie vectorielle
+    /// est refusée, le repli par mot-clé se dit. `attendus` est la suite des jeux de résultats.
+    #[cfg(feature = "embedding")]
+    fn service_recherche(attendus: Vec<Vec<BTreeMap<String, Value>>>) -> EmbeddingService {
+        register_feed_entries(
+            EmbeddingService::new(
+                MockDatabase::new(DbBackend::Postgres)
+                    .append_query_results(attendus)
+                    .into_connection(),
+            )
+            .expect("la base PostgreSQL fictive se monte"),
+        )
+        .expect("la cible des entrées de flux s'enregistre")
+    }
+
+    /// Routeur de recherche seul monté sur l'état d'auth (la base du service est ailleurs).
+    #[cfg(feature = "embedding")]
+    fn app_recherche(service: EmbeddingService, db: DatabaseConnection) -> Router {
+        feeds_search_router::<MiryadAuthState>(service).with_state(test_state(db))
+    }
+
+    /// Requête GET anonyme rendant statut + corps brut.
+    #[cfg(feature = "embedding")]
+    async fn texte_anon(app: &Router, uri: &str) -> (StatusCode, String) {
+        let resp = app
+            .clone()
+            .oneshot(raw_request("GET", uri, &[], b""))
+            .await
+            .expect("router does not fail");
+        let status = resp.status();
+        (status, body_text(resp).await)
+    }
+
+    /// Scenario (garde de trame E14) « une cible non enregistrée ne se monte pas » : le
+    /// service n'a pas la table des entrées de flux — panic au montage citant la table.
+    #[cfg(feature = "embedding")]
+    #[test]
+    #[should_panic(expected = "miryad_feeds_entries")]
+    fn une_cible_non_enregistree_ne_se_monte_pas() {
+        let (mock, _temoin) = mock_nu_recherche();
+        let service = EmbeddingService::new(mock).expect("la base PostgreSQL fictive se monte");
+        let _route = feeds_search_router::<MiryadAuthState>(service);
+    }
+
+    /// Scenario (garde de trame, face du `Scenario` « sans principal » sur la huitième
+    /// route) : la recherche sans credential rend `401` (`MRD-AUTH-001`) et aucune requête
+    /// n'atteint la base du service.
+    #[cfg(feature = "embedding")]
+    #[tokio::test]
+    async fn sans_principal_la_recherche_ne_repond_pas() {
+        let (mock, temoin) = mock_nu_recherche();
+        let service =
+            register_feed_entries(EmbeddingService::new(mock).expect("la base PostgreSQL fictive se monte"))
+                .expect("la cible des entrées s'enregistre");
+        let db = base().await;
+        let app = app_recherche(service, db);
+        let (status, texte) = texte_anon(&app, "/api/v1/feeds/entries/search?q=canard").await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{texte}");
+        assert!(texte.contains("MRD-AUTH-001"), "{texte}");
+        assert!(
+            temoin.into_transaction_log().is_empty(),
+            "le refus d'authentification precede toute requete vers la base du service"
+        );
+    }
+
+    /// Scenario (garde de trame E14) « les paramètres illisibles sont des 400 » : `q` absent,
+    /// `limit=abc`, `max_distance=x` sont refusés par `parse_search_query` avant toute
+    /// requête vers la base du service ; `q=` vide est refusé par `validate` de `search_entries`
+    /// (`MRD-EMBEDDING-002` derrière le `400`), la ligne d'utilisateur relue sur la base du
+    /// service étant la seule requête que ce dernier cas puisse déclencher.
+    #[cfg(feature = "embedding")]
+    #[tokio::test]
+    async fn les_parametres_illisibles_sont_des_400() {
+        let (mock, temoin) = mock_nu_recherche();
+        let service =
+            register_feed_entries(EmbeddingService::new(mock).expect("la base PostgreSQL fictive se monte"))
+                .expect("la cible des entrées s'enregistre");
+        let db = base().await;
+        resolve_user(&db, "ana", None).await.expect("ana existe");
+        let token = issue_token(&db, "ana", "test", None, "test-pepper")
+            .await
+            .expect("issuing succeeds")
+            .token;
+        let app = app_recherche(service, db);
+
+        let cas: [(&str, &str); 3] = [
+            ("/api/v1/feeds/entries/search", "q"),
+            ("/api/v1/feeds/entries/search?q=canard&limit=abc", "limit"),
+            (
+                "/api/v1/feeds/entries/search?q=canard&max_distance=x",
+                "max_distance",
+            ),
+        ];
+        for (uri, parametre) in cas {
+            let (status, texte) = texte_request(&app, "GET", uri, &token, None).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{uri} : {texte}");
+            assert!(texte.contains("MRD-REST-008"), "{uri} : {texte}");
+            assert!(
+                texte.contains(parametre),
+                "{uri} : le refus doit nommer `{parametre}` : {texte}"
+            );
+        }
+        assert!(
+            temoin.into_transaction_log().is_empty(),
+            "aucune requete n'atteint la base du service sur un refus de parse_search_query"
+        );
+
+        // `q=` vide : passe `parse_search_query`, refused par `validate` avant toute requete
+        // de recherche — seule la relecture de l'utilisateur sur la base du service a de quoi
+        // partir.
+        let service = service_recherche(vec![vec![ligne_utilisateur_recherche(7, "ana")]]);
+        let db = base().await;
+        let token = issue_token(&db, "ana", "test", None, "test-pepper")
+            .await
+            .expect("issuing succeeds")
+            .token;
+        let app = app_recherche(service, db);
+        let (status, texte) =
+            texte_request(&app, "GET", "/api/v1/feeds/entries/search?q=", &token, None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{texte}");
+        assert!(texte.contains("MRD-REST-008"), "{texte}");
+        assert!(
+            texte.contains("query"),
+            "le refus nomme la règle fautive de validate : {texte}"
+        );
+    }
+
+    /// Garde de surface (trame E14) « les paramètres hors liste sont ignorés » : `q` porté,
+    /// `limit` et `max_distance` lus, deux paramètres inconnus de plus — la recherche aboutit
+    /// (`200`), jamais refusée. Service sans fournisseur : le repli se dit (`degraded` vrai),
+    /// les jeux attendus du mock sont vides.
+    #[cfg(feature = "embedding")]
+    #[tokio::test]
+    async fn les_parametres_hors_liste_sont_ignores() {
+        let service = service_recherche(vec![
+            vec![ligne_utilisateur_recherche(7, "ana")],
+            vec![],
+            vec![ligne_compte_recherche(0)],
+        ]);
+        let db = base().await;
+        resolve_user(&db, "ana", None).await.expect("ana existe");
+        let token = issue_token(&db, "ana", "test", None, "test-pepper")
+            .await
+            .expect("issuing succeeds")
+            .token;
+        let app = app_recherche(service, db);
+
+        let (status, rendu) = json_request(
+            &app,
+            "GET",
+            "/api/v1/feeds/entries/search?q=canard&limit=2&max_distance=0.5&zinzin=valeur&id=42",
+            &token,
+            None,
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "les paramètres hors liste sont ignorés, pas refusés : {rendu}"
+        );
+        assert_eq!(
+            sorted_keys(&rendu),
+            vec![
+                "degraded".to_string(),
+                "items".to_string(),
+                "not_up_to_date".to_string()
+            ],
+            "le SearchResults<EntryItem> de ./search.sdd, rien de plus"
+        );
+        assert_eq!(
+            rendu["degraded"], true,
+            "service sans fournisseur : le repli se dit"
+        );
+        assert_eq!(rendu["not_up_to_date"], 0);
+        assert_eq!(rendu["items"].as_array().expect("items array").len(), 0);
+    }
+
+    /// Garde de surface (trame E14) « le composant de recherche est hors de la liste des
+    /// routes » : `feeds_router` seul ne sert pas `GET /entries/search` — le chemin retombe
+    /// sur `GET /entries/{id}` dont l'extraction d'identifiant entier refuse « search ».
+    /// Fusionné à côté, `feeds_router` ne change pas : `/entries/{id}` d'un entier est toujours
+    /// servi par la route d'entrée (`404` sur entrée inexistante, preuve que le segment
+    /// `search` ne masque aucun identifiant).
+    #[cfg(feature = "embedding")]
+    #[tokio::test]
+    async fn le_composant_de_recherche_est_hors_de_la_liste_des_routes() {
+        let db = base().await;
+        resolve_user(&db, "ana", None).await.expect("ana existe");
+        let token = issue_token(&db, "ana", "test", None, "test-pepper")
+            .await
+            .expect("issuing succeeds")
+            .token;
+
+        let seul = app(service(db.clone()), db.clone());
+        let (status, texte) = texte_request(
+            &seul,
+            "GET",
+            "/api/v1/feeds/entries/search?q=canard",
+            &token,
+            None,
+        )
+        .await;
+        assert_ne!(
+            status,
+            StatusCode::OK,
+            "feeds_router seul ne sert pas la recherche : {texte}"
+        );
+
+        let feeds_service = service(db.clone());
+        let service = service_recherche(vec![vec![ligne_utilisateur_recherche(7, "ana")]]);
+        let fusionne = feeds_router::<MiryadAuthState>(feeds_service)
+            .merge(feeds_search_router::<MiryadAuthState>(service))
+            .with_state(test_state(db));
+        let (status, texte) =
+            texte_request(&fusionne, "GET", "/api/v1/feeds/entries/999999", &token, None).await;
+        assert_eq!(
+            status,
+            StatusCode::NOT_FOUND,
+            "le segment search ne masque aucun identifiant entier : {texte}"
+        );
+        assert!(texte.contains("MRD-REST-001"), "{texte}");
+    }
+
+    /// Banc PostgreSQL + pgvector — Scenario « la route cherche dans les seuls flux suivis » :
+    /// deux comptes aux abonnements disjoints, des entrées vectorisées, `feeds_router` et
+    /// `feeds_search_router` fusionnés.
+    #[cfg(feature = "embedding")]
+    mod banc_pg_recherche {
+        use super::feeds_router;
+        use super::feeds_search_router;
+        use super::issue_token;
+        use super::json_request;
+        use super::resolve_user;
+        use super::test_state;
+        use super::texte_anon;
+        use super::texte_request;
+        use crate::auth::MiryadAuthState;
+        use crate::embedding::config::EmbeddingService;
+        use crate::embedding::reconcile::reconcile;
+        use crate::embedding::test_support::ScriptedProvider;
+        use crate::embedding::test_support::pg_db;
+        use crate::feeds::config::{FeedsLimits, FeedsService};
+        use crate::feeds::entity::{entry, feed, subscription};
+        use crate::feeds::policy::FeedsNetPolicy;
+        use crate::feeds::vector::register_feed_entries;
+        use crate::migration::Migrator;
+        use axum::http::StatusCode;
+        use sea_orm::ActiveModelTrait as _;
+        use sea_orm::ActiveValue::NotSet;
+        use sea_orm::ActiveValue::Set;
+        use sea_orm::DatabaseConnection;
+        use sea_orm_migration::MigratorTrait as _;
+        use std::sync::Arc;
+
+        /// Flux inséré par l'entité (patron de ./search.rs), rend son `id`.
+        async fn flux(db: &DatabaseConnection, url: &str) -> i32 {
+            feed::ActiveModel {
+                id: NotSet,
+                url_hash: Set(format!("hash-{url}")),
+                url: Set(url.to_string()),
+                title: Set(Some("Flux".to_string())),
+                etag: Set(None),
+                last_modified: Set(None),
+                last_fetched_at: Set(Some(chrono::Utc::now())),
+                last_success_at: Set(Some(chrono::Utc::now())),
+                next_fetch_at: Set(chrono::Utc::now()),
+                created_at: Set(chrono::Utc::now()),
+                failure_count: Set(0),
+            }
+            .insert(db)
+            .await
+            .expect("le flux de fixture s'insere")
+            .id
+        }
+
+        /// Abonnement inséré par l'entité (patron de ./search.rs).
+        async fn abonner(db: &DatabaseConnection, user_id: i32, feed_id: i32) {
+            subscription::ActiveModel {
+                id: NotSet,
+                user_id: Set(user_id),
+                feed_id: Set(feed_id),
+                created_at: Set(chrono::Utc::now()),
+            }
+            .insert(db)
+            .await
+            .expect("l'abonnement de fixture s'insere");
+        }
+
+        /// Entrée d'un flux, par l'entité, rend son `id`.
+        async fn entree(db: &DatabaseConnection, feed_id: i32, identite: &str, titre: &str) -> i64 {
+            entry::ActiveModel {
+                id: NotSet,
+                feed_id: Set(feed_id),
+                identity: Set(identite.to_string()),
+                title: Set(Some(titre.to_string())),
+                link: Set(None),
+                summary: Set(None),
+                content: Set(None),
+                author: Set(None),
+                published_at: Set(None),
+                updated_at: Set(None),
+                fetched_at: Set(chrono::Utc::now()),
+            }
+            .insert(db)
+            .await
+            .expect("l'entree de fixture s'insere")
+            .id
+        }
+
+        /// Scenario « la route cherche dans les seuls flux suivis » : `ana` et `ben` aux
+        /// abonnements disjoints, l'entrée la plus proche de la requête est chez `ben`. Le
+        /// premier compte appelle `/entries/search?q=…` et ne voit que ses entrées, avec leurs
+        /// distances ; relit l'une d'elles par `/entries/{id}` (`200`, le segment `search` ne
+        /// masque aucun identifiant entier) ; sans `q` → `400` ; sans authentification → `401`.
+        #[tokio::test]
+        #[ignore = "exige PostgreSQL (MIRYAD_TEST_PG_URL)"]
+        async fn la_route_cherche_dans_les_seuls_flux_suivis_banc_pg() {
+            let db = pg_db().await;
+            Migrator::up(&db, None)
+                .await
+                .expect("les tables de la crate se posent sur le banc");
+            let ana = resolve_user(&db, "ana", None).await.expect("ana existe").id;
+            let ben = resolve_user(&db, "ben", None).await.expect("ben existe").id;
+            let flux_ana = flux(&db, "https://exemple.ana/suivis").await;
+            let flux_ben = flux(&db, "https://exemple.ben/suivis").await;
+            abonner(&db, ana, flux_ana).await;
+            abonner(&db, ben, flux_ben).await;
+            let a1 = entree(&db, flux_ana, "v7-a1", "Alpha loin").await;
+            let a2 = entree(&db, flux_ana, "v7-a2", "Alpha tres loin").await;
+            let b1 = entree(&db, flux_ben, "v7-b1", "Beta tres proche").await;
+
+            let script = ScriptedProvider::nouveau("m1", 3)
+                .avec_vecteur("recherche", vec![1.0, 0.0, 0.0])
+                .avec_vecteur("Alpha loin", vec![1.0, 0.5, 0.0])
+                .avec_vecteur("Alpha tres loin", vec![0.0, 1.0, 0.0])
+                .avec_vecteur("Beta tres proche", vec![1.0, 0.05, 0.0]);
+            let fournisseur = Arc::new(script);
+            let service = register_feed_entries(
+                EmbeddingService::new(db.clone())
+                    .expect("le service d'embedding se monte")
+                    .with_provider(fournisseur)
+                    .expect("le fournisseur se monte"),
+            )
+            .expect("les entrees s'enregistrent");
+            let rapport = reconcile(&service).await.expect("la vectorisation reussit");
+            assert_eq!(rapport.embedded, 3, "les trois entrees vectorisees le sont");
+
+            let feeds_service =
+                FeedsService::new(db.clone(), FeedsNetPolicy::default(), FeedsLimits::default())
+                    .expect("le service flux se monte sur le banc");
+            let token = issue_token(&db, "ana", "test", None, "test-pepper")
+                .await
+                .expect("issuing succeeds")
+                .token;
+            let app = feeds_router::<MiryadAuthState>(feeds_service)
+                .merge(feeds_search_router::<MiryadAuthState>(service))
+                .with_state(test_state(db.clone()));
+
+            let (status, rendu) = json_request(
+                &app,
+                "GET",
+                "/api/v1/feeds/entries/search?q=recherche",
+                &token,
+                None,
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "la recherche aboutit : {rendu}");
+            assert_eq!(rendu["degraded"], false, "voie vectorielle : pas de repli");
+            let items = rendu["items"].as_array().expect("items array");
+            let identifiants: Vec<i64> = items
+                .iter()
+                .map(|hit| hit["item"]["id"].as_i64().expect("id d'entrée"))
+                .collect();
+            assert_eq!(
+                identifiants,
+                vec![a1, a2],
+                "ses seules entrées par distance croissante ; la plus proche d'autrui ({b1}) jamais"
+            );
+            for hit in items {
+                assert!(
+                    hit["distance"].is_number(),
+                    "la voie vectorielle rend la distance : {rendu}"
+                );
+            }
+
+            let (status, ligne) =
+                json_request(&app, "GET", &format!("/api/v1/feeds/entries/{a1}"), &token, None).await;
+            assert_eq!(
+                status,
+                StatusCode::OK,
+                "le segment search ne masque aucun identifiant : {ligne}"
+            );
+            assert_eq!(ligne["id"], a1);
+
+            let (status, texte) =
+                texte_request(&app, "GET", "/api/v1/feeds/entries/search", &token, None).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{texte}");
+            assert!(texte.contains("MRD-REST-008"), "{texte}");
+
+            let (status, texte) = texte_anon(&app, "/api/v1/feeds/entries/search?q=recherche").await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{texte}");
+            assert!(texte.contains("MRD-AUTH-001"), "{texte}");
+        }
     }
 }

@@ -12,7 +12,9 @@
 //! à toutes les surfaces ; enregistrer le [`FeedsPollStep`] dans son `StepRegistry` et lier
 //! `feeds_poll_binding` dans son registre de liaisons internes ; fusionner `feeds_router` dans
 //! son `axum::Router` ; appeler [`register_feed_tools`] sur son `McpToolRegistry` (feature
-//! `mcp`) ; enregistrer le [`FeedsHostModule`] (feature `lymaille`).
+//! `mcp`) ; enregistrer le [`FeedsHostModule`] (feature `lymaille`). Sous la feature `embedding`,
+//! le câblage de la recherche : appeler `register_feed_entries` sur le service d'embedding et
+//! fusionner `feeds_search_router` à côté de `feeds_router` (case V7 de ./rest.sdd).
 //!
 //! Deux bornes de cette version : les entrées ne sont jamais purgées — la table ne connait
 //! aucune rétention ; et `title` s'affiche comme texte, `summary` et `content` sont du HTML
@@ -106,6 +108,10 @@ pub use mcp::register_feed_tools;
 pub use policy::{FeedsNetPolicy, IpNet};
 pub use poll::{PollReport, poll_due};
 pub use rest::feeds_router;
+// ./mod.sdd amendement 2026-11-29 : ré-export plat de `feeds_search_router` de ./rest.sdd
+// (`Exposes`, face REST de la recherche), sous `embedding`.
+#[cfg(feature = "embedding")]
+pub use rest::feeds_search_router;
 // ./mod.sdd amendement 2026-11-29 : ré-export plat de ./search.sdd (`Exposes`), sous `embedding`.
 #[cfg(feature = "embedding")]
 pub use search::search_entries;

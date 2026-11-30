@@ -395,7 +395,6 @@ pub async fn mark_all_read(
 /// La **même** règle d'accès que [`list_entries`], en forme `Condition` (`./entries.sdd`,
 /// amendement 2026-11-29) : « le flux de la ligne d'entrée est suivi par `user_id` » — la
 /// sous-requête `abonnements_de`, écrite une seule fois. Consommée par ./search.rs (case V6).
-#[allow(dead_code)] // Morte jusqu'à ./search.rs (case V6 de ./search.sdd) ; ./entries.sdd, amendement 2026-11-29.
 #[cfg(feature = "embedding")]
 pub(crate) fn subscribed_condition(user_id: i32) -> sea_orm::Condition {
     sea_orm::Condition::all().add(SimpleExpr::exists(abonnements_de(user_id)))
@@ -407,7 +406,6 @@ pub(crate) fn subscribed_condition(user_id: i32) -> sea_orm::Condition {
 /// les autres (étrangères ou disparues) omises ; une liste vide ne fait aucune requête. L'état
 /// est relu en une requête `IN` sur les seules lignes trouvées (jamais toutes les entrées de
 /// l'utilisateur, `Must not`). Le `DbErr` traverse nu. Consommée par ./search.rs (case V6).
-#[allow(dead_code)] // Morte jusqu'à ./search.rs (case V6 de ./search.sdd) ; ./entries.sdd, amendement 2026-11-29.
 #[cfg(feature = "embedding")]
 pub(crate) async fn items_by_ids(
     db: &sea_orm::DatabaseConnection,
