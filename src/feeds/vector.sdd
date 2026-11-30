@@ -32,7 +32,21 @@ Depends on:
   ./entity.sdd, /src/embedding/target.sdd, /src/embedding/config.sdd, @sea_orm, @async_trait.
 
 Tasks:
-  [ ] Lot 3, case V5 : tests d'abord (un par `Scenario`), puis ./vector.rs ; déclarer le module dans ./mod.rs.
+  [x] Lot 3, case V5 : tests d'abord (un par `Scenario`), puis ./vector.rs ; déclarer le module dans ./mod.rs.
+      Validé 2026-11-30 (synthèse validator PASS : quatre Scenario verrouillés — texte à
+      défaut mordu par une entrée au contenu vide de balises, balisage retiré en une
+      passe, malformées dont le million, second enregistrement `table_registered` ; la
+      couture `register_target` du [?] d'E8 est mordue ici par sa seconde face ; zéro
+      dépendance HTML, zéro écriture, zéro contrôle d'accès propre).
+      [?] Un titre de blancs seuls est conservé tel quel (seul `is_empty` écarte) — hors
+          Scenario. Choix provisoire : conservé.
+      [?] `<div` sans ferme est consommé jusqu'à la fin et vaut une espace — seule
+          l'absence de panique est exigée. Choix provisoire : la consommation, verrouillée
+          en test.
+      [?] Liste vide dans `texts` : court-circuit sans requête, calqué sur target.sdd,
+          non exigé ici. Choix provisoire : conservé.
+      [?] `&#XH;` hexadécimal majuscule accepté sans que la spec le nomme. Choix
+          provisoire : extension tolérée, non mordue.
 
 Done when:
   Les `Scenario` sont verts sur `feeds,embedding` et `--all-features`.

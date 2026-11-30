@@ -73,6 +73,11 @@ pub mod step;
 /// Vie des abonnements et des flux (`./subscriptions.sdd`, case F11) : s'abonner, se
 /// désabonner, lister — plafond double-vérifié, verrous ordonnés, création hors transaction.
 pub mod subscriptions;
+/// Entrées de flux comme table vectorisée (`./vector.sdd`, case V5), compilé seulement sous la
+/// feature `embedding` en plus de `feeds` (`./mod.sdd`, amendement 2026-11-29) : la cible
+/// `Target` de `miryad_feeds_entries` et son enregistrement sur le service d'embedding.
+#[cfg(feature = "embedding")]
+pub mod vector;
 /// Migration d'embedding des entrées de flux (`./vector_migration.sdd`, case V2), compilée
 /// seulement sous la feature `embedding` en plus de `feeds` (`./mod.sdd`, amendement 2026-11-29).
 /// Son enregistrement dans la liste centrale de `/src/migration/mod.rs` est la case V3.
@@ -98,6 +103,9 @@ pub use poll::{PollReport, poll_due};
 pub use rest::feeds_router;
 pub use step::{FeedsPollStep, feeds_poll_binding};
 pub use subscriptions::{SubscriptionView, list_subscriptions, subscribe, unsubscribe};
+// ./mod.sdd amendement 2026-11-29 : ré-export plat de ./vector.sdd (`Exposes`), sous `embedding`.
+#[cfg(feature = "embedding")]
+pub use vector::register_feed_entries;
 // ./mod.sdd `Exposes` : ré-export consommé par `/src/migration/mod.rs` depuis le clos de la
 // case d'assemblage (`/src/migration/mod.sdd`, amendement 2026-11-27).
 pub(crate) use migration::migrations;
