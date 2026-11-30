@@ -36,7 +36,17 @@ Depends on:
   /src/embedding/migration.sdd, @sea_orm_migration.
 
 Tasks:
-  [ ] Lot 3, case V1 : les assistants de test (`search_path` complété d'`public`) ; tests seuls, aucun comportement de production. Preuve : les tests PostgreSQL de ces fichiers verts sur le banc.
+  [x] Lot 3, case V1 : les assistants de test (`search_path` complété d'`public`) ; tests seuls, aucun comportement de production. Preuve : les tests PostgreSQL de ces fichiers verts sur le banc.
+      Validé 2026-11-30 (synthèse validator PASS, banc rejoué par le validator :
+      `le_search_path_de_test_resout_le_type_vector` 4 passed, scénarios PG des fichiers
+      touchés 5 passed, `tests/events_config` 1 passed — rouge d'abord au banc avant
+      correctif ; la chaîne `{schéma},public` sans espace aux cinq assistants qui
+      appliquent le migrateur central, rien en production ; les assistants hors condition
+      du `Must` vérifiés tels).
+      [?] matrix/store/test_support.rs : Can modify nommé par la case mais son test_db
+          n'applique pas le migrateur central — corrigé par cohérence de patron, et le
+          `Must` de matrix/store/test_support.sdd dit encore « ce schéma » seul. Choix
+          provisoire : sur-plus cohérent conservé, l'énoncé de spec attend un amendement.
   [ ] Lot 3, case V2 : tests d'abord (un par `Scenario`), puis ./vector_migration.rs ; déclarer le module dans ./mod.rs. L'enregistrement central est la case V3.
 
 Done when:

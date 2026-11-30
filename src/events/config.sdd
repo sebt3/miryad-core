@@ -64,7 +64,9 @@ Tasks:
     Validé 2026-11-26 (synthèse validator PASS après un FAIL — un @#[allow(dead_code)] superflu retiré : bornes `max_attempts`/`retry_base_secs`/`retry_max_secs` au @Default et au refus de `configure`, @register_with_audience et @audience conformes, @Debug manuel noms seulement, @audience_of vide sans requête et @DbErr nu, les deux `Scenario` d'./audience.sdd assertés, @with_run_events absent comme prescrit ; fmt + tests + clippy `-D warnings` verts sur `events`, défaut, `--all-features`).
       Soldé 2026-11-27 (développeur principal) : Le validator : le champ `description` d'@EntreeType est consigné mais lu par aucun code et contracté par aucune spec (son @#[allow(dead_code)] cite un appelant que ./dispatch.sdd ne prévoit pas). Options : (a) le conserver en attente d'une destination contractuelle (retenu) ; (b) retirer le champ, `register` ne faisant que valider. Choix provisoire : (a), le commentaire de l'allow dit « lecteur à venir ».
       Arbitré 2026-11-27 (développeur principal) : le champ est conservé, le catalogue de `notifications` le lit (revient sur le retrait arbitré le même jour).
-  [ ] Lot 3, case V1 (suite de /src/feeds/vector_migration.sdd) : l'assistant PostgreSQL de /tests/events_config.rs pose un `search_path` portant le schéma neuf puis `public` (la liste centrale des migrations créera des colonnes `vector`). Test seul.
+  [x] Lot 3, case V1 (suite de /src/feeds/vector_migration.sdd) : l'assistant PostgreSQL de /tests/events_config.rs pose un `search_path` portant le schéma neuf puis `public` (la liste centrale des migrations créera des colonnes `vector`). Test seul.
+      Validé 2026-11-30 — voir la case V1 de ../feeds/vector_migration.sdd : banc rejoué
+      par le validator, 1 passed rc 0.
 
 Done when:
   Les `Scenario` sont verts sur `events` et `--all-features` ; la spec est relue et approuvée avant ./config.rs.
