@@ -120,9 +120,10 @@ Permettre à des utilisateurs de s'abonner à des flux Atom ou RSS (releases amo
 
 - **DEC-8 - Identité d'entrée calculée par la crate, HTML assaini** (2026-11-27)
     - **Context:** `feed-rs` 3.0 remplit un identifiant absent par un condensé du lien et du titre, ou par un UUID aléatoire ; une entrée serait réinsérée à chaque lecture. Le contenu d'un flux est du HTML tiers.
-    - **Decision:** générateur d'identifiant neutralisé, identité de `FR-6` calculée par la crate ; résumé et contenu stockés sous forme de HTML sûr (feature `sanitize`).
-    - **Consequences:** dépendance `ammonia` ; un titre se rend comme texte.
-    - **Source:** user instruction, 2026-11-27 (approbation des specs) ; Observed in: `feed-rs` 3.0.0 `src/parser/mod.rs`, `generate_id`
+    - **Decision:** générateur d'identifiant neutralisé, identité de `FR-6` calculée par la crate ; résumé et contenu stockés sous forme de HTML sûr. La crate assainit elle-même (`ammonia`) tout HTML qu'elle garde, quoi que `feed-rs` ait fait (feature `sanitize`, toujours activée).
+    - **Alternatives:** s'en remettre au seul assainissement de `feed-rs`, en ne gardant que les types écrits exactement comme il les reconnaît (écarté le 2026-11-30 : la garantie dépendrait d'une règle interne de l'amont).
+    - **Consequences:** dépendance directe `ammonia`, à tenir sur la majeure qu'exige `feed-rs` ; un titre se rend comme texte. Les entrées stockées avant l'assainissement par la crate ne sont pas reprises par une migration.
+    - **Source:** user instruction, 2026-11-27 (approbation des specs) ; user instruction, 2026-11-30 (assainissement par la crate) ; Observed in: `feed-rs` 3.0.0 `src/parser/mod.rs`, `generate_id` ; Observed in: `feed-rs` 3.1.0 `src/model/mod.rs`, `Content::sanitize` (comparaison du type à la casse exacte, contournée par `type="TEXT/HTML"` en Atom, reproduit le 2026-11-30)
 
 - **DEC-9 - Un seul code pour toute récupération en échec** (2026-11-27)
     - **Decision:** adresse refusée, panne, statut, dépassement et document qui n'est pas un flux rendent la même erreur ; seule une URL mal formée a la sienne.

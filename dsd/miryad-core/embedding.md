@@ -187,3 +187,4 @@ Permettre à toute ressource `MiryadResource` de déclarer un champ texte vector
 - **OI-7:** **Chemin sans `workflow`** (boucle `tokio` partageant le corps de `FR-5`) : retiré de la 0.5.0 par l'arbitrage du 2026-11-24. **TBD :** à construire ou jamais.
 - **OI-8:** **Soldé le 2026-11-29 (user instruction)** : `FR-8`, `DEC-12`.
 - **OI-9:** **Soldé le 2026-11-29 (user instruction)** : `DEC-10`.
+- **OI-10:** **Panne répétée sur un même texte** (relecture du lot 3, 2026-11-30 ; déduit par lecture, non reproduit). `DEC-13` fait reculer tout le lot sur une indisponibilité. Un texte qui la provoque à chaque fois (vecteur nul, réponse inexploitable, erreur serveur sur un texte trop long) donne à ses voisins le même nombre d'essais et la même échéance : ils tendent à être réservés ensemble et peuvent n'être jamais vectorisés. **TBD :** à trancher après essai avec un fournisseur réel, hors 0.5.0 (user instruction, 2026-11-30).

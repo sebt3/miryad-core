@@ -1,12 +1,15 @@
 Spec: parse — d'un document Atom, RSS ou JSON Feed aux entrées à stocker
 
-Platform: Rust/miryad-core/lib — `feed-rs` 3 (feature `sanitize`) ; feature `feeds`
+Platform: Rust/miryad-core/lib — `feed-rs` 3 (feature `sanitize`), `ammonia` 4 ; feature `feeds`
 
 Purpose:
   Transformer les octets récupérés en un flux borné, assaini, dont chaque entrée porte une identité **stable** d'une lecture à l'autre (DSD `miryad-core/feeds`, `FR-6`, `DEC-8`). Pur. Fichier neuf.
 
 Owns:
   ./parse.rs
+
+Can modify:
+  /Cargo.toml, /Cargo.lock — la dépendance `ammonia` et la ligne de feature `feeds` (amendement 2026-11-30 de /tooling.sdd)
 
 References:
   /dsd/miryad-core/feeds.md — `FR-6`, `DEC-8` ; ./error.sdd — `FeedUnavailable` (`002`)
@@ -27,15 +30,19 @@ Must:
   **Amendement 2026-11-29 (DSD `feeds` `OI-9`, `OI-12`)** — prévaut sur les lignes ci-dessus :
     retirer tout caractère `U+0000` du titre du flux et, pour chaque entrée, du titre, de l'auteur, du résumé, du contenu et du lien, **avant** les bornes et le calcul de l'identité : PostgreSQL refuse ce caractère et un seul flux couperait les cycles d'interrogation ;
     un titre (flux ou entrée) n'est **jamais échappé**, quel que soit son type : il est destiné à être affiché comme texte, et un titre `text/plain` rendu `&amp;` ou `&#39;` s'afficherait tel quel. Le résumé et le contenu gardent la règle du HTML sûr.
+  **Amendement 2026-11-30 (XSS stockée, arbitré par le développeur principal ; DSD `feeds` `DEC-8`)** — prévaut sur les lignes ci-dessus :
+    la garantie « HTML sûr » est tenue **par ce fichier** : tout résumé non `text/plain` et tout contenu gardé passent par `ammonia::clean` (réglage par défaut), après le retrait des `U+0000` et avant le calcul de l'identité, quoi que `feed-rs` ait déjà assaini ;
+    raison : `feed-rs` 3.1.0 n'assainit un contenu que si son type vaut exactement `text/html` ou `application/xhtml+xml`, alors qu'un flux Atom peut écrire ce type autrement (`TEXT/HTML`) et que ce fichier le compare sans tenir compte de la casse ;
+    l'assainissement de `feed-rs` reste activé et le rendu des titres est inchangé.
 
 Must not:
-  Faire une entrée-sortie ou résoudre une entité externe. Dériver une identité d'une horloge, d'un aléa ou de la position. Tracer un contenu.
+  Rendre un résumé ou un contenu qui n'a traversé ni `ammonia::clean` ni l'échappement d'un texte. Faire une entrée-sortie ou résoudre une entité externe. Dériver une identité d'une horloge, d'un aléa ou de la position. Tracer un contenu.
 
 Raises:
   `FeedsError::FeedUnavailable`.
 
 Depends on:
-  ./error.sdd, @feed_rs, @sha2, @hex.
+  ./error.sdd, @feed_rs, @ammonia, @sha2, @hex.
 
 Tasks:
   [x] Lot 2, case F7 : tests d'abord (documents en littéral), puis ./parse.rs ; déclarer `mod parse;` dans ./mod.rs. Si l'API de `feed-rs` ne permet pas un `Must`, STOP et question.
@@ -46,6 +53,7 @@ Tasks:
     Validé 2026-11-29 (synthèse validator PASS : @retirer_nuls avant bornes et identité sur titre de flux, titre, auteur, résumé, contenu et lien ; @rendu_titre sans échappement ; rougeur rejouée sur @HEAD rc @101 — exactement les deux tests neufs en FAILED, les 6 existants verts, donc aucun test aligné à nommer : la seule attente échappée existante porte sur un résumé, hors amendment ; balayage sans @U+0000 et identités stables en seconde analyse ; batterie ciblée @fmt + tests @feeds @1014/@0 + @all-features + clippy @feeds et @all-features @-D @warnings rc @0 (rejoué par l'orchestrateur) + @specdd @lint ; seul @parse.rs touché).
     [?] Lecture du @Scenario « un titre reste du texte » côté RSS : @feed-rs 3.1.0 traite `description` d'un item RSS 2.0 comme du HTML (`rss2/mod.rs:222`, balisage effacé par ammonia) — l'échappement d'un texte n'y est pas observable ; le résumé échappé est mordu en RSS 1.0, les titres RSS 2.0 restent couverts par le @Scenario « les trois formats sont lus ». Choix provisoire : @Scenario joué en RSS 1.0, commentaire dans le test ; le validator lit la lecture comme fidèle au contrat.
     [?] @U+0000 dans le chemin d'une URL d'entrée : @Link::new de @feed-rs normalise en `%00` avant nous (`Url::parse` réussit) — non mordu au niveau du contrat ; le nul en hôte en revanche (où @Url::parse échoue en @IdnaError et @feed-rs rend l'href brut) est mordu, retiré avant la garde. Choix provisoire : ne pas décoder/reencoder les URL pour mordre le chemin ; le validator confirme qu'aucun @U+0000 ne sort de l'analyse dans les deux cas.
+  [ ] Lot correctif C3, case K1 (relecture du lot 3) : test d'abord (`Scenario` « un type écrit autrement n'échappe pas à l'assainissement », rouge sur le code livré), puis la ligne de /Cargo.toml (amendement 2026-11-30 de /tooling.sdd) et ./parse.rs. Un test existant que le second assainissement modifierait est aligné et nommé dans la synthèse ; aucun `Scenario` antérieur ne change. Aucune migration de nettoyage des entrées déjà stockées : aucune version publiée ne porte `feeds`.
 
 Done when:
   Les `Scenario` sont verts sur `feeds` et `--all-features`.
@@ -69,6 +77,11 @@ Scenario: le HTML hostile est neutralisé
   Given un résumé HTML portant `<script>` et `onerror=`, un résumé texte portant `<b>` et un lien `javascript:alert(1)`
   When le document est analysé
   Then ni `<script>` ni `onerror` ne subsistent, le texte est échappé et le lien est absent
+
+Scenario: un type écrit autrement n'échappe pas à l'assainissement
+  Given un Atom dont trois entrées déclarent leur contenu `TEXT/HTML`, `Text/Html` et `APPLICATION/XHTML+XML`, chacun portant, échappés, un paragraphe `<p>sain</p>`, un `<script>` et une image à `onerror=`
+  When le document est analysé
+  Then chaque contenu est rendu, garde `<p>sain</p>` et ne porte ni `<script` ni `onerror`
 
 Scenario: les bornes sont tenues
   Given cinq entrées dont deux de même identifiant, un titre de 2000 octets multi-octets, et `max_entries` 3

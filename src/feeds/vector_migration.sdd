@@ -47,6 +47,7 @@ Tasks:
           n'applique pas le migrateur central — corrigé par cohérence de patron, et le
           `Must` de matrix/store/test_support.sdd dit encore « ce schéma » seul. Choix
           provisoire : sur-plus cohérent conservé, l'énoncé de spec attend un amendement.
+          Soldé le 2026-11-30 : le `Must` de matrix/store/test_support.sdd est amendé.
   [x] Lot 3, case V2 : tests d'abord (un par `Scenario`), puis ./vector_migration.rs ; déclarer le module dans ./mod.rs. L'enregistrement central est la case V3.
       Validé 2026-11-30 (synthèse validator PASS : banc du Scenario 2 joué par le
       primary — 1 passed rc 0 — et Scenario 1 SQLite rejoué ; une seule migration

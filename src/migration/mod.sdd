@@ -383,6 +383,8 @@ Tasks:
           l'amendement 2026-11-29 ; le test gate cette clause et le test neuf la reprend
           sur vector. Choix provisoire : le test mord sous feeds seul, l'amendement du
           texte attend un cycle éditorial.
+          Soldé le 2026-11-30 : le `Scenario` est restreint à `feeds` sans `embedding` et
+          un second dit la fin de liste sous les deux features.
 
 Done when:
   Les dix `Scenario` (neuf originaux, un pour l'amendement 2026-09-23) sont chacun vérifiés par au
@@ -493,6 +495,11 @@ Scenario: les notifications s'ajoutent en fin de liste et se défont en tête
   Then `m20261128_000001_create_notifications` est la dernière entrée, ses deux tables existent après `up` et disparaissent après le `down`, les tables d'`events` restant en place
 
 Scenario: la migration des flux ferme la liste
-  Given les graphes `feeds` seul et `--all-features`
+  Given le graphe `feeds` sans `embedding`
   When les noms de @migrations sont lus et la chaîne complète montée sur SQLite
   Then `m20261129_000001_create_feeds` est le dernier nom et les quatre tables `miryad_feeds*` existent
+
+Scenario: sous feeds et embedding, la vectorisation des entrées ferme la liste
+  Given les graphes `feeds,embedding` et `--all-features`
+  When les noms de @migrations sont lus et la chaîne complète montée sur SQLite
+  Then `m20261130_000001_add_feed_entry_embedding` est le dernier nom, juste après `m20261129_000001_create_feeds`, et les quatre tables `miryad_feeds*` existent

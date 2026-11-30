@@ -105,6 +105,9 @@ Must:
   **Amendement 2026-11-27 (`feeds`, DSD `miryad-core/feeds`)** : la chaîne devient `feeds = ["triggers", "dep:feed-rs", "dep:ipnet", "tokio/net"]` (livrée par la case F1 de ./src/feeds/error.sdd). Deux contrôles de graphe de plus, applicables dès cette case
     (convention stdout vide) : `cargo tree --no-default-features -e normal -i feed-rs` rend une sortie **vide** ; la même commande avec `--features feeds` imprime une ligne. La case F1 les inscrit dans `./AGENTS.md`, `./.github/workflows/ci.yml` et
     `./.opencode/agents/validator.md` (accord explicite du développeur principal requis, donné par l'approbation de cet amendement).
+  **Amendement 2026-11-30 (`feeds`, assainissement par la crate, DSD `miryad-core/feeds` `DEC-8`)** : la chaîne devient `feeds = ["triggers", "dep:feed-rs", "dep:ammonia", "dep:ipnet", "tokio/net"]`, avec `ammonia = { version = "4.2", optional = true }` — la majeure qu'exige `feed-rs`, une seule version au graphe (livrée par la case K1 de ./src/feeds/parse.sdd).
+    Les contrôles `cargo tree` en vigueur sont inchangés. Prévaut sur la ligne de feature `feeds` de l'amendement 2026-11-27.
+  **Amendement 2026-11-30 (manifest)** : `./Cargo.toml` ne déclare plus `package.homepage`, redondant avec `repository` (seul avertissement cargo du harnais) ; le commentaire de la ligne de feature `embedding` dit aussi qu'elle contracte `lymaille?/embedder`.
 
 Must not:
   Accepter un `#[allow(...)]` d'un lint du harnais dans du code de production sans commentaire
@@ -219,6 +222,7 @@ Tasks:
   [x] Lot 3, appliqué par la case E1 de ./src/embedding/error.sdd — **Amendement 2026-11-29 (`embedding`)** : `./Cargo.toml` déclare `embedding = ["triggers", "sea-orm/sqlx-postgres", "lymaille?/embedder"]`, plus la feature de `tokio` qu'exige une échéance si elle manque. Aucune crate `pgvector` : les vecteurs sont liés en texte et convertis par PostgreSQL (remplace la mention « `pgvector` est ajoutée par la Solution `embedding` » de l'amendement 2026-11-24).
     Les contrôles `cargo tree` en vigueur sont inchangés : `--features embedding` imprime toujours une ligne pour `sqlx-postgres` et ne met pas `lymaille` dans le graphe. Prévaut sur la ligne de feature `embedding` de l'amendement 2026-11-24.
     Validé 2026-11-29 (case E1, synthèse validator PASS : ligne posée conforme au byte près ; @tokio porte déjà @« time », clause sans objet ; aucune @pgvector au @graphe ; @tree @sqlx-postgres une ligne et @lymaille stdout @vides sous @--features @embedding ; clippy @embedding et @embedding,lymaille @-D @warnings @rc @0).
+  [ ] Lot correctif C3, case K4 (avec ./src/embedding/error.sdd, une case et un commit pour les deux) : appliquer l'amendement 2026-11-30 (manifest) dans `./Cargo.toml` ; `cargo clippy` ne rend plus `redundant_homepage`.
 
 Done when:
   `cargo clippy --all-targets -- -D warnings`, la même commande sur chacune des combinaisons de

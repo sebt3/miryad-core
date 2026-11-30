@@ -48,6 +48,8 @@ Tasks:
           littérale du `Must` qui n'admet que les allows citant une case V. À trancher :
           test programmant un texte `Unavailable`, ou variante retirée de la spec et du
           code.
+          Arbitré le 2026-11-30 par le développeur principal : écrire le test (case K3 de
+          ./reconcile.sdd et ./test_support.sdd), qui retire le `allow`.
 
 Done when:
   Le témoin compile sous `embedding`, `--features embedding,mcp`, `--features embedding,lymaille` et `--all-features`.

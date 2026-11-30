@@ -25,8 +25,9 @@ Must:
       (`max_connections(1).min_connections(1)`, sinon chaque connexion du pool verrait sa propre base mémoire),
       strictement le comportement des `fresh_db` actuels ;
     avec `MIRYAD_TEST_PG_URL` : une connexion d'amorçage crée un schéma neuf `t_<16 hexadécimaux aléatoires>`
-      (`rand`, déjà direct) puis rend un pool dont le `search_path` est ce schéma
-      (`ConnectOptions::set_schema_search_path`) — chaque appel isole donc ses tables **et** sa table de
+      (`rand`, déjà direct) puis rend un pool dont le `search_path` est ce schéma **puis `public`**, où vit
+      l'extension `vector` du banc (`ConnectOptions::set_schema_search_path` ; amendement 2026-11-29, case V1 de
+      /src/feeds/vector_migration.sdd) — chaque appel isole donc ses tables **et** sa table de
       suivi des migrations des autres tests, qui peuvent tourner en parallèle sur la même base.
   `pub(crate) fn is_postgres() -> bool` — vrai si `MIRYAD_TEST_PG_URL` est posée et non vide.
   Un échec de connexion ou de création de schéma fait échouer le test avec un message explicite qui **ne

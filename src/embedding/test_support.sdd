@@ -19,6 +19,7 @@ Exposes:
 Must:
   `pg_db` exige la variable : absente, panique à message fixe nommant la variable. Aucun message d'échec ne contient l'URL (elle porte un mot de passe).
   Le `search_path` contient `public`, où vit l'extension `vector` du banc ; le banc la fournit déjà créée (poste : à l'amorçage du cluster ; CI : avant les tests) ; aucun test ne la crée ni ne la supprime — créée sous un `search_path` de test, elle vivrait dans ce schéma, invisible des autres.
+  **Amendement 2026-11-30** : un lot portant à la fois un texte `Rejected` et un texte `Unavailable` rend `Rejected`, quel que soit leur ordre.
   Convention de nommage, pour tout le crate : un test qui exige PostgreSQL pour `embedding` vit dans un sous-module `mod banc_pg` et porte `#[ignore = "exige PostgreSQL (MIRYAD_TEST_PG_URL)"]`. La CI les joue par le filtre `banc_pg` (/.github/workflows/workflows.sdd).
   Le fichier porte en tête de module la commande du banc : `MIRYAD_TEST_PG_URL=… cargo test --all-features -- --ignored banc_pg`.
 
@@ -33,6 +34,7 @@ Tasks:
     Validé 2026-11-29 (synthèse validator PASS : @banc rejoué par le @validator — @la_base_de_test_connait_le_type_vector @1 @passed rc @0 ; @search_path @"<schéma>,public" à la virgule sans espace vérifié au @source @sea-orm ; @panic fixe nommant @MIRYAD_TEST_PG_URL, @grep aucune @URL dans le fichier, épurage scrub aux échecs d'étapes ; aucun @CREATE @EXTENSION au fichier ni aux tests ; @mod @banc_pg et @ignore exacts au contrat ; @test @1 prouve création/@présence-au-schéma/@invisibilité-seconde-base par deux voies ; @test @2 prouve signal, attente porte fermée, @Rejected, déterminisme par rejeu, lots enregistrés — race @Notify/@atomic fermé ; batterie ciblée @fmt + @tests @embedding/@all-features + clippy @embedding @-D @warnings + @specdd @lint rc @0).
     [?] @async_trait est utilisé en dur par le fichier mais absent du @Depends on de la présente spec (il vient par @./provider.sdd) — le @validator recommande l'amendement @Depends on à la prochaine passe spec. Choix provisoire : utiliser tel quel, dépendance directe déjà au graphe.
     [?] Les schémas @t_* créés par @pg_db restent sur la base (patron @dashboards/migration.rs, « la base est jetable ») — le @validator propose de l'acter dans le @Must plutôt que de le laisser en référence implicite ; netteoyage en fin de test sinon. Choix provisoire : comportement actuel, sans nettoyage.
+  [ ] Lot correctif C3, case K3 (avec ./reconcile.sdd, une case et un commit pour les deux) : test d'abord (`Scenario` « le refus prime sur la panne », rouge sur le code livré), puis ./test_support.rs ; retirer le `allow(dead_code)` et le commentaire `[!]` de `Comportement::Unavailable`.
 
 Done when:
   Les `Scenario` sont verts sur `embedding` et `--all-features`, scénario `banc_pg` joué.
@@ -46,3 +48,8 @@ Scenario: le fournisseur scripté est déterministe et pilotable
   Given un fournisseur scripté de dimension 3 dont un texte est programmé `Rejected` et la porte fermée
   When `embed` est appelée
   Then le signal d'entrée arrive, rien ne rend avant l'ouverture, puis `Rejected` pour le lot contenant ce texte, des vecteurs identiques pour des textes identiques sinon, et les lots reçus sont enregistrés
+
+Scenario: le refus prime sur la panne
+  Given un fournisseur scripté dont un texte est programmé `Rejected` et un autre `Unavailable`
+  When `embed` reçoit les deux dans un ordre puis dans l'autre, puis le second seul
+  Then `Rejected`, `Rejected`, puis `Unavailable`

@@ -53,8 +53,8 @@ Tasks:
     [?] @Scenario @4 verrouillé avec @max_batches_per_run:@1 : avec les @défauts (@20 lots), la boucle contractuelle re-réserverait la ligne modifiée dans le @MÊME @run et le @Then « le run suivant vectorise » serait inobservable — @tranché fidèle par le @validator (@déclencheur met @bail @NULL + @stale ; l'@invariant @AC-9 est asserté indépendamment). @Option @B : amender le @wording en « la réconciliation suivante ». Choix provisoire : @A, rien au contrat.
   [x] Lot 3, case E10 : échecs — tests d'abord (`Scenario` 7 à 10), puis l'espacement,
       le repli unitaire et l'arrêt du run.
-      Validé 2026-11-29 (synthèse validator PASS au deuxième passage : S8/S9/S10 +
-      `backoff_attendu_apres_echecs` joués sur le banc (14 passed), stop milieu de run
+      Validé 2026-11-29 (synthèse validator PASS au deuxième passage : S8/S9/S10
+      joués sur le banc, stop milieu de run
       rejoué deux fois, S7 run 2 rejoué deux fois, banc complet rejoué après la
       retouche de S8 ; la branche de repli `ExtensionUnavailable` d'E9 a disparu de
       @reconcile.rs, échec → @Ok(@rapport) avec @espacement ; le tri « @tentatives puis
@@ -67,12 +67,17 @@ Tasks:
           @composition attendue suffit, le « @jamais perdue » est mordu.
       [?] @Le @Must @35 (@unitaire = une @invocation par @source) et le @Must @37 (chemin
           @unique par @source en @unitaire) n'ont pas de @Scenario : non démontré. @Choix
-          provisoire : la @branche @unitaire est exercée par
-          `backoff_attendu_apres_echecs` et `reconcile_unitaire_sans_bloc`, sans
+          provisoire : la @branche @unitaire n'est exercée que par
+          `scenario_un_texte_refuse_n_empeche_pas_les_autres` (refus seuls), sans
           @assertion d'aucune @invocation parasite.
       [?] « @Le @vecteur @reste » (@contrat @transversal) n'est mordu par aucun @test
           d'échec. @Choix provisoire : couvert par le @test de non-régression d'E9 ; banc
           complet rejoué après la retouche de S8.
+      Correctif 2026-11-30 (relecture du lot) : la synthèse d'E10 et le `[?]` sur la
+      branche unitaire citaient deux tests qui n'existent pas ; les mentions sont
+      retirées. Le recul est mordu par `scenario_le_recul_croit_et_plafonne` ; la panne
+      pendant le renvoi un par un n'était jouée par aucun test (case K3).
+  [ ] Lot correctif C3, case K3 (avec ./test_support.sdd) : `Scenario` « une panne pendant le renvoi un par un arrête le run », sur le banc, banc joué. Le comportement est déjà livré : le test naît vert et sa morsure se prouve en neutralisant temporairement l'espacement des lignes restantes (rouge), puis en restaurant ./reconcile.rs, qui ne change pas. L'ordre des envois unitaires est celui que rend la réservation, non contractuel : sur une table neuve c'est l'ordre d'insertion, et le test l'asserte en précondition ; s'il en va autrement sur le banc : `[?]`, aucun tri ajouté au code.
 
 Done when:
   Les `Scenario` sont verts sur `embedding` et `--all-features`, banc joué.
@@ -116,6 +121,11 @@ Scenario: un texte refusé n'empêche pas les autres
   Given un lot de trois lignes dont une au texte `Rejected`
   When un run a lieu
   Then un appel groupé puis trois unitaires, deux `embedded`, un `failed`, la ligne refusée à `attempts` 1 avec son échéance, servie après les autres au run suivant
+
+Scenario: une panne pendant le renvoi un par un arrête le run
+  Given sur le banc cinq lignes insérées dans cet ordre — ordinaire, texte `Rejected`, texte `Unavailable`, deux ordinaires — et un lot de 4
+  When un run a lieu
+  Then un appel groupé puis trois unitaires dans l'ordre d'insertion et aucun autre ; la première ligne est écrite ; la deuxième, la troisième et la quatrième, jamais renvoyée, sont à `attempts` 1 avec leur échéance et sans vecteur ; le rapport compte `claimed` 4, `embedded` 1, `failed` 3 ; la cinquième n'est ni réservée ni touchée
 
 Scenario: le recul croît et plafonne
   Given les bornes par défaut
