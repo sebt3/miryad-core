@@ -47,7 +47,16 @@ Tasks:
           n'applique pas le migrateur central — corrigé par cohérence de patron, et le
           `Must` de matrix/store/test_support.sdd dit encore « ce schéma » seul. Choix
           provisoire : sur-plus cohérent conservé, l'énoncé de spec attend un amendement.
-  [ ] Lot 3, case V2 : tests d'abord (un par `Scenario`), puis ./vector_migration.rs ; déclarer le module dans ./mod.rs. L'enregistrement central est la case V3.
+  [x] Lot 3, case V2 : tests d'abord (un par `Scenario`), puis ./vector_migration.rs ; déclarer le module dans ./mod.rs. L'enregistrement central est la case V3.
+      Validé 2026-11-30 (synthèse validator PASS : banc du Scenario 2 joué par le
+      primary — 1 passed rc 0 — et Scenario 1 SQLite rejoué ; une seule migration
+      nommée, garde PostgreSQL no-op ailleurs rendant MRD-EMBEDDING-004 inatteignable sur
+      SQLite, délégation sur miryad_feeds_entries aux trois sources, aucun index,
+      m20261129_000001 intacte, enregistrement central absent ; nécessité des deux allows
+      V3 éprouvée par copie sans allow).
+      [?] La déclaration dans feeds/mod.rs est hors du `Can modify` de la spec, couverte
+          par le seul texte de la tâche — comme le [?] de V1. Choix provisoire : le texte
+          de la tâche fait foi.
 
 Done when:
   Les `Scenario` sont verts sur `feeds,embedding` et `--all-features`, banc joué.

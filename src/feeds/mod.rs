@@ -73,6 +73,11 @@ pub mod step;
 /// Vie des abonnements et des flux (`./subscriptions.sdd`, case F11) : s'abonner, se
 /// désabonner, lister — plafond double-vérifié, verrous ordonnés, création hors transaction.
 pub mod subscriptions;
+/// Migration d'embedding des entrées de flux (`./vector_migration.sdd`, case V2), compilée
+/// seulement sous la feature `embedding` en plus de `feeds` (`./mod.sdd`, amendement 2026-11-29).
+/// Son enregistrement dans la liste centrale de `/src/migration/mod.rs` est la case V3.
+#[cfg(feature = "embedding")]
+pub(crate) mod vector_migration;
 
 // Ré-exports à plat, par sous-module (ordre alphabétique des sous-modules), exactement la liste
 // de l'`Exposes` de ./mod.sdd. À l'intérieur des accolades, rustfmt impose son tri des noms —
@@ -96,6 +101,11 @@ pub use subscriptions::{SubscriptionView, list_subscriptions, subscribe, unsubsc
 // ./mod.sdd `Exposes` : ré-export consommé par `/src/migration/mod.rs` depuis le clos de la
 // case d'assemblage (`/src/migration/mod.sdd`, amendement 2026-11-27).
 pub(crate) use migration::migrations;
+// ./mod.sdd amendement 2026-11-29 : ré-export de ./vector_migration.sdd (`Exposes`), consommé
+// par `/src/migration/mod.rs` à la case V3 — l'`allow` est retiré au clos de cette case.
+#[cfg(feature = "embedding")]
+#[allow(unused_imports)] // case V3 (./vector_migration.sdd) : consommé par /src/migration/mod.rs
+pub(crate) use vector_migration::migrations as vector_migrations;
 
 // Le Scenario « la surface plate existe sous feeds » (`./mod.sdd`) est verrouillé par le témoin
 // `feeds_gated_surface` de `/src/lib.rs`, sous le même gating que ce module (patron des cases
