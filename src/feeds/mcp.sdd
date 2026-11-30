@@ -44,7 +44,21 @@ Tasks:
     Validé 2026-11-29 (synthèse validator PASS : @helper @verifier_environnement_propre en tête de @service(), point de passage obligé des quatre tests — @grep une seule construction de @FeedsService::@new au fichier ; six @variables @par @parity exacte avec @policy.rs (@var_os .@is_some(), valeur vide comprise, sémantique @FR-10) ; message nommant les variables sans jamais leurs valeurs, @grep aucun @set_var/@remove_var ni @unsafe ; preuve rouge rc @101 avec @MIRYAD_FEEDS_MAX_BYTES=@1 citée mot pour mot, preuve verte @4 @passed ; @mcp.rs et @src/ intacts, @tests/feeds_mcp.rs seul touché (@Can @modify) ; batterie ciblée @fmt + @tests @feeds,@mcp + clippy @feeds,@mcp @-D @warnings + @specdd @lint rc @0).
     [?] Formulation du message d'échec : libre (rien dans la spec n'impose de texte exact, seules les trois contraintes « nomme les variables / jamais les valeurs / dit de les retirer » sont verrouillées et tenues). Choix provisoire : la formulation rendue ; le validator la recommande et propose d'en faire le verrou définitif.
     [?] Cette case réalise l'option « verrouiller » du `[?]` de la case F18 (ligne 42 : les runners n'exporteraient jamais @MIRYAD_FEEDS_* par acte de foi) — le validator recommande de clore ce `[?]` en actant la vérification préalable comme verrou. Choix provisoire : les deux lignes restent telles quelles tant que le développeur principal n'a pas tranché.
-  [ ] Lot 3, case V8 : tests d'abord (`Scenario` neuf, `banc_pg`), puis ./mcp.rs.
+  [x] Lot 3, case V8 : tests d'abord (`Scenario` neuf, `banc_pg`), puis ./mcp.rs.
+      Validé 2026-11-30 (synthèse validator PASS : banc de parité outil/route joué par le
+      primary — 1 passed rc 0 — abonnements disjoints, `user_id` refusé `-32602` ; schéma
+      `search_input_schema` emprunté sans re-fabrication, base du service, délégation
+      sans réécriture, panique à l'enregistrement hors cible, les sept outils intacts à
+      côté, ré-export et doc conformes à l'amendement de mod.sdd).
+      [?] Les tests vivent inline dans ./mcp.rs alors que le `Can modify` nomme
+          /tests/feeds_mcp.rs : le `test_support` d'embedding est injoignable depuis une
+          crate d'intégration. Choix provisoire : l'inline, précédents E15/V6/V7.
+      [?] Trois verrous au-delà du Scenario unique (schéma publié, huit noms, panique) :
+          ils mordent des `Must` que le Scenario ne traverse pas. Choix provisoire :
+          gardés, précédent E15.
+      [?] Le test de schéma construit `FeedsService::new` et lit donc `MIRYAD_FEEDS_*`
+          sans la vérification préalable de C4 — même [?] F18/C4 résurgissant côté inline.
+          Choix provisoire : tel quel, le choix du [?] F18 vaut.
 
 Done when:
   Les `Scenario` sont verts sur `--features feeds,mcp` et `--all-features`.
