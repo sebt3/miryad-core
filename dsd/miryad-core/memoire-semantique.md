@@ -55,6 +55,10 @@ Donner aux agents des sessions assemblées par la crate une mémoire qu'ils peuv
     - **Source:** user instruction, 2026-12-01 (« erreur explicite »)
     - **Verified by:** `AC-7`
 
+- **FR-7 - MUST:** La purge des sessions supprime les `Memory` de niveau session des sessions qu'elle purge, et elles seules ; les `Memory` utilisateur et celles des sessions conservées restent.
+    - **Source:** user instruction, 2026-12-01
+    - **Verified by:** `AC-9`
+
 ## Non-Functional Requirements
 
 - **NFR-1 - MUST:** Sans la feature `embedding`, le montage de `FR-1` et `FR-2` n'exige ni `pgvector` ni PostgreSQL.
@@ -89,9 +93,16 @@ Donner aux agents des sessions assemblées par la crate une mémoire qu'ils peuv
     - **Consequences:** ni migration, ni PostgreSQL, ni règle d'accès propre ; première requête plus lente, recalcul au redémarrage et par réplica ; le cache doit être borné (`OI-10`).
     - **Source:** user instruction, 2026-12-01
 
+- **DEC-5 - La mémoire de session vit autant que sa session** (2026-12-01)
+    - **Context:** la table des `Memory` n'a aucune date, seule `purge_sessions` supprime des sessions, et sa spec exclut les mémoires de la rétention.
+    - **Decision:** la purge supprime les `Memory` de session liées aux sessions qu'elle retire, rapprochées par (`subject`, identifiant de session), avant de retirer celles-ci, et les compte dans son rapport.
+    - **Alternatives:** les conserver ; leur donner une rétention propre (nouvelle migration).
+    - **Consequences:** aucune migration ; l'interdit de `SpecDD /src/lymaille/store/purge.sdd` se restreint aux mémoires utilisateur ; une purge interrompue entre les deux suppressions se complète au passage suivant.
+    - **Source:** user instruction, 2026-12-01
+
 ## SpecDD Realization
 
-À produire. Surfaces touchées : `SpecDD /src/lymaille/interactive/assemble.sdd`, `/src/workflow/subagent_step.sdd`, les stores et la migration de `/src/lymaille/`, la réconciliation de `/src/embedding/reconcile.sdd`, `/src/migration/mod.sdd`, `/tooling.sdd` et la liste des lots de `/miryad-core.sdd`.
+À produire. Surfaces touchées : `SpecDD /src/lymaille/interactive/assemble.sdd`, `/src/workflow/subagent_step.sdd`, les stores (dont `/src/lymaille/store/purge.sdd`) et la migration de `/src/lymaille/`, la réconciliation de `/src/embedding/reconcile.sdd`, `/src/migration/mod.sdd`, `/tooling.sdd` et la liste des lots de `/miryad-core.sdd`.
 
 ## Acceptance Criteria
 
@@ -103,6 +114,7 @@ Donner aux agents des sessions assemblées par la crate une mémoire qu'ils peuv
 - **AC-6:** La recherche de skills d'une session ne rend aucun skill qu'elle ne présente pas, et aucun corps.
 - **AC-7:** Un fournisseur en panne fait échouer les deux recherches par une erreur explicite ; liste, lecture et écriture réussissent.
 - **AC-8:** Sous `lymaille` sans `embedding`, sur SQLite, `AC-1` à `AC-3` sont vérifiés.
+- **AC-9:** Après une purge, les `Memory` d'une session purgée ont disparu ; celles d'une session conservée, y compris de même identifiant chez un autre `subject`, et les `Memory` utilisateur sont intactes.
 
 ## Open Issues
 
@@ -112,7 +124,7 @@ Donner aux agents des sessions assemblées par la crate une mémoire qu'ils peuv
 - **OI-4:** **Soldé le 2026-11-24 (user instruction)** : `Embedder` fourni au montage (`miryad-core/embedding#FR-3`).
 - **OI-5:** **Soldé le 2026-12-01 (user instruction)** : pas de niveau partagé (`DEC-2`) ; le cloisonnement est la portée du store (`FR-3`).
 - **OI-6:** **Soldé le 2026-12-01 (user instruction)** : les skills sont inclus (`FR-2`, `FR-5`, `DEC-4`).
-- **OI-7:** **Rétention des `Memory` de session.** `SpecDD /src/lymaille/store/purge.sdd` interdit de purger les mémoires ; une fois `memory_session` montée, ses lignes survivent à la session purgée. **TBD :** les purger avec leur session (recommandé) ou les conserver. À arbitrer avant la spec du premier lot.
+- **OI-7:** **Soldé le 2026-12-01 (user instruction)** : `FR-7`, `DEC-5`.
 - **OI-8:** **Surface humaine** : aucun utilisateur ne consulte ni n'efface ses `Memory` hors d'une session `Config`. Hors périmètre (user instruction, 2026-12-01). **TBD :** routes de lecture et de suppression.
 - **OI-9:** **Autres natifs non montés** (`todo`, délégation, inspection) dans les sessions interactives. **TBD :** défaut ou choix ; aucun arbitrage écrit trouvé.
 - **OI-10:** **Bornes.** Nombre et durée de la vectorisation à la recherche, comportement quand des lignes restent en attente après la borne (le résultat ne peut pas le signaler), taille du cache de skills. **TBD :** à la spec du second lot.
