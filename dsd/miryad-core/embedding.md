@@ -152,6 +152,13 @@ Permettre à toute ressource `MiryadResource` de déclarer un champ texte vector
     - **Alternatives:** faire reculer le lot entier.
     - **Source:** user instruction, 2026-11-29
 
+- **DEC-14 - Réconciliation à la demande d'une portée** (2026-12-01, complète `DEC-3`)
+    - **Context:** un agent cherche ce qu'il vient d'écrire (`miryad-core/memoire-semantique#FR-4`) ; le step planifié arrive trop tard.
+    - **Decision:** avant la recherche des `Memory`, la crate exécute le corps de `FR-5` sur les seules lignes en attente de la portée interrogée, avec la même réservation et la même écriture conditionnée, borné en nombre et en durée. Les autres consommateurs gardent le seul step planifié.
+    - **Alternatives:** accepter le délai du step planifié.
+    - **Consequences:** la réservation accepte un filtre de portée ; une recherche peut appeler le fournisseur au-delà de la requête et durer plus longtemps.
+    - **Source:** user instruction, 2026-12-01
+
 ## SpecDD Realization
 
 - `SpecDD /src/embedding/mod.sdd` et ses enfants : le module (`FR-1` à `FR-7`, `FR-9`).

@@ -779,6 +779,7 @@ recouper avec leurs tests nommés avant la release.
 - **OI-16:** **Limites des modules amont et de la mémoire sémantique** (2026-11-23). (a) **Revalidation par appel** : un module `prometheus`, `loki` ou `feeds` n'est contrôlé qu'à l'assemblage de la session (`DEC-34`) ; un utilisateur dont le groupe `admin` est retiré garde l'accès jusqu'à la fin de sa session. **TBD :** enrobage de revalidation (comme `HostModule`, `scripts-hote#AC-2`) si le risque devient
   inacceptable. (b) **Contrôle à la sauvegarde** : la sauvegarde d'un toolset privé ne connaît que `ADMIN_ONLY_MODULES`, pas la politique choisie par l'hôte ; un toolset privé déclarant `prometheus` est donc accepté à la sauvegarde et refusé à l'assemblage (même limite que les modules d'hôte `AdminOnly`). **TBD :** rendre la liste réservée de l'hôte lisible par les hooks.
   (c) **`embedder`** : sorti du lot, voir `miryad-core/memoire-semantique` (`OI-1` à `OI-5` de cette Solution).
+  **Révisé le 2026-12-01 (user instruction) :** `miryad-core/memoire-semantique` entre dans la 0.5.0 ; elle porte aussi le montage de la mémoire et de l'outil `skill` dans les sessions.
 
 ## References
 

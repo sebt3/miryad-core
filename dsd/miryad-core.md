@@ -108,6 +108,13 @@ contenus d'origine restent consultables par Git :
     - **Consequences:** la 0.5.0 est une très grosse version ; ordre de dépendance : `events` → `triggers` → `feeds` → `embedding` (et `notifications` après `events`) ; `dashboards` est indépendant. Les modules amont `prometheus` et `loki` (tâche L1) ne sont pas un besoin de `vanyline` : leur maintien dans la 0.5.0 est à confirmer.
     - **Source:** user instruction, 2026-11-24
 
+- **DEC-3 - La 0.5.0 attend la mémoire et les skills des agents (2026-12-01, amende `DEC-2`)**
+    - **Context:** les sessions interactives ne montent ni mémoire ni outil `skill` ; la Solution `memoire-semantique` était prévue hors de la 0.5.0.
+    - **Decision:** `miryad-core/memoire-semantique` entre dans la 0.5.0, en deux lots avant la release.
+    - **Alternatives:** après la 0.5.0.
+    - **Consequences:** la release recule d'au moins deux lots.
+    - **Source:** user instruction, 2026-12-01
+
 ## Solution Landscape
 
 - `miryad-core/resource-model` : le trait `MiryadResource`, les migrations internes et les hooks CRUD.
@@ -131,7 +138,7 @@ contenus d'origine restent consultables par Git :
 - `miryad-core/events` : journal d'événements unique (boîte d'envoi transactionnelle, dispatcher durable) — ouverte le 2026-11-24, **conception en cours**, rien de spécifié.
 - `miryad-core/triggers` : liaisons horaire ou événement vers un run de workflow, exactement un run par événement — ouverte le 2026-11-24, **conception en cours**.
 - `miryad-core/notifications` : liste de notifications par utilisateur, audience fixée par l'émetteur, coupure par l'utilisateur, surfaces REST et MCP — ouverte le 2026-11-24, **conception arbitrée le 2026-11-27**.
-- `miryad-core/memoire-semantique` : consommateur `lymaille` du service d'embedding (`Memory`, skills) — ouverte le 2026-11-23, recadrée le 2026-11-24, **conception à faire**, rien de spécifié.
+- `miryad-core/memoire-semantique` : mémoire et outil `skill` dans les sessions des agents, puis leur recherche par le sens sur le service d'embedding — ouverte le 2026-11-23, **conception arbitrée le 2026-12-01**, rien de spécifié.
 
 Relations : `rest-api`, `mcp` et `frontend` consomment `resource-model` et `access-control` ; `auth` produit le principal
 que `rest-api` et `mcp` consomment ; `systemone` et `matrix` fournissent des kinds à `workflow` ; `lymaille` (cible)
