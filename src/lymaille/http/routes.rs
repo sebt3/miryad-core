@@ -430,7 +430,7 @@ fn render_history(state: &SessionState, redactor: &Redactor) -> Vec<SessionEvent
     let mut turn = 0_u64;
     for (index, message) in messages.iter().enumerate() {
         match message {
-            Message::User { content } => {
+            Message::User { content, .. } => {
                 turn = turn.saturating_add(1);
                 events.push(SessionEvent {
                     session: session.clone(),

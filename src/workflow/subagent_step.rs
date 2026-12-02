@@ -3328,7 +3328,7 @@ mod tests {
         assert!(
             first.messages().iter().any(|message| matches!(
                 message,
-                Message::User { content }
+                Message::User { content, .. }
                     if content.contains("restricted toolset not listed by the context: G_hors_liste")
             )),
             "l'avis ouvre le premier message de la tâche"

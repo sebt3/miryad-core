@@ -181,7 +181,7 @@ Tasks:
     Piège amont (lymaille 0.3.0, relevé au cycle #72) : avertissements macro `ts-rs` « failed to parse this attribute » sur les alias de lecture `main`/`project` ; trois attributs `alias` dans les sources 0.3.0 (`agents/definition.rs:23`, `agents/provider.rs:23`, `toolsets/toolset_context.rs:24`), non rendus dans les `.ts` (les clés écrites font le contrat). Hors de nos fichiers, non masqués. Le validator en a relevé 12 à la compilation : ce comptage n'est pas recalculé ici.
 
   [ ] Modules amont (arbitré le 2026-11-23, DSD `lymaille` `DEC-34`) : ./mod.rs déclare `pub mod upstream;` et ré-exporte à plat `upstream::UpstreamModules` ; le test de chemins plats l'ajoute à la liste, rouge d'abord ; amendement du `Must` (liste plate) en même temps. Après ./upstream.sdd, même branche `feat/upstream`. Fichiers : ./mod.rs et le test de chemins plats de la crate.
-  [ ] Lot 4, case M0a — montée de dépendance à `lymaille` 0.5.0 (publiée ; relue en source le 2026-12-02 : `sebt3/lymaille#23` à `#28`, ruptures
+  [x] Lot 4, case M0a — montée de dépendance à `lymaille` 0.5.0 (publiée ; relue en source le 2026-12-02 : `sebt3/lymaille#23` à `#28`, ruptures
     listées dans son README). À faire **en premier** dans le lot 4, rien d'autre que la montée :
     1. `/Cargo.toml` : `lymaille = { version = "0.5", optional = true, features = ["ts-rs"] }` ; `/Cargo.lock` mis à jour (`cargo update -p lymaille`) ;
       `/tooling.sdd` inchangé.
@@ -191,6 +191,7 @@ Tasks:
       `Timestamp` (instant de la `Clock` disponible au site ; en test, une horloge manuelle) ; `SemanticIndex::new` → `SemanticIndex::from_rig` s'il est
       appelé. Toute autre casse : STOP et remonter.
     3. Batterie de clôture de case (`/AGENTS.md`) verte, `cargo tree` inchangés, delta de `Cargo.lock` limité à `lymaille` et à ce qu'elle tire.
+    Validé le 2026-12-02 (validator PASS : montée sur `lymaille` 0.5.1 — 0.5.0 retirée pour un défaut de portée mémoire de `SessionHost`, correctif sans effet sur miryad ; diff limité à Cargo.toml, Cargo.lock et deux motifs `Message::User { content, .. }` (./http/routes.rs, tests de ../workflow/subagent_step.rs), aucun appel de `History::push`/`SemanticIndex::new` à adapter ; delta de Cargo.lock limité au graphe de `lymaille` (rmcp 3.11.0, jsonschema/referencing/jsonschema-* 0.61.2 et fancy-regex 0.20.2 en double, admis par `multiple_crate_versions`) ; `cargo fmt --check` vert ; tests complet 2197/0, defaut 631/0, vanyline 2138/0 ; clippy -D warnings vert sur complet, defaut, vanyline et `--features lymaille` ; contrôles `cargo tree` inchangés ; `specdd lint` 0/214).
 
 Done when:
   Les `Scenario` sont verts ; `cargo build --no-default-features --features lymaille` et `--all-features` compilent sans
