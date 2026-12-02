@@ -14,13 +14,9 @@ use crate::lymaille::LymailleError;
 use crate::lymaille::store::LymailleStores;
 
 /// Noms Rhai des modules de Memory montés par ce fichier, dans l'ordre de la table `lymaille`.
-// Consommateur : M4 et M6 ; provisoire jusqu'à leur arrivée.
-#[allow(dead_code)]
 pub(crate) const MEMORY_MODULE_NAMES: [&str; 2] = ["memory_session", "memory_user"];
 
 /// Ce que le montage d'une session lit de l'hôte pour rendre ses modules de Memory.
-// Consommateur : M4 (session interactive) et M6 (sous-agent de workflow) ; provisoire jusqu'à M4.
-#[allow(dead_code)]
 pub(crate) struct MemoryEnv<'a> {
     /// Fabrique des stores, liée au `subject` de la session.
     pub(crate) stores: &'a LymailleStores,
@@ -38,8 +34,6 @@ pub(crate) struct MemoryEnv<'a> {
 ///
 /// `LymailleError::Config("unknown memory access")` si `lymaille` ajoute un accès que ce montage ne
 /// connaît pas : jamais un accès accordé au silence.
-// Consommateur : M4 et M6 ; provisoire jusqu'à leur arrivée.
-#[allow(dead_code)]
 pub(crate) fn memory_modules(
     kind: AgentKind,
     env: &MemoryEnv<'_>,
@@ -84,8 +78,6 @@ pub(crate) fn memory_modules(
 }
 
 /// Enregistre chaque module rendu sous son nom, dans l'ordre reçu.
-// Consommateur : M4 et M6 ; provisoire jusqu'à leur arrivée.
-#[allow(dead_code)]
 // Erreur de 128 octets imposée en amont : `with_registration` exige `ScratchpadResult<()>` (natives.sdd, Must `register_modules`).
 #[allow(clippy::result_large_err)]
 pub(crate) fn register_modules(

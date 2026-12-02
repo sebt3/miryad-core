@@ -29,6 +29,7 @@ use sea_orm::DatabaseConnection;
 use zeroize::Zeroizing;
 
 use ::lymaille::AgentDefinition;
+use ::lymaille::AgentKind;
 use ::lymaille::AgentRef;
 use ::lymaille::AgentStore as _;
 use ::lymaille::CancelHandle;
@@ -90,6 +91,7 @@ use crate::lymaille::host_module::{HostModules, HostSelect, mount_host_modules};
 use crate::lymaille::identity::{ADMIN_ONLY_MODULES, CallerPrincipal, check_grants};
 use crate::lymaille::install_crypto_provider;
 use crate::lymaille::mcp_mount::{McpConnectorFactory, MountDeps, RmcpConnectorFactory, mount_role};
+use crate::lymaille::natives::{MEMORY_MODULE_NAMES, MemoryEnv, memory_modules, register_modules};
 use crate::lymaille::resource_module::{ResourceRegistry, resources_module};
 use crate::lymaille::secret::SecretResolver;
 use crate::lymaille::store::LymailleStores;
@@ -732,7 +734,9 @@ async fn gather_capabilities(
         check_grants(caller, &dependencies, &reserved)?;
     }
     let mut capabilities = build_capabilities(deps, caller)?;
-    let registry_names: Vec<&str> = capabilities.modules().map(|(name, _)| name).collect();
+    let mut registry_names: Vec<&str> = capabilities.modules().map(|(name, _)| name).collect();
+    // Amendement du 2026-12-01 (a) : les noms des modules de Memory sont pris avant tout montage.
+    registry_names.extend(MEMORY_MODULE_NAMES);
     let (mcp_modules, mut notices) = mount_mcp_roles(
         deps,
         caller,
@@ -825,7 +829,20 @@ fn build_engine(
         .iter()
         .map(|failure| format!("toolset omitted: {failure}"))
         .collect();
-    let mut builder = ScratchpadEngine::builder(limits, assembled.into_presentation());
+    // Amendement du 2026-12-01 (c) : modules de Memory de la nature de la session, enregistrés
+    // par `register_modules` ; la nature est celle de la session, `Sub` pour tout autre cas.
+    let sink: Arc<dyn EventSink> = Arc::clone(&deps.hub) as Arc<dyn EventSink>;
+    let memory_env = MemoryEnv {
+        stores: &resolved.stores,
+        session,
+        sink: &sink,
+        clock: &deps.clock,
+    };
+    let memory = memory_modules(nature_de_memoire(kind), &memory_env)?;
+    let mut builder = register_modules(
+        ScratchpadEngine::builder(limits, assembled.into_presentation()),
+        memory,
+    );
     if kind == SessionKind::Config {
         let slot = Arc::new(InspectionSlot::new());
         let registration = config_registration(
@@ -855,6 +872,16 @@ fn build_engine(
         ),
         notices,
     ))
+}
+
+/// Nature d'agent des modules de Memory d'une session (amendement du 2026-12-01, point (c)) :
+/// `Work` → `Work`, `Config` → `Config`, toute autre session → `Sub`, la plus restreinte.
+fn nature_de_memoire(kind: SessionKind) -> AgentKind {
+    match kind {
+        SessionKind::Work => AgentKind::Work,
+        SessionKind::Config => AgentKind::Config,
+        _ => AgentKind::Sub,
+    }
 }
 
 /// Rôles requis et optionnels exigés par les toolsets actifs : leurs déclarations propres et
@@ -2064,6 +2091,325 @@ mod tests {
             spy.calls(),
             0,
             "aucun connecteur n'est monté pour le rôle en collision, et le module d'hôte n'est pas écrasé"
+        );
+    }
+
+    /// Scenario « la mémoire utilisateur passe d'une session Config à une session de travail »
+    /// (amendement du 2026-12-01, point (c)) : la session `Config` d'`alice` crée la Memory
+    /// utilisateur `m` ; sa session de travail la lit, sans pouvoir y écrire ; `bob` ne la voit pas.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn la_memoire_utilisateur_passe_dune_session_config_a_une_session_de_travail() {
+        let db = db_test().await;
+        wire_catalog(&db).await;
+        let alice = compte(&db, "alice", false).await;
+        let bob = compte(&db, "bob", false).await;
+        put_agent(&db, &alice, &agent("cfg", AgentKind::Config)).await;
+        put_agent(&db, &alice, &agent("dev", AgentKind::Work)).await;
+        put_agent(&db, &bob, &agent("dev", AgentKind::Work)).await;
+        let deps = deps_with(
+            db.clone(),
+            Arc::new(ScriptedProvider::new(Vec::new())),
+            SpyFactory::new(),
+        );
+        let clock = SystemClock::new();
+        let redactor = Redactor::default();
+        let env = RunEnv::new("memoire", &redactor, &clock);
+
+        let config = SessionId::new("s-memoire-config").expect("identifiant de session de test");
+        inserer_session(&deps, &alice, &config, "", SessionKind::Config).await;
+        let assembled_config =
+            assemble_session(&deps, &alice, SessionKind::Config, "cfg", &config, None, None)
+                .await
+                .expect("lassemblage Config reussit");
+        let pad_config = Scratchpad::new(assembled_config.engine());
+        let ecrite = pad_config
+            .run(
+                r#"memory_user::create("m", "titre", "corps-m"); "ok""#,
+                &CancelHandle::new(),
+                &env,
+            )
+            .await;
+        assert!(
+            matches!(ecrite.status(), RunStatus::Ok),
+            "la configuration crée la Memory utilisateur `m` : {:?} {}",
+            ecrite.status(),
+            ecrite.text()
+        );
+
+        let travail = SessionId::new("s-memoire-travail").expect("identifiant de session de test");
+        inserer_session(&deps, &alice, &travail, "", SessionKind::Work).await;
+        let assembled_work = assemble_session(&deps, &alice, SessionKind::Work, "dev", &travail, None, None)
+            .await
+            .expect("lassemblage de travail reussit");
+        let pad_work = Scratchpad::new(assembled_work.engine());
+        let lue = pad_work
+            .run(r#"memory_user::read("m").body"#, &CancelHandle::new(), &env)
+            .await;
+        assert!(
+            matches!(lue.status(), RunStatus::Ok) && lue.text().contains("corps-m"),
+            "la session de travail lit la Memory utilisateur : {:?} {}",
+            lue.status(),
+            lue.text()
+        );
+        let refus = pad_work
+            .run(
+                r#"memory_user::create("ecriture", "titre", "corps"); "ok""#,
+                &CancelHandle::new(),
+                &env,
+            )
+            .await;
+        assert!(
+            matches!(
+                refus.status(),
+                RunStatus::Failed(::lymaille::ScriptErrorClass::NotFound)
+            ),
+            "la session de travail n'écrit pas au niveau utilisateur : {:?}",
+            refus.status()
+        );
+
+        let bob_session = SessionId::new("s-memoire-bob").expect("identifiant de session de test");
+        inserer_session(&deps, &bob, &bob_session, "", SessionKind::Work).await;
+        let assembled_bob = assemble_session(&deps, &bob, SessionKind::Work, "dev", &bob_session, None, None)
+            .await
+            .expect("lassemblage de bob reussit");
+        let pad_bob = Scratchpad::new(assembled_bob.engine());
+        let vue = pad_bob
+            .run(r"memory_user::list().len()", &CancelHandle::new(), &env)
+            .await;
+        assert!(
+            matches!(vue.status(), RunStatus::Ok) && vue.text().trim() == "0",
+            "bob ne voit pas la Memory utilisateur d'alice : {:?} {}",
+            vue.status(),
+            vue.text()
+        );
+    }
+
+    /// Scenario « la mémoire de session reste dans sa session » (amendement du 2026-12-01,
+    /// point (c)) : la session crée sa Memory de session et la relit au tour suivant ; une autre
+    /// session du même utilisateur liste sa mémoire de session : vide.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn la_memoire_de_session_reste_dans_sa_session() {
+        let db = db_test().await;
+        wire_catalog(&db).await;
+        let alice = compte(&db, "alice", false).await;
+        put_agent(&db, &alice, &agent("dev", AgentKind::Work)).await;
+        let deps = deps_with(
+            db.clone(),
+            Arc::new(ScriptedProvider::new(Vec::new())),
+            SpyFactory::new(),
+        );
+        let clock = SystemClock::new();
+        let redactor = Redactor::default();
+        let env = RunEnv::new("memoire", &redactor, &clock);
+
+        let premiere = SessionId::new("s-session-un").expect("identifiant de session de test");
+        inserer_session(&deps, &alice, &premiere, "", SessionKind::Work).await;
+        let assembled_un = assemble_session(&deps, &alice, SessionKind::Work, "dev", &premiere, None, None)
+            .await
+            .expect("lassemblage de la premiere session reussit");
+        let pad_un = Scratchpad::new(assembled_un.engine());
+        let creee = pad_un
+            .run(
+                r#"memory_session::create("n", "titre", "corps-n"); "ok""#,
+                &CancelHandle::new(),
+                &env,
+            )
+            .await;
+        assert!(
+            matches!(creee.status(), RunStatus::Ok),
+            "la session crée sa Memory de session : {:?} {}",
+            creee.status(),
+            creee.text()
+        );
+        let relue = pad_un
+            .run(r#"memory_session::read("n").body"#, &CancelHandle::new(), &env)
+            .await;
+        assert!(
+            matches!(relue.status(), RunStatus::Ok) && relue.text().contains("corps-n"),
+            "la session relit sa Memory de session au tour suivant : {:?} {}",
+            relue.status(),
+            relue.text()
+        );
+
+        let deuxieme = SessionId::new("s-session-deux").expect("identifiant de session de test");
+        inserer_session(&deps, &alice, &deuxieme, "", SessionKind::Work).await;
+        let assembled_deux = assemble_session(&deps, &alice, SessionKind::Work, "dev", &deuxieme, None, None)
+            .await
+            .expect("lassemblage de la seconde session reussit");
+        let pad_deux = Scratchpad::new(assembled_deux.engine());
+        let liste = pad_deux
+            .run(r"memory_session::list().len()", &CancelHandle::new(), &env)
+            .await;
+        assert!(
+            matches!(liste.status(), RunStatus::Ok) && liste.text().trim() == "0",
+            "une autre session liste sa mémoire de session vide : {:?} {}",
+            liste.status(),
+            liste.text()
+        );
+    }
+
+    /// Scenario « un rôle au nom d'un module de mémoire est refusé » (amendement du 2026-12-01,
+    /// point (a)) : `taken` porte `MEMORY_MODULE_NAMES`, un rôle `memory_user` lié à un serveur
+    /// valide échoue comme un nom déjà pris, avant tout montage de connecteur.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn un_role_au_nom_dun_module_de_memoire_est_refuse() {
+        let db = db_test().await;
+        wire_catalog(&db).await;
+        let alice = compte(&db, "alice", false).await;
+        put_type(&db, "prodtype", &[("memory_user", true)]).await;
+        put_active_toolset(&db, &toolset("G_kube", "1.0.0", Some("prodtype")), None).await;
+        put_agent(&db, &alice, &agent("dev", AgentKind::Work)).await;
+        inserer_serveur(
+            &db,
+            "public_srv",
+            "http://espion.invalid/public",
+            "none",
+            json!(["all"]),
+        )
+        .await;
+        inserer_contexte(
+            &db,
+            alice.user_id,
+            "moncontexte",
+            &["G_kube"],
+            &[("memory_user", "public_srv")],
+        )
+        .await;
+        let spy = SpyFactory::new();
+        let deps = deps_with(
+            db.clone(),
+            Arc::new(ScriptedProvider::new(Vec::new())),
+            Arc::clone(&spy),
+        );
+        let session = SessionId::new("s-collision-memoire").expect("identifiant de session de test");
+        inserer_session(&deps, &alice, &session, "moncontexte", SessionKind::Work).await;
+
+        let refus = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect_err("un rôle nommé `memory_user` entre en collision avec le module de mémoire");
+        assert!(
+            matches!(&refus, LymailleError::Config(message)
+                if message == "mcp role name collides with a module: memory_user"),
+            "la collision avec un module de mémoire est refusée comme un nom pris : {refus:?}"
+        );
+        assert_eq!(
+            spy.calls(),
+            0,
+            "aucun connecteur n'est monté pour le rôle en collision"
+        );
+    }
+
+    /// Scenario « une écriture de Memory émet `MemoryChanged` sur le hub de la session »
+    /// (amendement du 2026-12-01, point (c)) : le sink des modules de Memory est le hub de la
+    /// session. Le hub ne diffuse que le nom de la variante amont (`Other`), jamais le corps.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn une_ecriture_de_memoire_emet_memory_changed_sur_le_hub_de_la_session() {
+        let db = db_test().await;
+        wire_catalog(&db).await;
+        let alice = compte(&db, "alice", false).await;
+        put_agent(&db, &alice, &agent("dev", AgentKind::Work)).await;
+        let deps = deps_with(
+            db.clone(),
+            Arc::new(ScriptedProvider::new(Vec::new())),
+            SpyFactory::new(),
+        );
+        let session = SessionId::new("s-evenement-memoire").expect("identifiant de session de test");
+        inserer_session(&deps, &alice, &session, "", SessionKind::Work).await;
+        let mut abonnement = deps.hub.subscribe("alice", &session);
+        let assembled = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("lassemblage de travail reussit");
+        let clock = SystemClock::new();
+        let redactor = Redactor::default();
+        let env = RunEnv::new("memoire", &redactor, &clock);
+        let pad = Scratchpad::new(assembled.engine());
+        let ecrite = pad
+            .run(
+                r#"memory_session::create("n", "titre", "corps-secret"); "ok""#,
+                &CancelHandle::new(),
+                &env,
+            )
+            .await;
+        assert!(
+            matches!(ecrite.status(), RunStatus::Ok),
+            "la session crée sa Memory de session : {:?} {}",
+            ecrite.status(),
+            ecrite.text()
+        );
+
+        let evenement = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let event = abonnement.recv().await.expect("le hub diffuse à la session");
+                if matches!(&event.kind, SessionEventKind::Other { name } if name == "MemoryChanged") {
+                    return event;
+                }
+            }
+        })
+        .await
+        .expect("un `MemoryChanged` arrive sur le hub de la session");
+        let trace = serde_json::to_string(&evenement).expect("l'événement se sérialise");
+        assert!(
+            !trace.contains("corps-secret"),
+            "l'événement ne porte jamais le corps : {trace}"
+        );
+    }
+
+    /// Scenario « une session reprise relit sa Memory de session » : un tour persiste la session,
+    /// puis `assemble_session` la réassemble sur le même `SessionId` (comme `manager.rs` à chaque
+    /// tour) ; le nouveau moteur relit `n`, créée avant la sauvegarde.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn une_session_reprise_relit_sa_memoire_de_session() {
+        let db = db_test().await;
+        wire_catalog(&db).await;
+        let alice = compte(&db, "alice", false).await;
+        put_agent(&db, &alice, &agent("dev", AgentKind::Work)).await;
+        let deps = deps_with(
+            db.clone(),
+            Arc::new(ScriptedProvider::new(vec![Ok(final_text("ok"))])),
+            SpyFactory::new(),
+        );
+        let session = SessionId::new("s-reprise-memoire").expect("identifiant de session de test");
+        inserer_session(&deps, &alice, &session, "", SessionKind::Work).await;
+        let clock = SystemClock::new();
+        let redactor = Redactor::default();
+        let env = RunEnv::new("memoire", &redactor, &clock);
+
+        let mut premier = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("lassemblage de travail reussit");
+        let pad = Scratchpad::new(premier.engine());
+        let creee = pad
+            .run(
+                r#"memory_session::create("n", "titre", "corps-n"); "ok""#,
+                &CancelHandle::new(),
+                &env,
+            )
+            .await;
+        assert!(
+            matches!(creee.status(), RunStatus::Ok),
+            "la session crée sa Memory de session : {:?} {}",
+            creee.status(),
+            creee.text()
+        );
+        // Le tour persiste la session (état et segment) ; le moteur est ensuite abandonné.
+        let _tour = premier
+            .run_turn("bonjour")
+            .await
+            .expect("le tour persiste la session");
+        drop(premier);
+
+        let reprise = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("le réassemblage sur le même SessionId reussit");
+        let pad_reprise = Scratchpad::new(reprise.engine());
+        let relue = pad_reprise
+            .run(r#"memory_session::read("n").body"#, &CancelHandle::new(), &env)
+            .await;
+        assert!(
+            matches!(relue.status(), RunStatus::Ok) && relue.text().contains("corps-n"),
+            "la session reprise relit sa Memory de session : {:?} {}",
+            relue.status(),
+            relue.text()
         );
     }
 

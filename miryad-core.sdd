@@ -402,7 +402,7 @@ Tasks:
         ./src/lymaille/interactive/assemble.sdd (liaisons de rôles, avec ./src/workflow/subagent_step.rs) · M0d [x]
         ./src/lymaille/definitions/toolset.sdd (skill `rhai-pad` refusé à l'écriture)
       M1 [x], M2 [x] ./src/lymaille/natives.sdd (modules de mémoire, puis outil `skill`) · M3 [x] ./src/lymaille/host_module.sdd (noms réservés)
-      M4 [ ], M5 [ ] ./src/lymaille/interactive/assemble.sdd (mémoire, puis `skill` et `session_context()`)
+      M4 [x], M5 [ ] ./src/lymaille/interactive/assemble.sdd (mémoire, puis `skill` et `session_context()`)
       M6 [ ], M7 [ ] ./src/workflow/subagent_step.sdd (même ordre) · M8 [ ] ./src/lymaille/store/purge.sdd
       M9 [ ] `CHANGELOG.md` : l'entrée 0.5.0 gagne la mémoire des sessions (interactives et sous-agents), l'outil `skill`, `session_context()`, les
         noms de modules d'hôte désormais réservés (`memory_session`, `memory_user`), le champ `PurgeReport::session_memories` (rupture), la montée
