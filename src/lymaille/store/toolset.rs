@@ -587,6 +587,22 @@ mod tests {
         .expect("la fixture de toolset se construit")
     }
 
+    /// Toolset désérialisé portant, en plus, les skills `skills` : la désérialisation les accepte
+    /// (`with_skill` refuserait `rhai-pad` en amont, ce que ce test ne doit pas emprunter).
+    fn toolset_avec_skills(name: &str, skills: &[&str]) -> Toolset {
+        let mut valeur = serde_json::to_value(toolset(name, "1.0.0")).expect("fixture sérialisée");
+        for nom in skills {
+            let skill = ::lymaille::Skill::new(
+                nom.to_string(),
+                "skill de test".to_string(),
+                "corps de test".to_string(),
+            )
+            .expect("le skill de fixture se construit");
+            valeur["skills"][skill.name()] = serde_json::to_value(&skill).expect("le skill se sérialise");
+        }
+        serde_json::from_value(valeur).expect("le toolset désérialisé est accepté par la bibliothèque")
+    }
+
     /// Toolset dont le source ne donne pas de contrat : refusé par `extract_contract`.
     fn broken_toolset(name: &str) -> Toolset {
         Toolset::new(
@@ -711,6 +727,57 @@ mod tests {
             .await,
             0,
             "aucune ligne écrite"
+        );
+    }
+
+    /// `Scenario` « un skill nommé rhai-pad est refusé à l'écriture » (amendement du 2026-12-02) :
+    /// `put_draft` refuse en `InvalidToolset` nommant la règle, sans écrire de ligne.
+    #[tokio::test]
+    async fn put_draft_refuse_un_skill_rhai_pad_sans_ecriture() {
+        let db = test_db().await;
+        user(&db, "root", true).await;
+        let store = SeaToolsetStore::new(db.clone(), Identity::new(db.clone()), "root".to_string());
+
+        let refused = store
+            .put_draft(&toolset_avec_skills("G_git", &["deploy", "rhai-pad"]))
+            .await
+            .expect_err("un skill `rhai-pad` est refusé à l'écriture");
+        match &refused {
+            ToolsetsError::InvalidToolset { reason, .. } => {
+                assert_eq!(*reason, "a skill name is reserved", "la règle est nommée");
+            }
+            autre => panic!("`InvalidToolset` attendu : {autre:?}"),
+        }
+        assert_eq!(
+            row_count(
+                &db,
+                "miryad_lymaille_catalog_toolsets",
+                &[("toolset_id", "G_git")]
+            )
+            .await,
+            0,
+            "aucune ligne écrite"
+        );
+    }
+
+    /// Contrôle du même `Scenario` : le même toolset sans `rhai-pad` est accepté par `put_draft`.
+    #[tokio::test]
+    async fn put_draft_accepte_le_toolset_sans_skill_rhai_pad() {
+        let db = test_db().await;
+        user(&db, "root", true).await;
+        let store = SeaToolsetStore::new(db.clone(), Identity::new(db.clone()), "root".to_string());
+
+        store
+            .put_draft(&toolset_avec_skills("G_git", &["deploy", "rhai-pad2"]))
+            .await
+            .expect("un toolset dont le skill n'est pas réservé s'écrit");
+        assert!(
+            store
+                .get_draft("G_git")
+                .await
+                .expect("le brouillon se relit")
+                .is_some(),
+            "le brouillon est écrit"
         );
     }
 

@@ -399,7 +399,7 @@ Tasks:
   [ ] Lot 4, `memoire-semantique`, montage (DSD `miryad-core/memoire-semantique`, arbitré le 2026-12-01) — une case à la fois, dans cet ordre, mêmes
     règles de vérification que le lot 3, un commit par case ; treize cases. Clôture : batterie complète de ./tooling.sdd.
       M0a [x] ./src/lymaille/mod.sdd (montée `lymaille` 0.5.0) · M0b [x] ./src/lymaille/http/routes.sdd (dates des messages) · M0c [x]
-        ./src/lymaille/interactive/assemble.sdd (liaisons de rôles, avec ./src/workflow/subagent_step.rs) · M0d [ ]
+        ./src/lymaille/interactive/assemble.sdd (liaisons de rôles, avec ./src/workflow/subagent_step.rs) · M0d [x]
         ./src/lymaille/definitions/toolset.sdd (skill `rhai-pad` refusé à l'écriture)
       M1 [ ], M2 [ ] ./src/lymaille/natives.sdd (modules de mémoire, puis outil `skill`) · M3 [ ] ./src/lymaille/host_module.sdd (noms réservés)
       M4 [ ], M5 [ ] ./src/lymaille/interactive/assemble.sdd (mémoire, puis `skill` et `session_context()`)

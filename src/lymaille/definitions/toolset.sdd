@@ -74,9 +74,10 @@ Tasks:
     Nommage TS arbitré par Sébastien le 2026-11-16 : suffixe `Model` conservé ; le `Model` est exporté sous `<PascalCase(entité)>Model` (déjà livré : `#[ts(rename = "…Model")]` dans ./toolset.rs).
     version amont qui dérive `TS` sur ses définitions. Alors : spec (`Must`, `Scenario` « le `.ts` exporté type la colonne par `Toolset` »), test de contrat (valeur construite par la crate → JSON identique
     à la forme déclarée, JSON de la déclaration accepté par la crate), puis ./toolset.rs.
-  [ ] Lot 4, case M0d — skill réservé refusé à l'écriture (amendement du 2026-12-02) : test d'abord (`Scenario` « un skill nommé rhai-pad est
+  [x] Lot 4, case M0d — skill réservé refusé à l'écriture (amendement du 2026-12-02) : test d'abord (`Scenario` « un skill nommé rhai-pad est
     refusé à l'écriture »), puis le contrôle dans `check_toolset` de ./toolset.rs. `put_draft` (../store/toolset.sdd) le reçoit par le partage existant :
     un test de ce chemin-là aussi. Après M0a.
+    Validé le 2026-12-02 (validator, PASS : contrôle dans check_toolset, forme identique à failure() d'assemble et à with_skill de lymaille 0.5.1, RESERVED_SKILL_NAME confirmée pub(crate) d'où la constante locale ; Scenario couvert sur before_create et put_draft avec toolsets désérialisés (deploy + rhai-pad), zéro ligne écrite au refus, témoins deploy + rhai-pad2 acceptés ; tous les chemins d'écriture de production passent par check_toolset (hooks catalogue et privé, put_draft, activation, ensure_toolset) ; mutation « contrôle neutralisé » tuée par les deux refus, mutation « préfixe rhai » tuée par les deux témoins ; fmt, test --all-features 2151/0 (lib), clippy --all-features --all-targets et --features lymaille -D warnings verts).
 
 Done when:
   Les `Scenario` sont verts sous `lymaille` ; la spec est relue et approuvée avant ./toolset.rs.
