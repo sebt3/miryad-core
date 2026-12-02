@@ -650,25 +650,11 @@ fn native_registrations(
     Ok(registrations)
 }
 
-/// Liaisons rôle → serveur d'un contexte, lues de sa forme sérialisée (champ `roles` du JSON
-/// stocké — `ToolsetContext` ne rend que les noms des rôles, jamais leurs références ; précédent :
-/// `../lymaille/interactive/assemble.rs`).
+/// Liaisons rôle → serveur d'un contexte, lues par `ToolsetContext::role_references()`
+/// (`lymaille` 0.5.1) : pas de passage par la forme sérialisée (précédent :
+/// `../lymaille/interactive/assemble.rs`, `toolset_context_roles`).
 fn context_roles(context: &ToolsetContext) -> Vec<(String, String)> {
-    serde_json::to_value(context)
-        .ok()
-        .and_then(|value| {
-            value.get("roles").and_then(Value::as_object).map(|entries| {
-                entries
-                    .iter()
-                    .filter_map(|(role, reference)| {
-                        reference
-                            .as_str()
-                            .map(|reference| (role.clone(), reference.to_owned()))
-                    })
-                    .collect()
-            })
-        })
-        .unwrap_or_default()
+    context.role_references()
 }
 
 /// Échec d'un montage de rôle MCP (étape 7) : message de [`from_lymaille`], `retryable: false`

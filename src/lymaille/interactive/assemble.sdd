@@ -136,11 +136,12 @@ Tasks:
     réservé est écarté avec un avis », « session_context() rend le contexte masqué », « une session reprise répond à skill »), puis les points (b),
     (c, `session_context()`) et (d) dans ./assemble.rs. Les assertions existantes sur la liste des outils annoncés suivent. Après ../natives.sdd (M2)
     et M4.
-  [ ] Lot 4, case M0c — liaisons de rôles lues par l'API (`lymaille` 0.5.0, `sebt3/lymaille#27`) : `toolset_context_roles` de ./assemble.rs rend
+  [x] Lot 4, case M0c — liaisons de rôles lues par l'API (`lymaille` 0.5.0, `sebt3/lymaille#27`) : `toolset_context_roles` de ./assemble.rs rend
     `ToolsetContext::role_references()` en `BTreeMap`, sans passer par la forme sérialisée ; même signature, mêmes appelants. Dans le même
     changement, `context_roles` de ../../workflow/subagent_step.rs (sa copie, ../../workflow/subagent_step.sdd) devient un appel à
     `toolset_context_roles` ou à `role_references()`. Test d'abord : un contexte à deux rôles rend les deux couples, y compris après un
     aller-retour JSON. Après M0a.
+    Validé le 2026-12-02 (validator PASS : fmt OK ; test --all-features 2147/0 ; clippy --all-features --all-targets, clippy lymaille seule et vanyline (test 2097/0 + clippy --all-targets) à zéro warning ; mutations `take(1)` sur `toolset_context_roles` (2 rouges) et `Vec::new()` sur `context_roles` (9 rouges) détectées ; comportement identique à l'ancienne lecture JSON (même tri, aucun filtrage possible)).
 
 Done when:
   Les `Scenario` sont verts sous `lymaille` ; la spec est relue et approuvée avant ./assemble.rs.

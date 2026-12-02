@@ -913,30 +913,13 @@ pub(crate) async fn role_requirements(
     Ok((required, optional))
 }
 
-/// Liaisons rôle → serveur de la forme sérialisée d'un contexte (champ `roles` du JSON stocké —
-/// `ToolsetContext` ne rend que les noms des rôles, jamais leurs références).
+/// Liaisons rôle → serveur d'un contexte, lues par `ToolsetContext::role_references()` (`lymaille`
+/// 0.5.1, FR-23 / AC-22 : tri par rôle, identique après un aller-retour de sérialisation).
 ///
 /// `pub(crate)` (amendement du 2026-11-11, `../script_runner.sdd`) : l'exécuteur de script résout
 /// les liaisons **comme à l'étape 4 de `assemble_session`** — la résolution n'a qu'une copie.
 pub(crate) fn toolset_context_roles(context: &ToolsetContext) -> BTreeMap<String, String> {
-    serde_json::to_value(context)
-        .ok()
-        .and_then(|value| {
-            value
-                .get("roles")
-                .and_then(serde_json::Value::as_object)
-                .map(|entries| {
-                    entries
-                        .iter()
-                        .filter_map(|(role, reference)| {
-                            reference
-                                .as_str()
-                                .map(|reference| (role.clone(), reference.to_owned()))
-                        })
-                        .collect()
-                })
-        })
-        .unwrap_or_default()
+    context.role_references().into_iter().collect()
 }
 
 /// Le `Redactor` d'une session : les secrets connus du tour (clé d'API du provider, jeton
@@ -2654,5 +2637,25 @@ mod tests {
             "le nom ignore de la restriction est un avis : {:?}",
             assembled.notices()
         );
+    }
+
+    #[test]
+    fn toolset_context_roles_rend_chaque_liaison_apres_aller_retour() {
+        let context = ToolsetContext::new("ctx_roles".to_owned(), ContextLevel::User)
+            .expect("le contexte de fixture se construit")
+            .with_role("kubectl".to_owned(), "srv_admin".to_owned())
+            .expect("la liaison de fixture est acceptee")
+            .with_role("github".to_owned(), "srv_forge".to_owned())
+            .expect("la liaison de fixture est acceptee");
+        let attendu: BTreeMap<String, String> = BTreeMap::from([
+            ("github".to_owned(), "srv_forge".to_owned()),
+            ("kubectl".to_owned(), "srv_admin".to_owned()),
+        ]);
+        assert_eq!(toolset_context_roles(&context), attendu);
+
+        let json = serde_json::to_value(&context).expect("le contexte se serialise");
+        let relu: ToolsetContext =
+            serde_json::from_value(json).expect("le JSON se redeserialise en contexte");
+        assert_eq!(toolset_context_roles(&relu), attendu);
     }
 }

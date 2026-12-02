@@ -194,8 +194,9 @@ Tasks:
     ./subagent_step.rs ; les tests existants restent verts. Après ../lymaille/natives.sdd (M1).
   [ ] Lot 4, case M7 : outil `skill` et `session_context()` — tests d'abord (`Scenario` « un sous-agent lit un skill et son contexte »), puis les
     points (c) et (d) dans ./subagent_step.rs. Après ../lymaille/natives.sdd (M2) et M6.
-  [ ] Lot 4, case M0c (portée par ../lymaille/interactive/assemble.sdd) : `context_roles` de ./subagent_step.rs cesse de lire la forme sérialisée
+  [x] Lot 4, case M0c (portée par ../lymaille/interactive/assemble.sdd) : `context_roles` de ./subagent_step.rs cesse de lire la forme sérialisée
     (`ToolsetContext::role_references()`, `lymaille` 0.5.0).
+    Validé le 2026-12-02 (validator PASS : fmt OK ; test --all-features 2147/0 ; clippy --all-features --all-targets, clippy lymaille seule et vanyline (test 2097/0 + clippy --all-targets) à zéro warning ; mutations `take(1)` sur `toolset_context_roles` (2 rouges) et `Vec::new()` sur `context_roles` (9 rouges) détectées ; comportement identique à l'ancienne lecture JSON (même tri, aucun filtrage possible)).
 
 Done when:
   Les `Scenario` unitaires sont verts sous `all(workflow, lymaille)` et `--all-features` ; les specs de ../lymaille/ sont approuvées avant
