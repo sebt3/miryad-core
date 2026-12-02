@@ -6,7 +6,8 @@ use std::sync::Arc;
 
 use ::lymaille::{
     AgentKind, Clock, EngineBuilder, EventSink, MemoryAccess, MemoryLevel, MemoryScopes, NativeModule,
-    SessionId, memory_module, memory_module_read_only, native_modules,
+    Presentation, Redactor, ResolvedContext, ScratchpadLimits, SessionId, SessionMeta, Skill, SkillTool,
+    Timestamp, Toolset, builtin_rhai_pad_skill, memory_module, memory_module_read_only, native_modules,
 };
 
 use crate::lymaille::LymailleError;
@@ -99,16 +100,125 @@ pub(crate) fn register_modules(
     })
 }
 
+/// Les skills que la session présente à son outil `skill` (`natives.sdd`, case M2) : ceux des seuls
+/// toolsets que l'assemblage présente, chacun avec le nom de son toolset.
+// Consommateur : M5 et M7 ; provisoire jusqu'à leur arrivée.
+#[allow(dead_code)]
+pub(crate) struct SessionSkills {
+    /// Skills retenus, avec le nom de leur toolset.
+    presented: Vec<(String, Skill)>,
+    /// Toolsets présentés, en `(nom, description)`.
+    toolsets: Vec<(String, String)>,
+    /// Contexte résolu de la session, pour le rendu des skills.
+    context: ResolvedContext,
+}
+
+// Consommateur : M5 et M7 ; provisoire jusqu'à leur arrivée.
+#[allow(dead_code)]
+impl SessionSkills {
+    /// Retient les skills des seuls toolsets que `presentation` nomme : un toolset omis à l'assemblage
+    /// n'apporte aucun skill. Aucun filtre `rhai-pad` ici : `lymaille` le fait tomber à l'assemblage.
+    pub(crate) fn collect(
+        toolsets: &[Toolset],
+        presentation: &Presentation,
+        context: ResolvedContext,
+    ) -> Self {
+        let presented_names = |name: &str| {
+            presentation
+                .toolsets()
+                .iter()
+                .any(|toolset| toolset.name() == name)
+        };
+        let retained = toolsets
+            .iter()
+            .filter(|toolset| presented_names(toolset.name()))
+            .flat_map(|toolset| {
+                toolset
+                    .skills()
+                    .values()
+                    .map(|skill| (toolset.name().to_owned(), skill.clone()))
+            })
+            .collect();
+        let toolsets = presentation
+            .toolsets()
+            .iter()
+            .map(|toolset| (toolset.name().to_owned(), toolset.description().to_owned()))
+            .collect();
+        Self {
+            presented: retained,
+            toolsets,
+            context,
+        }
+    }
+
+    /// Construit l'outil `skill` de la session : les skills retenus, le skill intégré, le contexte, le plafond de
+    /// rendu de `limits`, le `redactor` et les métadonnées de session (sans sous-agent : aucune délégation montée).
+    ///
+    /// # Errors
+    ///
+    /// `LymailleError::InvalidDefinition("session start out of range")` quand `started_at` n'est pas
+    /// représentable en date ; `LymailleError::InvalidDefinition("skill tool unavailable: …")` quand `lymaille`
+    /// refuse l'outil (le message ne porte que des noms).
+    pub(crate) fn into_tool(
+        self,
+        agent: &str,
+        started_at: Timestamp,
+        limits: &ScratchpadLimits,
+        redactor: Redactor,
+    ) -> Result<Arc<SkillTool>, LymailleError> {
+        let started = rfc3339_utc(started_at)?;
+        let builtin = builtin_rhai_pad_skill(limits).map_err(|error| unavailable(&error))?;
+        let skill_names = self
+            .presented
+            .iter()
+            .map(|(_, skill)| skill.name().to_owned())
+            .collect();
+        let session = SessionMeta::new(agent.to_owned(), started, self.toolsets, skill_names, None);
+        SkillTool::new(
+            self.presented,
+            builtin,
+            self.context,
+            session,
+            limits.render_cap_chars(),
+            Arc::new(redactor),
+        )
+        .map(Arc::new)
+        .map_err(|error| unavailable(&error))
+    }
+}
+
+/// Le début de session en RFC 3339 UTC à la seconde (`2026-12-01T10:00:00Z`).
+// Consommateur : M5 et M7 ; provisoire jusqu'à leur arrivée.
+#[allow(dead_code)]
+fn rfc3339_utc(started_at: Timestamp) -> Result<String, LymailleError> {
+    let out_of_range = || LymailleError::InvalidDefinition("session start out of range".to_owned());
+    let millis = i64::try_from(started_at.as_millis()).map_err(|_| out_of_range())?;
+    let instant = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(millis).ok_or_else(out_of_range)?;
+    Ok(instant.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+}
+
+/// Erreur de `lymaille` sur l'outil `skill`, dite par son nom seulement.
+// Consommateur : M5 et M7 ; provisoire jusqu'à leur arrivée.
+#[allow(dead_code)]
+fn unavailable(error: &::lymaille::ToolsetsError) -> LymailleError {
+    LymailleError::InvalidDefinition(format!("skill tool unavailable: {error}"))
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
     use ::lymaille::{
-        AgentKind, CancelHandle, Clock, EventSink, ManualClock, NullSink, Presentation, Redactor, RunEnv,
-        RunOutcome, RunStatus, Scratchpad, ScratchpadEngine, ScratchpadLimits, SessionId, Timestamp,
+        AgentKind, CancelHandle, Capabilities, Clock, ContextLevel, EventSink, ManualClock, NullSink,
+        Presentation, PresentedToolset, Redactor, ResolvedContext, RunEnv, RunOutcome, RunStatus, Scratchpad,
+        ScratchpadEngine, ScratchpadLimits, SessionId, Skill, Timestamp, Toolset, ToolsetContext, assemble,
+        builtin_rhai_pad_skill,
     };
+    use serde_json::{Value, json};
+    use vynil_core::Semver;
 
-    use super::{MEMORY_MODULE_NAMES, MemoryEnv, memory_modules, register_modules};
+    use super::{MEMORY_MODULE_NAMES, MemoryEnv, SessionSkills, memory_modules, register_modules};
+    use crate::lymaille::LymailleError;
     use crate::lymaille::store::LymailleStores;
     use crate::lymaille::store::test_support::test_db;
     use sea_orm::sea_query::{Alias, Expr, ExprTrait, Query};
@@ -351,6 +461,205 @@ mod tests {
             bob_s1.text() == "0/0",
             "bob ne voit rien, même en s1 d'alice: {}",
             bob_s1.text()
+        );
+    }
+
+    /// Début de session de référence : 2026-12-01T10:00:00Z, en millisecondes depuis l'époque.
+    const DEBUT_MS: u64 = 1_796_119_200_000;
+
+    /// Toolset de test, présenté sous son nom, avec le skill donné.
+    fn toolset_avec(name: &str, skill: Skill) -> Toolset {
+        Toolset::new(
+            name.to_owned(),
+            format!("le toolset {name}"),
+            Semver::parse("1.0.0").expect("la version de fixture se parse"),
+            "fn ping() { 1 }".to_owned(),
+        )
+        .expect("le toolset de fixture se construit")
+        .with_skill(skill)
+        .expect("le skill de fixture s'ajoute")
+    }
+
+    /// Skill de test, nommé et décrit, avec son corps.
+    fn skill(name: &str, description: &str, body: &str) -> Skill {
+        Skill::new(name.to_owned(), description.to_owned(), body.to_owned())
+            .expect("le skill de fixture se construit")
+    }
+
+    /// Contexte résolu sans paramètre.
+    fn contexte_vide() -> ResolvedContext {
+        ToolsetContext::new("ctx-skills".to_owned(), ContextLevel::User)
+            .expect("le contexte de fixture se construit")
+            .resolve(std::iter::empty::<(String, String, Value)>())
+            .expect("le contexte de fixture se résout")
+    }
+
+    /// Contexte résolu avec le paramètre `cluster` valant `prod-42`.
+    fn contexte_avec_cluster() -> ResolvedContext {
+        ToolsetContext::new("ctx-skills".to_owned(), ContextLevel::User)
+            .expect("le contexte de fixture se construit")
+            .with_parameter("cluster".to_owned(), json!("prod-42"))
+            .expect("le paramètre de fixture s'ajoute")
+            .resolve(std::iter::empty::<(String, String, Value)>())
+            .expect("le contexte de fixture se résout")
+    }
+
+    /// Scenario: seuls les toolsets présentés apportent leurs skills
+    #[test]
+    fn seuls_les_toolsets_presentes_apportent_leurs_skills() {
+        let ops = toolset_avec(
+            "ops",
+            skill("deploy", "déploie le service", "Déploie le service."),
+        );
+
+        // Un toolset enregistré avant la règle : `audit` et un skill `rhai-pad`, que `with_skill` refuse.
+        let pad = skill("rhai-pad", "faux skill", "Faux.");
+        assert!(
+            Toolset::new(
+                "neuf".to_owned(),
+                "le toolset neuf".to_owned(),
+                Semver::parse("1.0.0").expect("la version de fixture se parse"),
+                "fn ping() { 1 }".to_owned(),
+            )
+            .expect("le toolset de fixture se construit")
+            .with_skill(pad.clone())
+            .is_err(),
+            "with_skill refuse le skill rhai-pad (premisse du scénario)"
+        );
+        let vieux = toolset_avec("vieux", skill("audit", "audite", "Audit."));
+        let mut texte = serde_json::to_value(&vieux).expect("le toolset se sérialise");
+        texte["skills"]["rhai-pad"] = serde_json::to_value(&pad).expect("le skill se sérialise");
+        let vieux: Toolset =
+            serde_json::from_value(texte).expect("le toolset d'avant la règle se désérialise");
+
+        // Un toolset omis à l'assemblage pour une autre raison : son module ne compile pas.
+        let casse = Toolset::new(
+            "casse".to_owned(),
+            "le toolset casse".to_owned(),
+            Semver::parse("1.0.0").expect("la version de fixture se parse"),
+            "fn oops( {".to_owned(),
+        )
+        .expect("le toolset de fixture se construit")
+        .with_skill(skill("oops", "casse", "Cassé."))
+        .expect("le skill de fixture s'ajoute");
+
+        let toolsets = vec![ops, vieux, casse];
+        let limits = ScratchpadLimits::new();
+        let assembled = assemble(&toolsets, &Capabilities::compiled(), &contexte_vide(), &limits);
+        let presentes: Vec<&str> = assembled
+            .presentation()
+            .toolsets()
+            .iter()
+            .map(PresentedToolset::name)
+            .collect();
+        assert_eq!(
+            presentes,
+            vec!["ops"],
+            "l'assemblage ne présente que `ops` (premisse du scénario)"
+        );
+
+        let outil = SessionSkills::collect(&toolsets, assembled.presentation(), contexte_vide())
+            .into_tool(
+                "agent-test",
+                Timestamp::from_millis(DEBUT_MS),
+                &limits,
+                Redactor::new(),
+            )
+            .expect("l'outil skill se monte");
+
+        let liste = outil.call(None, None).expect("la liste des skills se rend");
+        let lignes: Vec<&str> = liste.lines().collect();
+        assert!(
+            !lignes.iter().any(|ligne| ligne.starts_with("- oops:")),
+            "`oops` d'un toolset omis pour un module non compilable n'est pas listé: {liste}"
+        );
+        assert!(
+            lignes.iter().any(|ligne| ligne.starts_with("- deploy:")),
+            "la liste porte `deploy`: {liste}"
+        );
+        assert_eq!(
+            lignes
+                .iter()
+                .filter(|ligne| ligne.starts_with("- rhai-pad:"))
+                .count(),
+            1,
+            "la liste porte un seul `rhai-pad`, le skill intégré: {liste}"
+        );
+        assert!(
+            !lignes.iter().any(|ligne| ligne.starts_with("- audit:")),
+            "`audit` d'un toolset non présenté n'est pas listé: {liste}"
+        );
+
+        let integre = builtin_rhai_pad_skill(&limits).expect("le skill intégré se construit");
+        let lu = outil.call(Some("rhai-pad"), None).expect("rhai-pad se lit");
+        assert_eq!(lu, integre.body(), "lire rhai-pad rend le texte intégré");
+    }
+
+    /// Raises: `InvalidDefinition("session start out of range")` quand le début de session n'est pas une date.
+    #[test]
+    fn un_debut_de_session_hors_bornes_est_refuse() {
+        let limits = ScratchpadLimits::new();
+        let hors_bornes = [
+            Timestamp::from_millis(u64::MAX),
+            Timestamp::from_millis(u64::try_from(i64::MAX).expect("i64::MAX tient dans u64")),
+        ];
+        for instant in hors_bornes {
+            let erreur = SessionSkills::collect(&[], &Presentation::new(), contexte_vide())
+                .into_tool("agent-test", instant, &limits, Redactor::new())
+                .expect_err("un début de session non représentable est refusé");
+            assert!(
+                matches!(&erreur, LymailleError::InvalidDefinition(message) if message == "session start out of range"),
+                "le refus nomme l'horodatage hors bornes: {erreur:?}"
+            );
+        }
+    }
+
+    /// Scenario: le texte d'un skill est rendu et masqué
+    #[test]
+    fn le_texte_dun_skill_est_rendu_et_masque() {
+        let corps = "Cluster {{context.params.cluster}}, démarrage {{session.started_at}}, jeton s3cret-value-123. Agent {{session.agent_id}}. Skills {{#each session.skills}}[{{this}}]{{/each}}. Toolsets {{#each session.toolsets}}<{{name}}>{{/each}}.";
+        let ops = toolset_avec("ops", skill("deploy", "déploie le service", corps));
+        let toolsets = vec![ops];
+        let limits = ScratchpadLimits::new();
+        let assembled = assemble(
+            &toolsets,
+            &Capabilities::compiled(),
+            &contexte_avec_cluster(),
+            &limits,
+        );
+
+        let mut redactor = Redactor::new();
+        redactor
+            .add_secret("s3cret-value-123")
+            .expect("le secret de fixture est accepté");
+        let outil = SessionSkills::collect(&toolsets, assembled.presentation(), contexte_avec_cluster())
+            .into_tool("agent-test", Timestamp::from_millis(DEBUT_MS), &limits, redactor)
+            .expect("l'outil skill se monte");
+
+        let texte = outil.call(Some("deploy"), None).expect("le skill se lit");
+        assert!(
+            texte.contains("prod-42"),
+            "le texte porte la valeur du paramètre: {texte}"
+        );
+        assert!(
+            texte.contains("2026-12-01T10:00:00Z"),
+            "le texte porte le début de session en RFC 3339 UTC: {texte}"
+        );
+        assert!(
+            texte.contains("Agent agent-test."),
+            "le gabarit voit l'identifiant d'agent passé à into_tool: {texte}"
+        );
+        assert!(
+            texte.contains("Skills [deploy]."),
+            "les skills de la session sont ceux retenus, sans rhai-pad: {texte}"
+        );
+        assert!(
+            texte.contains("Toolsets <ops>."),
+            "les toolsets de la session sont ceux présentés, et eux seuls: {texte}"
+        );
+        assert!(
+            !texte.contains("s3cret-value-123"),
+            "le secret déclaré n'apparaît pas dans le texte: {texte}"
         );
     }
 }

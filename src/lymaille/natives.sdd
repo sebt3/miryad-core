@@ -68,7 +68,8 @@ Tasks:
     `vynil_core::rt::block_on`), puis `MEMORY_MODULE_NAMES`, `MemoryEnv`, `memory_modules` et `register_modules` dans ./natives.rs ; déclarer
     `pub(crate) mod natives;` dans ./mod.rs.
       Validé le 2026-12-02 (validator PASS : fmt, test + clippy complet/defaut, clippy vanyline --all-targets et lymaille seule verts ; Scenario 1-2 sur SQLite ; mutations lecture seule → lecture-écriture, portée de session fixe, dernier couple ignoré et nom unique rouges ; après resserrement des tests, portée utilisateur constante (référence lue en base = subject) et échec d'écriture pour une autre cause que « function not found » rouges aussi ; ordre d'enregistrement inversé non observable (noms distincts), accepté ; `#[allow(clippy::result_large_err)]` prouvé nécessaire, quatre `#[allow(dead_code)]` provisoires citant M4/M6).
-  [ ] Lot 4, case M2 : tests d'abord (`Scenario` 3 et 4), puis `SessionSkills` dans ./natives.rs. Après M1.
+  [x] Lot 4, case M2 : tests d'abord (`Scenario` 3 et 4), puis `SessionSkills` dans ./natives.rs. Après M1.
+      Validé le 2026-12-02 (validator PASS : fmt, test + clippy complet/defaut, clippy lymaille seule verts ; Scenario 3 (toolset désérialisé `vieux` porteur d'`audit` et `rhai-pad`, toolset `casse` non compilable porteur d'`oops`) et Scenario 4 assertés en entier, ce dernier resserré sur le `SessionMeta` (agent, skills sans `rhai-pad`, toolsets présentés seuls) ; Raises « session start out of range » sur ses deux branches ; mutations collect hors présentation, started_at en millisecondes ou sans Z, redactor vide et `rhai-pad` dans les skills de la méta toutes rouges ; quatre `#[allow(dead_code)]` provisoires citant M5/M7).
 
 Done when:
   Les `Scenario` sont verts sous `lymaille` ; la spec est relue et approuvée avant ./natives.rs.
