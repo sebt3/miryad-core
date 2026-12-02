@@ -70,8 +70,10 @@ use ::lymaille::SessionId;
 use ::lymaille::SessionKind;
 use ::lymaille::SessionState;
 use ::lymaille::SessionStore as _;
+use ::lymaille::SkillTool;
 use ::lymaille::Summarizer;
 use ::lymaille::SystemClock;
+use ::lymaille::Timestamp;
 use ::lymaille::Toolset;
 use ::lymaille::ToolsetContext;
 use ::lymaille::ToolsetStore as _;
@@ -84,6 +86,8 @@ use ::lymaille::assemble;
 use ::lymaille::config_registration;
 use ::lymaille::restore_session;
 use ::lymaille::rhai_pad_definition;
+use ::lymaille::session_context_registration;
+use ::lymaille::skill_definition;
 
 use crate::lymaille::error::LymailleError;
 use crate::lymaille::host::SharedHost;
@@ -91,7 +95,9 @@ use crate::lymaille::host_module::{HostModules, HostSelect, mount_host_modules};
 use crate::lymaille::identity::{ADMIN_ONLY_MODULES, CallerPrincipal, check_grants};
 use crate::lymaille::install_crypto_provider;
 use crate::lymaille::mcp_mount::{McpConnectorFactory, MountDeps, RmcpConnectorFactory, mount_role};
-use crate::lymaille::natives::{MEMORY_MODULE_NAMES, MemoryEnv, memory_modules, register_modules};
+use crate::lymaille::natives::{
+    MEMORY_MODULE_NAMES, MemoryEnv, SessionSkills, memory_modules, register_modules,
+};
 use crate::lymaille::resource_module::{ResourceRegistry, resources_module};
 use crate::lymaille::secret::SecretResolver;
 use crate::lymaille::store::LymailleStores;
@@ -391,7 +397,7 @@ async fn assemble_with(
     .await?;
     // Fin d'étape 5 : `assemble` des toolsets actifs sur le registre brut, puis le moteur sur la
     // présentation — un toolset en échec d'assemblage est omis et signalé en avis, jamais fatal.
-    let (engine, assembly_notices) = build_engine(
+    let (engine, assembly_notices, skills) = build_engine(
         deps,
         &resolved,
         kind,
@@ -454,13 +460,19 @@ async fn assemble_with(
         })),
         None => turn_config,
     };
+    // Amendement du 2026-12-01 (d) : `skill` est construit une fois l'état connu (début de session),
+    // et les définitions du segment gardent l'ordre fixe `rhai_pad` puis `skill` (`lymaille` 0.5.0,
+    // reprise : un ordre ou une valeur instable ajouterait un segment à chaque tour).
+    // Garde : l'outil passe toujours par `skill_tool_de_session`, seul porteur du redactor de session
+    // (clé du provider, jeton) ; le test `le_skill_masque_la_cle_du_provider` n'observe que ce chemin.
+    let skill_tool = skill_tool_de_session(skills, &resolved, state.created_at(), &limits, token.as_ref())?;
     let segment = SegmentContext::new(
         resolved.definition.prompt().to_owned(),
-        vec![rhai_pad_definition()],
+        vec![rhai_pad_definition(), skill_definition()],
         ModelSnapshot::new(resolved.profile.model(), resolved.profile.replay()),
     );
     let cancel = CancelHandle::new();
-    let runner = TurnRunner::new(
+    let mut runner = TurnRunner::new(
         DynProvider(resolved.client),
         DefaultStrategy::new(NoSummarizer, ReplayMode::None),
         resolved.profile,
@@ -470,6 +482,7 @@ async fn assemble_with(
         state,
         turn_config,
     );
+    runner.with_native_tool(skill_tool).map_err(from_session)?;
     Ok(AssembledSession {
         runner,
         cancel,
@@ -811,7 +824,7 @@ fn build_engine(
     scope: &Scope,
     capabilities: &Capabilities,
     token: Option<&Zeroizing<String>>,
-) -> Result<(Arc<ScratchpadEngine>, Vec<String>), LymailleError> {
+) -> Result<(Arc<ScratchpadEngine>, Vec<String>, SessionSkills), LymailleError> {
     let limits = ScratchpadLimits::new();
     let resolved_context: ResolvedContext = match scope.context.as_ref() {
         Some(context) => context
@@ -822,6 +835,13 @@ fn build_engine(
             .map_err(from_toolsets)?,
     };
     let assembled = assemble(&scope.toolsets, capabilities, &resolved_context, &limits);
+    // Amendement du 2026-12-01 (b) : les skills des seuls toolsets présentés, lus avant que la
+    // présentation ne parte au moteur.
+    let skills = SessionSkills::collect(
+        &scope.toolsets,
+        assembled.presentation(),
+        resolved_context.clone(),
+    );
     // Un toolset qui ne se monte pas est omis et signalé (nom et raison fixe, jamais la source),
     // les autres sont présentés — l'assemblage de la session n'échoue pas pour autant.
     let notices: Vec<String> = assembled
@@ -843,6 +863,12 @@ fn build_engine(
         ScratchpadEngine::builder(limits, assembled.into_presentation()),
         memory,
     );
+    // Amendement du 2026-12-01 (c) : `session_context()` rend le contexte résolu, masqué par le
+    // redactor de la session (secrets du provider et du jeton).
+    builder = builder.with_registration(session_context_registration(
+        resolved_context,
+        Arc::new(configured_redactor(resolved.api_key.as_ref(), token)),
+    ));
     if kind == SessionKind::Config {
         let slot = Arc::new(InspectionSlot::new());
         let registration = config_registration(
@@ -871,7 +897,25 @@ fn build_engine(
                 .map_err(|error| LymailleError::InvalidDefinition(format!("engine build failed: {error}")))?,
         ),
         notices,
+        skills,
     ))
+}
+
+/// Outil `skill` d'une session (amendement du 2026-12-01, point (d)) : les skills présentés, le
+/// contexte résolu et le redactor de la session (secrets du provider et du jeton).
+fn skill_tool_de_session(
+    skills: SessionSkills,
+    resolved: &Resolved,
+    started_at: Timestamp,
+    limits: &ScratchpadLimits,
+    token: Option<&Zeroizing<String>>,
+) -> Result<Arc<SkillTool>, LymailleError> {
+    skills.into_tool(
+        resolved.definition.id(),
+        started_at,
+        limits,
+        configured_redactor(resolved.api_key.as_ref(), token),
+    )
 }
 
 /// Nature d'agent des modules de Memory d'une session (amendement du 2026-12-01, point (c)) :
@@ -1010,6 +1054,7 @@ mod tests {
         AgentKind, ContextLevel, ModelProfile, ProviderLevel, Redactor, RunEnv, RunStatus, ScriptedProvider,
         ToolsetContext,
     };
+    use ::lymaille::{BoundaryKind, ManualClock, Presentation, Skill, ToolCall, builtin_rhai_pad_skill};
     use ::lymaille::{McpConnector, McpError, McpLister, McpTool};
     use sea_orm::ActiveModelTrait;
     use sea_orm::ActiveValue::{NotSet, Set};
@@ -1208,6 +1253,13 @@ mod tests {
                 .with_role((*role).to_owned(), (*server).to_owned())
                 .expect("la liaison de fixture est acceptee");
         }
+        inserer_contexte_de(db, owner_id, context).await;
+    }
+
+    /// Ligne de contexte privé pour un contexte déjà construit (paramètres compris) : même table
+    /// et mêmes colonnes que [`inserer_contexte`].
+    async fn inserer_contexte_de(db: &DatabaseConnection, owner_id: i32, context: ToolsetContext) {
+        let name = context.name().to_owned();
         let value = serde_json::to_value(context).expect("le contexte se serialise");
         let mut insert = sea_orm::sea_query::Query::insert();
         insert
@@ -1226,6 +1278,134 @@ mod tests {
             ])
             .expect("les colonnes et valeurs de fixture correspondent");
         db.execute(&insert).await.expect("ligne de contexte inseree");
+    }
+
+    /// Toolset de test portant un skill.
+    fn toolset_avec_skill(name: &str, skill: Skill) -> Toolset {
+        toolset(name, "1.0.0", None)
+            .with_skill(skill)
+            .expect("le skill de fixture est accepté")
+    }
+
+    /// Toolset de test portant un skill inséré tel quel, par désérialisation : `Toolset::with_skill`
+    /// refuse le nom réservé, la règle ne tombe qu'à l'assemblage (`lymaille` 0.5.0).
+    fn toolset_avec_skill_brut(name: &str, skill: &Skill) -> Toolset {
+        let mut valeur = serde_json::to_value(toolset(name, "1.0.0", None)).expect("le toolset se serialise");
+        valeur["skills"] =
+            json!({ skill.name(): serde_json::to_value(skill).expect("le skill se serialise") });
+        serde_json::from_value(valeur).expect("le toolset fautif se désérialise")
+    }
+
+    /// Skill de test, de nom `name` et de corps `body`.
+    fn skill_de_test(name: &str, body: &str) -> Skill {
+        Skill::new(name.to_owned(), format!("le skill {name}"), body.to_owned())
+            .expect("le skill de fixture se construit")
+    }
+
+    /// Réponse du modèle qui appelle l'outil `skill` avec `arguments`.
+    fn appel_skill(id: &str, arguments: serde_json::Value) -> InferenceResponse {
+        InferenceResponse::new(
+            ::lymaille::Message::assistant(
+                String::new(),
+                None,
+                vec![ToolCall::new(id.to_owned(), "skill", arguments)],
+            ),
+            None,
+        )
+    }
+
+    /// Noms des outils annoncés dans une requête, dans l'ordre reçu.
+    fn noms_d_outils(requete: &InferenceRequest) -> Vec<String> {
+        requete
+            .tools()
+            .iter()
+            .filter_map(|outil| outil.get("name").and_then(serde_json::Value::as_str))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// Contenus des résultats d'outil que le modèle a reçus dans une requête.
+    fn resultats_d_outil(requete: &InferenceRequest) -> Vec<String> {
+        requete
+            .messages()
+            .iter()
+            .filter_map(|message| match message {
+                ::lymaille::Message::ToolResult { content, .. } => Some(content.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Persiste, sous `caller`, une session d'avant l'amendement du 2026-12-01 : son unique segment
+    /// ne porte que `rhai_pad`, comme le faisait `TurnRunner` avant l'annonce de `skill`. Le tour
+    /// joué (réponse `premier`) écrit l'état et le segment.
+    async fn persister_session_avant_amendement(
+        deps: &AssembleDeps,
+        caller: &CallerPrincipal,
+        session: &SessionId,
+    ) {
+        let resolved = resolve_inference(deps, caller, "dev")
+            .await
+            .expect("la résolution de l'agent réussit");
+        let limits = ScratchpadLimits::new();
+        let budget = resolved.profile.budget(
+            u64::try_from(::lymaille::DEFAULT_SUMMARY_PROMPT.chars().count()).unwrap_or(u64::MAX),
+            u64::try_from(limits.render_cap_chars()).unwrap_or(u64::MAX),
+        );
+        let moteur = ScratchpadEngine::builder(limits, Presentation::new())
+            .build()
+            .expect("le moteur vide se construit");
+        let segment = SegmentContext::new(
+            resolved.definition.prompt().to_owned(),
+            vec![rhai_pad_definition()],
+            ModelSnapshot::new(resolved.profile.model(), resolved.profile.replay()),
+        );
+        let etat = SessionState::new(
+            session.clone(),
+            AgentRef::new(resolved.definition.id(), resolved.definition.fingerprint()),
+            "moncontexte",
+            BTreeMap::from([("G_outils".to_owned(), "1.0.0".to_owned())]),
+            deps.clock.now(),
+        )
+        .with_kind(SessionKind::Work);
+        let mut ancienne = TurnRunner::new(
+            DynProvider(resolved.client),
+            DefaultStrategy::new(NoSummarizer, ReplayMode::None),
+            resolved.profile,
+            segment,
+            Scratchpad::new(Arc::new(moteur)),
+            resolved.stores.sessions(),
+            etat,
+            TurnConfig::new(
+                Arc::clone(&deps.clock),
+                Redactor::default(),
+                Arc::clone(&deps.hub) as Arc<dyn EventSink>,
+                CancelHandle::new(),
+                budget,
+            ),
+        );
+        let _premier = ancienne
+            .run_turn("bonjour", &CancelHandle::new())
+            .await
+            .expect("le tour persiste la session d'avant l'amendement");
+    }
+
+    /// Bornes des segments de la session persistée de `subject`.
+    async fn bornes_persistees(
+        db: &DatabaseConnection,
+        subject: &str,
+        session: &SessionId,
+    ) -> Vec<BoundaryKind> {
+        LymailleStores::new(db.clone(), subject.to_owned())
+            .sessions()
+            .load(session)
+            .await
+            .expect("la session se relit")
+            .expect("la session est persistée")
+            .segments()
+            .iter()
+            .map(::lymaille::Segment::boundary)
+            .collect()
     }
 
     /// Ligne de `miryad_lymaille_mcp_servers`.
@@ -1290,6 +1470,18 @@ mod tests {
             host: None,
             inference: Arc::new(ScriptFactory(provider)),
             mcp: spy,
+        }
+    }
+
+    /// Dépendances de test dont l'horloge est pilotée par le test (`ManualClock`, avançable).
+    fn deps_avec_horloge(
+        db: DatabaseConnection,
+        provider: Arc<ScriptedProvider>,
+        horloge: &Arc<ManualClock>,
+    ) -> AssembleDeps {
+        AssembleDeps {
+            clock: Arc::clone(horloge) as Arc<dyn Clock>,
+            ..deps_with(db, provider, SpyFactory::new())
         }
     }
 
@@ -2410,6 +2602,379 @@ mod tests {
             "la session reprise relit sa Memory de session : {:?} {}",
             relue.status(),
             relue.text()
+        );
+    }
+
+    /// Scenario « l'outil skill est annoncé et lit un skill » (amendement du 2026-12-01, points (b)
+    /// et (d)) : la requête annonce `rhai_pad` puis `skill` ; le modèle reçoit la liste des skills
+    /// (avec `deploy`) puis le corps rendu de `deploy`.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn l_outil_skill_est_annonce_et_lit_un_skill() {
+        let db = db_test().await;
+        wire_catalog(&db).await;
+        let alice = compte(&db, "alice", false).await;
+        put_agent(&db, &alice, &agent("dev", AgentKind::Work)).await;
+        put_active_toolset(
+            &db,
+            &toolset_avec_skill("G_outils", skill_de_test("deploy", "corps-deploy")),
+            None,
+        )
+        .await;
+        inserer_contexte(&db, alice.user_id, "moncontexte", &["G_outils"], &[]).await;
+        let provider = Arc::new(ScriptedProvider::new(vec![
+            Ok(appel_skill("c1", json!({}))),
+            Ok(appel_skill("c2", json!({"name": "deploy"}))),
+            Ok(final_text("fin")),
+        ]));
+        let deps = deps_with(db.clone(), Arc::clone(&provider), SpyFactory::new());
+        let session = SessionId::new("s-skill").expect("identifiant de session de test");
+        inserer_session(&deps, &alice, &session, "moncontexte", SessionKind::Work).await;
+        let mut assembled = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("l'assemblage de travail réussit");
+        let _tour = assembled.run_turn("bonjour").await.expect("le tour se joue");
+
+        let requetes = provider.requests();
+        assert_eq!(
+            noms_d_outils(&requetes[0]),
+            ["rhai_pad", "skill"],
+            "la requête annonce rhai_pad puis skill"
+        );
+        let resultats = resultats_d_outil(requetes.last().expect("au moins une requête"));
+        assert_eq!(resultats.len(), 2, "deux résultats d'outil : {resultats:?}");
+        assert!(
+            resultats[0].contains("deploy"),
+            "la liste des skills porte deploy : {}",
+            resultats[0]
+        );
+        assert!(
+            resultats[1].contains("corps-deploy"),
+            "le corps rendu de deploy est donné : {}",
+            resultats[1]
+        );
+    }
+
+    /// Scenario « un skill réservé est écarté avec un avis » (amendement du 2026-12-01, point (b)) :
+    /// le toolset fautif, inséré désérialisé en base, tombe à l'assemblage avec l'avis « toolset
+    /// omitted » et la raison `a skill name is reserved` ; le second toolset est présenté ; `skill`
+    /// lit `rhai-pad` dans le skill intégré, jamais dans le corps fautif.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn un_skill_reserve_est_ecarte_avec_un_avis() {
+        let db = db_test().await;
+        wire_catalog(&db).await;
+        let alice = compte(&db, "alice", false).await;
+        put_agent(&db, &alice, &agent("dev", AgentKind::Work)).await;
+        put_active_toolset(
+            &db,
+            &toolset_avec_skill_brut("G_fautif", &skill_de_test("rhai-pad", "corps-faux")),
+            None,
+        )
+        .await;
+        put_active_toolset(
+            &db,
+            &toolset_avec_skill("G_sain", skill_de_test("sain", "corps-sain")),
+            None,
+        )
+        .await;
+        inserer_contexte(&db, alice.user_id, "moncontexte", &["G_fautif", "G_sain"], &[]).await;
+        let provider = Arc::new(ScriptedProvider::new(vec![
+            Ok(appel_skill("c1", json!({"name": "rhai-pad"}))),
+            Ok(appel_skill("c2", json!({"name": "sain"}))),
+            Ok(final_text("fin")),
+        ]));
+        let deps = deps_with(db.clone(), Arc::clone(&provider), SpyFactory::new());
+        let session = SessionId::new("s-skill-reserve").expect("identifiant de session de test");
+        inserer_session(&deps, &alice, &session, "moncontexte", SessionKind::Work).await;
+        let mut assembled = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("l'assemblage de travail réussit");
+        let avis = assembled.notices().to_vec();
+        assert!(
+            avis.iter()
+                .any(|avis| avis.contains("toolset omitted") && avis.contains("a skill name is reserved")),
+            "l'avis nomme le toolset écarté pour un skill réservé : {avis:?}"
+        );
+        let _tour = assembled.run_turn("bonjour").await.expect("le tour se joue");
+
+        let integre =
+            builtin_rhai_pad_skill(&ScratchpadLimits::new()).expect("le skill intégré se construit");
+        let premiere_ligne = integre
+            .body()
+            .lines()
+            .find(|ligne| !ligne.trim().is_empty())
+            .expect("le skill intégré a un corps");
+        let requetes = provider.requests();
+        let resultats = resultats_d_outil(requetes.last().expect("au moins une requête"));
+        assert_eq!(resultats.len(), 2, "deux résultats d'outil : {resultats:?}");
+        assert!(
+            resultats[0].contains(premiere_ligne) && !resultats[0].contains("corps-faux"),
+            "rhai-pad rend le skill intégré, jamais le corps fautif : {}",
+            resultats[0]
+        );
+        assert!(
+            resultats[1].contains("corps-sain"),
+            "le second toolset est présenté : {}",
+            resultats[1]
+        );
+    }
+
+    /// Scenario « `session_context()` rend le contexte masqué » (amendement du 2026-12-01, point (c)) :
+    /// `params.cluster` a sa valeur ; la clé du provider, posée en paramètre, n'apparaît pas.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn session_context_rend_le_contexte_masque() {
+        let db = db_test().await;
+        wire_catalog(&db).await;
+        let alice = compte(&db, "alice", false).await;
+        put_agent(&db, &alice, &agent("dev", AgentKind::Work)).await;
+        let contexte = ToolsetContext::new("moncontexte".to_owned(), ContextLevel::User)
+            .expect("le contexte de fixture se construit")
+            .with_parameter("cluster".to_owned(), json!("prod-1"))
+            .expect("le paramètre de fixture est accepté")
+            .with_parameter("cle".to_owned(), json!("cle-fixe"))
+            .expect("le paramètre de fixture est accepté");
+        inserer_contexte_de(&db, alice.user_id, contexte).await;
+        let deps = deps_with(
+            db.clone(),
+            Arc::new(ScriptedProvider::new(Vec::new())),
+            SpyFactory::new(),
+        );
+        let session = SessionId::new("s-session-context").expect("identifiant de session de test");
+        inserer_session(&deps, &alice, &session, "moncontexte", SessionKind::Work).await;
+        let assembled = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("l'assemblage de travail réussit");
+        let clock = SystemClock::new();
+        let redactor = Redactor::default();
+        let env = RunEnv::new("contexte", &redactor, &clock);
+        let pad = Scratchpad::new(assembled.engine());
+
+        let cluster = pad
+            .run("session_context().params.cluster", &CancelHandle::new(), &env)
+            .await;
+        assert!(
+            matches!(cluster.status(), RunStatus::Ok) && cluster.text().contains("prod-1"),
+            "params.cluster a sa valeur : {:?} {}",
+            cluster.status(),
+            cluster.text()
+        );
+        let tout = pad
+            .run("session_context().to_string()", &CancelHandle::new(), &env)
+            .await;
+        assert!(
+            matches!(tout.status(), RunStatus::Ok)
+                && tout.text().contains("prod-1")
+                && !tout.text().contains("cle-fixe"),
+            "la clé du provider n'apparaît pas dans le contexte : {:?} {}",
+            tout.status(),
+            tout.text()
+        );
+    }
+
+    /// Scenario « une session reprise répond à skill » (`lymaille` 0.5.0, `sebt3/lymaille#23`, et
+    /// amendement du 2026-12-01) : une session persistée dont le segment n'annonce que `rhai_pad`
+    /// est rouverte ; la requête annonce `rhai_pad` puis `skill`, un segment `Restore` s'ajoute, et
+    /// `skill` répond la liste des skills ; un second tour n'ajoute aucun segment.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn une_session_reprise_repond_a_skill() {
+        let db = db_test().await;
+        wire_catalog(&db).await;
+        let alice = compte(&db, "alice", false).await;
+        put_agent(&db, &alice, &agent("dev", AgentKind::Work)).await;
+        put_active_toolset(
+            &db,
+            &toolset_avec_skill("G_outils", skill_de_test("deploy", "corps-deploy")),
+            None,
+        )
+        .await;
+        inserer_contexte(&db, alice.user_id, "moncontexte", &["G_outils"], &[]).await;
+        let provider = Arc::new(ScriptedProvider::new(vec![
+            Ok(final_text("premier")),
+            Ok(appel_skill("c1", json!({}))),
+            Ok(final_text("fin")),
+            Ok(final_text("second")),
+        ]));
+        let horloge = Arc::new(ManualClock::new(Timestamp::from_millis(1_796_119_200_000)));
+        let deps = deps_avec_horloge(db.clone(), Arc::clone(&provider), &horloge);
+        let session = SessionId::new("s-reprise-skill").expect("identifiant de session de test");
+        inserer_session(&deps, &alice, &session, "moncontexte", SessionKind::Work).await;
+
+        persister_session_avant_amendement(&deps, &alice, &session).await;
+        assert_eq!(
+            bornes_persistees(&db, &alice.subject, &session).await,
+            [BoundaryKind::Start],
+            "la session d'avant l'amendement n'a qu'un segment"
+        );
+
+        let mut reprise = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("la reprise réussit");
+        let _tour = reprise
+            .run_turn("encore")
+            .await
+            .expect("le tour de reprise se joue");
+        let requetes = provider.requests();
+        assert_eq!(
+            noms_d_outils(&requetes[1]),
+            ["rhai_pad", "skill"],
+            "la reprise annonce rhai_pad puis skill"
+        );
+        let resultats = resultats_d_outil(&requetes[2]);
+        assert!(
+            resultats.iter().any(|resultat| resultat.contains("deploy"))
+                && !resultats.iter().any(|resultat| resultat.contains("unknown tool")),
+            "skill répond la liste, jamais « unknown tool » : {resultats:?}"
+        );
+        assert_eq!(
+            bornes_persistees(&db, &alice.subject, &session).await,
+            [BoundaryKind::Start, BoundaryKind::Restore],
+            "la reprise ajoute un segment Restore"
+        );
+
+        // Le second tour passe par un nouvel assemblage sur le même SessionId, comme le gestionnaire
+        // à chaque tour (manager.rs) : l'horloge avance, le segment doit rester celui de la reprise.
+        horloge.advance(Duration::from_secs(60));
+        drop(reprise);
+        let mut suivante = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("la reprise suivante réussit");
+        let _second = suivante
+            .run_turn("encore une fois")
+            .await
+            .expect("le second tour se joue");
+        assert_eq!(
+            bornes_persistees(&db, &alice.subject, &session).await,
+            [BoundaryKind::Start, BoundaryKind::Restore],
+            "un second tour n'ajoute aucun segment"
+        );
+    }
+
+    /// Point (d) du Must : le redactor de l'outil `skill` est celui de la session. Le corps d'un
+    /// skill qui cite la clé du provider ne la rend jamais.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn le_skill_masque_la_cle_du_provider() {
+        let db = db_test().await;
+        wire_catalog(&db).await;
+        let alice = compte(&db, "alice", false).await;
+        put_agent(&db, &alice, &agent("dev", AgentKind::Work)).await;
+        put_active_toolset(
+            &db,
+            &toolset_avec_skill("G_secret", skill_de_test("secret", "la clé est cle-fixe")),
+            None,
+        )
+        .await;
+        inserer_contexte(&db, alice.user_id, "moncontexte", &["G_secret"], &[]).await;
+        let provider = Arc::new(ScriptedProvider::new(vec![
+            Ok(appel_skill("c1", json!({"name": "secret"}))),
+            Ok(final_text("fin")),
+        ]));
+        let deps = deps_with(db.clone(), Arc::clone(&provider), SpyFactory::new());
+        let session = SessionId::new("s-skill-secret").expect("identifiant de session de test");
+        inserer_session(&deps, &alice, &session, "moncontexte", SessionKind::Work).await;
+        let mut assembled = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("l'assemblage de travail réussit");
+        let _tour = assembled.run_turn("bonjour").await.expect("le tour se joue");
+
+        let requetes = provider.requests();
+        let resultats = resultats_d_outil(requetes.last().expect("au moins une requête"));
+        assert_eq!(resultats.len(), 1, "un résultat d'outil : {resultats:?}");
+        assert!(
+            resultats[0].contains("la clé est"),
+            "le skill est bien lu : {}",
+            resultats[0]
+        );
+        assert!(
+            !resultats[0].contains("cle-fixe"),
+            "la clé du provider ne sort jamais par skill : {}",
+            resultats[0]
+        );
+
+        // La masque du tour masque aussi le résultat qui part au modèle : pour prouver le redactor
+        // de l'outil lui-même, son texte est lu directement, construit par le même montage que
+        // `assemble_with` (`skill_tool_de_session`, `SessionSkills::collect`, `assemble`).
+        let resolved = resolve_inference(&deps, &alice, "dev")
+            .await
+            .expect("la résolution de l'agent réussit");
+        let contexte = empty_context()
+            .expect("le contexte vide se construit")
+            .resolve(std::iter::empty::<(String, String, serde_json::Value)>())
+            .expect("le contexte vide se résout");
+        let toolsets = vec![toolset_avec_skill(
+            "G_secret",
+            skill_de_test("secret", "la clé est cle-fixe"),
+        )];
+        let limits = ScratchpadLimits::new();
+        let assembled = assemble(&toolsets, &Capabilities::compiled(), &contexte, &limits);
+        let skills = SessionSkills::collect(&toolsets, assembled.presentation(), contexte);
+        let outil = skill_tool_de_session(
+            skills,
+            &resolved,
+            Timestamp::from_millis(1_796_119_200_000),
+            &limits,
+            None,
+        )
+        .expect("l'outil skill se monte");
+        let texte = outil.call(Some("secret"), None).expect("le skill se rend");
+        assert!(texte.contains("la clé est"), "le skill est bien rendu : {texte}");
+        assert!(
+            !texte.contains("cle-fixe"),
+            "le redactor de l'outil masque la clé du provider : {texte}"
+        );
+    }
+
+    /// Point (d) du Must : `{{session.started_at}}` est l'instant de création de la session, lu
+    /// après une reprise réelle, et non l'instant courant.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn le_skill_donne_le_debut_de_session_apres_reprise() {
+        let db = db_test().await;
+        wire_catalog(&db).await;
+        let alice = compte(&db, "alice", false).await;
+        put_agent(&db, &alice, &agent("dev", AgentKind::Work)).await;
+        put_active_toolset(
+            &db,
+            &toolset_avec_skill("G_debut", skill_de_test("debut", "debut={{session.started_at}}")),
+            None,
+        )
+        .await;
+        inserer_contexte(&db, alice.user_id, "moncontexte", &["G_debut"], &[]).await;
+        let provider = Arc::new(ScriptedProvider::new(vec![
+            Ok(final_text("premier")),
+            Ok(appel_skill("c1", json!({"name": "debut"}))),
+            Ok(final_text("fin")),
+        ]));
+        let horloge = Arc::new(ManualClock::new(Timestamp::from_millis(1_796_119_200_000)));
+        let deps = deps_avec_horloge(db.clone(), Arc::clone(&provider), &horloge);
+        let session = SessionId::new("s-debut-skill").expect("identifiant de session de test");
+        inserer_session(&deps, &alice, &session, "moncontexte", SessionKind::Work).await;
+        let mut premiere = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("l'assemblage de travail réussit");
+        let _tour = premiere
+            .run_turn("bonjour")
+            .await
+            .expect("le tour persiste la session");
+        drop(premiere);
+
+        // Une heure plus tard, la reprise relit la session créée à l'instant d'avant.
+        horloge.advance(Duration::from_secs(3600));
+        let mut reprise = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("la reprise réussit");
+        let _tour = reprise
+            .run_turn("encore")
+            .await
+            .expect("le tour de reprise se joue");
+
+        let attendu = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(1_796_119_200_000)
+            .expect("l'instant de création est représentable")
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let requetes = provider.requests();
+        let resultats = resultats_d_outil(requetes.last().expect("au moins une requête"));
+        assert!(
+            resultats
+                .iter()
+                .any(|resultat| resultat.contains(&format!("debut={attendu}"))),
+            "started_at est l'instant de création ({attendu}) : {resultats:?}"
         );
     }
 

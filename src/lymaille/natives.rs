@@ -94,8 +94,6 @@ pub(crate) fn register_modules(
 
 /// Les skills que la session présente à son outil `skill` (`natives.sdd`, case M2) : ceux des seuls
 /// toolsets que l'assemblage présente, chacun avec le nom de son toolset.
-// Consommateur : M5 et M7 ; provisoire jusqu'à leur arrivée.
-#[allow(dead_code)]
 pub(crate) struct SessionSkills {
     /// Skills retenus, avec le nom de leur toolset.
     presented: Vec<(String, Skill)>,
@@ -105,8 +103,6 @@ pub(crate) struct SessionSkills {
     context: ResolvedContext,
 }
 
-// Consommateur : M5 et M7 ; provisoire jusqu'à leur arrivée.
-#[allow(dead_code)]
 impl SessionSkills {
     /// Retient les skills des seuls toolsets que `presentation` nomme : un toolset omis à l'assemblage
     /// n'apporte aucun skill. Aucun filtre `rhai-pad` ici : `lymaille` le fait tomber à l'assemblage.
@@ -180,8 +176,6 @@ impl SessionSkills {
 }
 
 /// Le début de session en RFC 3339 UTC à la seconde (`2026-12-01T10:00:00Z`).
-// Consommateur : M5 et M7 ; provisoire jusqu'à leur arrivée.
-#[allow(dead_code)]
 fn rfc3339_utc(started_at: Timestamp) -> Result<String, LymailleError> {
     let out_of_range = || LymailleError::InvalidDefinition("session start out of range".to_owned());
     let millis = i64::try_from(started_at.as_millis()).map_err(|_| out_of_range())?;
@@ -190,8 +184,6 @@ fn rfc3339_utc(started_at: Timestamp) -> Result<String, LymailleError> {
 }
 
 /// Erreur de `lymaille` sur l'outil `skill`, dite par son nom seulement.
-// Consommateur : M5 et M7 ; provisoire jusqu'à leur arrivée.
-#[allow(dead_code)]
 fn unavailable(error: &::lymaille::ToolsetsError) -> LymailleError {
     LymailleError::InvalidDefinition(format!("skill tool unavailable: {error}"))
 }
