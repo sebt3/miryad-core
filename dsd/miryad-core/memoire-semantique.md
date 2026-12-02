@@ -7,7 +7,7 @@ Donner aux agents des sessions assemblées par la crate une mémoire qu'ils peuv
 ## Scope and Non-goals
 
 - **Ouverte le 2026-11-23, recadrée le 2026-11-24, conception arbitrée le 2026-12-01** (user instruction) ; dans la 0.5.0 (`DEC-1`) ; rien n'est spécifié ni implémenté.
-- Couvre : le montage des modules `memory_session` et `memory_user` et de l'outil `skill` ; la recherche sémantique des `Memory` (adaptateur de l'index que `lymaille` attend, stockage des vecteurs) ; la recherche sémantique des skills présentés à une session.
+- Couvre : le montage des modules `memory_session` et `memory_user`, de l'outil `skill` et de `session_context()` ; la recherche sémantique des `Memory` (adaptateur de l'index que `lymaille` attend, stockage des vecteurs) ; la recherche sémantique des skills présentés à une session.
 - **Non-goal :** le niveau de mémoire partagé (`memory_shared`, `DEC-2`).
 - **Non-goal :** les autres modules et outils natifs de `lymaille` que les sessions ne montent pas aujourd'hui (`todo`, délégation, outil d'inspection) : voir `OI-9`.
 - **Non-goal :** une surface humaine de consultation ou de suppression des `Memory` (`OI-8`).
@@ -23,7 +23,7 @@ Donner aux agents des sessions assemblées par la crate une mémoire qu'ils peuv
   Observed in: `src/lymaille/interactive/assemble.rs`, `src/workflow/subagent_step.rs`, 2026-12-01.
 - **Skills :** `lymaille` offre l'outil natif `skill` (liste, texte, annexes ; requête sémantique avec un index), à enregistrer par l'hôte sur le coureur de tour. La crate n'en enregistre aucun : le texte d'un skill n'est lisible dans aucune session, alors que le skill intégré de `lymaille` renvoie l'agent vers cet outil.
   Observed in: `src/` (aucun appel à `with_native_tool`), `lymaille` 0.4.0, `src/toolsets/native.rs`, 2026-12-01.
-- **Recherche :** `lymaille` 0.4.0 interroge un `VectorStoreIndex` de `rig` par identifiants, via `SemanticIndex`, posé par niveau (`MemoryScopes::with_index`) et sur l'outil `skill` (`with_semantic_index`) ; il ne construit ni ne maintient aucun index, et son résultat ne porte aucun indicateur de dégradation. Un niveau ou un outil sans index répond par une erreur explicite. `rig-core` n'est pas ré-exporté.
+- **Recherche :** `lymaille` 0.5.0 (`sebt3/lymaille#25`) interroge le port `SemanticSearch` que l'hôte implémente (une requête et une limite donnent des couples (score, identifiant), score croissant avec la proximité ; erreur `SemanticSearchError` sans la requête), enveloppé par `SemanticIndex::new` et posé par niveau (`MemoryScopes::with_index`) et sur l'outil `skill` (`with_semantic_index`) ; aucun type de `rig` n'est requis (`SemanticIndex::from_rig` reste l'adaptateur). Le port est **synchrone** (appelé depuis les fonctions Rhai) : l'implémentation de l'hôte fait son `vynil_core::rt::block_on` (embedding de la requête, puis SQL), ce qui exige un runtime `multi_thread`, tests compris. La bibliothèque ne construit ni ne maintient aucun index, et son résultat ne porte aucun indicateur de dégradation. Un niveau ou un outil sans index répond par une erreur explicite.
   Source : `lymaille` 0.4.0, `src/modules/semantic.rs`, `src/modules/memory_module.rs`, `src/toolsets/native.rs`, `src/lib.rs`, lus le 2026-12-01.
 - **Stockage :** la table `miryad_lymaille_memories` a une clé composite textuelle (`subject`, `level`, `reference`, `memory_id`) et le contenu dans une colonne `json`. Elle n'est pas une `MiryadResource`, n'a pas la clé entière qu'attend la réconciliation, et `json` n'a pas d'opérateur d'égalité en PostgreSQL pour le déclencheur de `miryad-core/embedding#FR-2`.
   Observed in: `src/lymaille/migration.rs`, `src/embedding/target.rs`, `src/embedding/migration.sdd`, 2026-12-01.
@@ -58,6 +58,10 @@ Donner aux agents des sessions assemblées par la crate une mémoire qu'ils peuv
 - **FR-7 - MUST:** La purge des sessions supprime les `Memory` de niveau session des sessions qu'elle purge, et elles seules ; les `Memory` utilisateur et celles des sessions conservées restent.
     - **Source:** user instruction, 2026-12-01
     - **Verified by:** `AC-9`
+
+- **FR-8 - MUST:** Les mêmes sessions disposent de `session_context()`, la copie masquée des paramètres résolus et des noms des rôles liés, que le skill intégré de `lymaille` enseigne.
+    - **Source:** user instruction, 2026-12-01
+    - **Verified by:** `AC-10`
 
 ## Non-Functional Requirements
 
@@ -102,7 +106,8 @@ Donner aux agents des sessions assemblées par la crate une mémoire qu'ils peuv
 
 ## SpecDD Realization
 
-À produire. Surfaces touchées : `SpecDD /src/lymaille/interactive/assemble.sdd`, `/src/workflow/subagent_step.sdd`, les stores (dont `/src/lymaille/store/purge.sdd`) et la migration de `/src/lymaille/`, la réconciliation de `/src/embedding/reconcile.sdd`, `/src/migration/mod.sdd`, `/tooling.sdd` et la liste des lots de `/miryad-core.sdd`.
+- Premier lot (montage, specs rédigées le 2026-12-01) : `SpecDD /src/lymaille/natives.sdd` (`FR-1`, `FR-2`), `/src/lymaille/interactive/assemble.sdd` et `/src/workflow/subagent_step.sdd` (`FR-1`, `FR-2`, `FR-8`), `/src/lymaille/host_module.sdd` (noms réservés), `/src/lymaille/store/purge.sdd` (`FR-7`), `/src/lymaille/mod.sdd`, `/miryad-core.sdd` (lot 4).
+- Second lot (recherche) : à produire — stores et migration de `/src/lymaille/`, `/src/embedding/reconcile.sdd`, `/src/migration/mod.sdd`, `/tooling.sdd`.
 
 ## Acceptance Criteria
 
@@ -115,6 +120,7 @@ Donner aux agents des sessions assemblées par la crate une mémoire qu'ils peuv
 - **AC-7:** Un fournisseur en panne fait échouer les deux recherches par une erreur explicite ; liste, lecture et écriture réussissent.
 - **AC-8:** Sous `lymaille` sans `embedding`, sur SQLite, `AC-1` à `AC-3` sont vérifiés.
 - **AC-9:** Après une purge, les `Memory` d'une session purgée ont disparu ; celles d'une session conservée, y compris de même identifiant chez un autre `subject`, et les `Memory` utilisateur sont intactes.
+- **AC-10:** Un script appelle `session_context()` en session interactive et en sous-agent ; aucun secret de la session n'y figure.
 
 ## Open Issues
 

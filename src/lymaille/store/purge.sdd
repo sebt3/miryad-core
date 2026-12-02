@@ -11,7 +11,11 @@ Purpose:
 Owns:
   ./purge.rs
 
+Can modify:
+  ./mod.rs — le littéral `PurgeReport` de son test seulement
+
 References:
+  ./memory.sdd — table `miryad_lymaille_memories` ; /dsd/miryad-core/memoire-semantique.md — `FR-7`, `DEC-5`, `AC-9`
   ./session.sdd — table `miryad_lymaille_sessions` ; ./audit.sdd (`purge_before`) ; ./write_journal.sdd (`purge_before`)
   /dsd/miryad-core/lymaille.md — `DEC-22`, `OI-7`, `AC-13`
 
@@ -28,13 +32,19 @@ Must:
   L'heure `now` est **un paramètre** (jamais `Utc::now()` dans la fonction) : tests déterministes.
   **Amendement du 2026-11-14 (issue #81, DSD `DEC-31`)** : `PurgeReport` porte en plus `session_events: u64` et `purge_sessions` supprime aussi les événements du journal (./events.sdd) antérieurs au même `cutoff` (étape 3, dans sa propre requête) ; rétention propre au journal : `[?]` de ./events.sdd.
   Compiler sous `#[cfg(feature = "lymaille")]`.
+  **Amendement du 2026-12-01 (DSD `miryad-core/memoire-semantique`, `FR-7`, `DEC-5`)** : `PurgeReport` porte en plus `session_memories: u64`.
+    Entre les étapes 2 et 3, avant de supprimer les sessions, `purge_sessions` supprime les lignes de `miryad_lymaille_memories` de niveau `session`
+    (`MemoryLevel::Session.as_str()`) dont (`subject`, `reference`) désigne une session (`subject`, `session_id`) au `updated_at < cutoff`, en une
+    requête. Les Memory `user` et `shared`, et celles d'une session conservée, restent. Portable SQLite et PostgreSQL.
+  Limites assumées : une Memory de session sans ligne de session (tour interrompu avant la première sauvegarde) n'est pas purgée ; une session
+    sauvegardée entre les deux suppressions garde sa ligne mais a perdu sa mémoire.
 
 Must not:
-  Démarrer une tâche ou une horloge ; supprimer une session plus récente que le seuil ; purger les agents, toolsets, contextes ou
-    mémoires (hors de la rétention des sessions) ; journaliser des identifiants de session.
+  Démarrer une tâche ou une horloge ; supprimer une session plus récente que le seuil ; purger les agents, toolsets, contextes, les
+    mémoires utilisateur ou partagées, ou la mémoire d'une session conservée ; journaliser des identifiants de session.
 
 Depends on:
-  ./audit.rs, ./write_journal.rs, ./mod.rs, @sea_orm, @chrono
+  ./audit.rs, ./write_journal.rs, ./mod.rs, @sea_orm, @chrono, `lymaille::MemoryLevel`
 
 Exposes:
   `purge_sessions`, `PurgeReport`, `DEFAULT_RETENTION`
@@ -45,6 +55,8 @@ Tasks:
     Validé 2026-11-16 (batterie COMPLÈTE verte `BATTERY_FAIL=0`, 17 combinaisons tests + clippy, fmt, `cargo tree` ; relecture `spec-dd` + batterie tenue par le primary). `PurgeReport.session_events: u64` ; `purge_sessions` appelle `SeaEventLog::purge_before(cutoff)` au même seuil, dans sa propre requête (étape 3). Scenario « la purge supprime les événements anciens » verrouillé.
     propre requête, comme les autres ; une panne de cette suppression est une erreur `Store`, les suppressions précédentes restent valides) ; `Scenario` « la purge supprime les événements anciens ». Tests d'abord (SQLite mémoire), puis ./purge.rs.
     Après ./events.sdd (tâche « Déclaration et ré-exports »). `[?]` de rétention propre au journal : voir ./events.sdd.
+  [ ] Lot 4, case M8 : la mémoire de session part avec sa session — test d'abord (`Scenario` ci-dessous), puis ./purge.rs ; le littéral
+    `PurgeReport` du test de ./mod.rs gagne le champ.
 
 Done when:
   Les `Scenario` sont verts sous `lymaille` ; la spec est relue et approuvée avant ./purge.rs.
@@ -75,7 +87,7 @@ Scenario: rétention nulle refusée
   Then `InvalidDefinition` et rien n'est supprimé
 
 Scenario: les autres tables sont intactes
-  Given des agents, des toolsets et des mémoires anciens
+  Given des agents, des toolsets et des mémoires utilisateur anciens
   When `purge_sessions`
   Then ils existent encore
 
@@ -83,3 +95,8 @@ Scenario: la purge supprime les événements anciens (issue #81)
   Given un journal contenant des événements créés avant et après le seuil `now - retention`
   When `purge_sessions(db, now, retention)`
   Then `PurgeReport::session_events` vaut le nombre d'événements antérieurs au seuil, les plus récents restent ; un second appel immédiat rend zéro
+
+Scenario: la mémoire de session part avec sa session (2026-12-01)
+  Given une session `s1` d'`alice` de 40 jours et une session `s1` de `bob` de 1 jour, chacune avec une Memory de session, et une Memory utilisateur d'`alice` de référence `alice`
+  When `purge_sessions` (30 jours), puis un second appel
+  Then seule la Memory de session d'`alice` disparaît, `session_memories` vaut 1 ; les deux autres restent ; le second appel rend `session_memories` à zéro

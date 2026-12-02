@@ -1,0 +1,95 @@
+Spec: natives — modules de mémoire et outil `skill` des sessions d'agents
+
+Platform: Rust/miryad-core/lib — `lymaille`, `rhai`, `chrono` ; feature `lymaille`
+
+Purpose:
+  Le montage, commun à la session interactive (./interactive/assemble.sdd) et au sous-agent de workflow (../workflow/subagent_step.sdd), de ce que
+    `lymaille` laisse à l'hôte (DSD `miryad-core/memoire-semantique`, `FR-1`, `FR-2`, `DEC-2`) : les modules Rhai `memory_session` et `memory_user`
+    avec leurs droits par nature d'agent, et l'outil natif `skill` sur les skills que la session présente. Aucune règle de droit n'est écrite ici :
+    la table des modules natifs de `lymaille` fait foi. Fichier neuf.
+
+Owns:
+  ./natives.rs
+
+Can modify:
+  ./mod.rs — déclaration `pub(crate) mod natives;` seulement
+
+References:
+  /dsd/miryad-core/memoire-semantique.md — `FR-1`, `FR-2`, `DEC-2`, `AC-1` à `AC-3`
+  ./store/mod.sdd (`LymailleStores`, `subject`), ./store/memory.sdd (`SeaMemoryStore`), ./error.sdd
+  ./interactive/assemble.sdd, ../workflow/subagent_step.sdd — les deux consommateurs
+  `lymaille::{native_modules, NativeModule, MemoryAccess, MemoryLevel, MemoryScopes, memory_module, memory_module_read_only, Skill, SkillTool,
+    builtin_rhai_pad_skill, SessionMeta, ResolvedContext, Presentation, EngineBuilder}` — API 0.5.0
+
+Exposes:
+  `pub(crate) const MEMORY_MODULE_NAMES: [&str; 2] = ["memory_session", "memory_user"];`
+  `pub(crate) struct MemoryEnv<'a>` — champs `pub(crate)` : `stores: &'a LymailleStores`, `session: &'a SessionId`, `sink: &'a Arc<dyn EventSink>`,
+    `clock: &'a Arc<dyn Clock>`.
+  `pub(crate) fn memory_modules(kind: AgentKind, env: &MemoryEnv<'_>) -> Result<Vec<(&'static str, rhai::Module)>, LymailleError>`.
+  `pub(crate) fn register_modules(builder: EngineBuilder, modules: Vec<(&'static str, rhai::Module)>) -> EngineBuilder`.
+  `pub(crate) struct SessionSkills` —
+    `pub(crate) fn collect(toolsets: &[Toolset], presentation: &Presentation, context: ResolvedContext) -> Self` ;
+    `pub(crate) fn into_tool(self, agent: &str, started_at: Timestamp, limits: &ScratchpadLimits, redactor: Redactor)
+      -> Result<Arc<SkillTool>, LymailleError>`.
+
+Must:
+  `memory_modules` : prend de `native_modules(kind, false, false)` les seules entrées `MemorySession` et `MemoryUser`, dans l'ordre de la table, et rend
+    pour chacune son nom (`NativeModule::name`) et son module, sur `env.stores.memories()` et les portées
+    `MemoryScopes::new(env.stores.subject(), "", env.session)` : la référence du niveau utilisateur est le `subject` des stores.
+    `MemorySession` → `memory_module(MemoryLevel::Session, …)` ; `MemoryUser(Read)` → `memory_module_read_only(MemoryLevel::User, …)` ;
+    `MemoryUser(ReadWrite)` → `memory_module(MemoryLevel::User, …)` ; un accès ajouté par une version de `lymaille` →
+    `Err(LymailleError::Config("unknown memory access"))`, jamais un accès accordé au silence.
+  `register_modules` : un `with_registration` par couple, qui enregistre le module statique sous son nom, dans l'ordre reçu. Porte le seul
+    `#[allow(clippy::result_large_err)]` de ce montage, justifié en une ligne citant cette spec (signature amont).
+  `SessionSkills::collect` : retient les skills des **seuls** toolsets que `presentation.toolsets()` nomme (un toolset omis à l'assemblage n'apporte
+    aucun skill), chacun avec le nom de son toolset, et les couples (nom, description) des toolsets présentés. Un toolset portant un skill nommé
+    `rhai-pad` n'est jamais présenté (`lymaille` 0.5.0 le fait tomber à l'assemblage, `sebt3/lymaille#24`) : aucun filtre n'est écrit ici.
+  `into_tool` : construit `SkillTool::new` avec les skills retenus, `builtin_rhai_pad_skill(limits)`, le contexte reçu, le plafond
+    `limits.render_cap_chars()`, le `redactor` reçu, et un `SessionMeta` de : `agent` ; `started_at` en RFC 3339 UTC à la seconde
+    (`2026-12-01T10:00:00Z`) ; les toolsets présentés ; les noms des skills retenus (sans le skill intégré) ; aucun nombre de sous-agents
+    (aucune délégation n'est montée).
+  Compiler sous `#[cfg(feature = "lymaille")]`. Tant qu'une surface n'a pas de consommateur, un `#[allow(dead_code)]` provisoire cite la case qui
+    la consommera ; il disparaît avec elle.
+
+Must not:
+  Monter `memory_shared`, `todo`, la délégation ou l'inspection.
+  Décider d'un droit autrement que par la table de `lymaille`.
+  Inclure dans une erreur ou une trace le corps d'un skill ou d'une Memory, ou un secret.
+
+Raises:
+  `LymailleError::Config("unknown memory access")` ; `LymailleError::InvalidDefinition("session start out of range")` (horodatage non
+    représentable) ; `LymailleError::InvalidDefinition("skill tool unavailable: <erreur de lymaille>")` (cette erreur ne porte que des noms).
+
+Depends on:
+  ./store/mod.rs, ./error.rs, @chrono, @rhai, `lymaille`
+
+Tasks:
+  [ ] Lot 4, case M1 : tests d'abord (`Scenario` 1 et 2, SQLite mémoire, runtime `multi_thread` : les fonctions de mémoire passent par
+    `vynil_core::rt::block_on`), puis `MEMORY_MODULE_NAMES`, `MemoryEnv`, `memory_modules` et `register_modules` dans ./natives.rs ; déclarer
+    `pub(crate) mod natives;` dans ./mod.rs.
+  [ ] Lot 4, case M2 : tests d'abord (`Scenario` 3 et 4), puis `SessionSkills` dans ./natives.rs. Après M1.
+
+Done when:
+  Les `Scenario` sont verts sous `lymaille` ; la spec est relue et approuvée avant ./natives.rs.
+
+Scenario: les droits suivent la nature de l'agent
+  Given les modules rendus pour `Work`, `Config` et `Sub`, enregistrés chacun sur un moteur par `register_modules`
+  When un script écrit puis relit une Memory dans `memory_session` et tente d'en écrire une dans `memory_user`
+  Then chaque nature rend `memory_session` et `memory_user` et eux seuls ; la mémoire de session s'écrit partout ; l'écriture utilisateur réussit en
+    `Config` et échoue en `Work` et en `Sub`, où la fonction n'existe pas ; `list` et `read` du niveau utilisateur répondent dans les trois
+
+Scenario: les portées cloisonnent
+  Given une Memory utilisateur écrite en `Config` par `alice` et une Memory de session écrite dans la session `s1` d'`alice`
+  When une session `Work` `s2` d'`alice` puis une session de `bob`, aussi nommée `s1`, listent les deux niveaux
+  Then `alice` voit la Memory utilisateur et aucune Memory de session ; `bob` ne voit rien
+
+Scenario: seuls les toolsets présentés apportent leurs skills
+  Given un toolset présenté avec le skill `deploy`, et un toolset désérialisé (enregistré avant la règle) avec le skill `audit` et un skill `rhai-pad`,
+    omis à l'assemblage
+  When `collect` puis `into_tool` sont appelés et l'outil liste les skills
+  Then la liste porte `deploy` et le skill intégré, ni `audit` ni un second `rhai-pad` ; lire `rhai-pad` rend le texte intégré
+
+Scenario: le texte d'un skill est rendu et masqué
+  Given un skill dont le corps cite `{{context.params.cluster}}`, `{{session.started_at}}` et un secret déclaré au `redactor`
+  When l'outil lit ce skill, la session ayant démarré le 2026-12-01 à 10:00:00 UTC
+  Then le texte porte la valeur du paramètre et `2026-12-01T10:00:00Z`, et le secret n'y figure pas

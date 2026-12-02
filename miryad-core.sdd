@@ -396,6 +396,18 @@ Tasks:
       --each-feature` 18 passes rc 0, `cargo fmt --check`, quinze contrôles `cargo tree`
       conformes, `specdd lint` 0/0 sur 213 specs ; `banc_pg` 32 passés, 0 échec). La preuve
       CI du job `banc-pg` ne viendra qu'au premier push.
+  [ ] Lot 4, `memoire-semantique`, montage (DSD `miryad-core/memoire-semantique`, arbitré le 2026-12-01) — une case à la fois, dans cet ordre, mêmes
+    règles de vérification que le lot 3, un commit par case ; douze cases. Clôture : batterie complète de ./tooling.sdd.
+      M0a [ ] ./src/lymaille/mod.sdd (montée `lymaille` 0.5.0) · M0b [ ] ./src/lymaille/http/routes.sdd (dates des messages) · M0c [ ]
+        ./src/lymaille/interactive/assemble.sdd (liaisons de rôles, avec ./src/workflow/subagent_step.rs)
+      M1 [ ], M2 [ ] ./src/lymaille/natives.sdd (modules de mémoire, puis outil `skill`) · M3 [ ] ./src/lymaille/host_module.sdd (noms réservés)
+      M4 [ ], M5 [ ] ./src/lymaille/interactive/assemble.sdd (mémoire, puis `skill` et `session_context()`)
+      M6 [ ], M7 [ ] ./src/workflow/subagent_step.sdd (même ordre) · M8 [ ] ./src/lymaille/store/purge.sdd
+      M9 [ ] `CHANGELOG.md` : l'entrée 0.5.0 gagne la mémoire des sessions (interactives et sous-agents), l'outil `skill`, `session_context()`, les
+        noms de modules d'hôte désormais réservés (`memory_session`, `memory_user`), le champ `PurgeReport::session_memories` (rupture), la montée
+        à `lymaille` 0.5.0 (sessions reprises au contexte courant, dates des messages, toolset à skill `rhai-pad` omis) ; README au même patron.
+    Suivent avant la tâche R, specs à écrire : la recherche sémantique (second lot de la Solution), le lot « assemblage » (rendu du prompt système
+    et compaction, DSD `miryad-core/lymaille` `OI-17`, `OI-18`).
   [ ] R — Release 0.5.0 (arbitré le 2026-11-23) : **dernière tâche**, après toutes les cases `[ ]` énumérées ici — `on_failure` (./src/workflow/definition.sdd, ./src/workflow/client.sdd, ./src/workflow/interpreter.sdd, ./src/workflow/mod.sdd, puis le cas de ./src/workflow/subworkflow.sdd), les Solutions neuves `dashboards` (lot 1, specs de `./src/dashboards/`, ./src/migration/mod.sdd, ./src/lib.sdd, ./tooling.sdd), `events` et `triggers` (lot 1, specs de `./src/events/`, `./src/triggers/`, `./src/workflow/periodic.sdd`, amendements de `./src/workflow/client.sdd`, `./src/workflow/mod.sdd`, `./src/users/user.sdd`, `./src/lymaille/identity.sdd`), `notifications`, `feeds` et `embedding` (lots suivants, DSD `miryad-core` `DEC-2`), le test de `auth` (./src/auth/mod.sdd), les verrous (./src/lymaille/chat/bridge.sdd, ./src/lymaille/identity.sdd), les scénarios d'omission (./src/lymaille/interactive/assemble.sdd), J2 (./src/matrix/client.sdd), les deux cases I8 (./src/lymaille/interactive/pg_relay.sdd, ./src/workflow/predicate.sdd). `CHANGELOG.md` (entrée 0.5.0 : ajouter `on_failure` en rupture — `StepDefinition` gagne un champ — ; L1 reportée après la 0.5.0, les relais `prometheus`/`loki`/`feeds` restent en Limites connues ; relire l'entrée 0.4.1 rétroactive) ; `Cargo.toml`/`Cargo.lock` à `0.5.0` ; batterie complète (vingt-quatre combinaisons) ; `specdd lint` ; `cargo clean`. **Pas de tag ni de push sans demande explicite du développeur principal.**
 
 Done when:

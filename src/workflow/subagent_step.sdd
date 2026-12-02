@@ -26,6 +26,7 @@ References:
     `recommended_options_for`, `handler_name` ; ../lymaille/host.sdd — @SharedHost ; ../lymaille/mcp_access.sdd — `resolve_role`
   ./matrix_step.sdd — précédent de forme (kind conditionné par une seconde feature, couture de test privée)
   /dsd/miryad-core/lymaille.md — `FR-6`, `FR-10`, `DEC-3`, `DEC-10`, `DEC-11`, `DEC-12`, `DEC-27`, `DEC-29`, `OI-4`, `OI-8`, `OI-11`, `AC-10`, `AC-11`, `AC-18`
+  ../lymaille/natives.sdd — `memory_modules`, `register_modules`, `SessionSkills`, `MEMORY_MODULE_NAMES`
   ../lymaille/identity.sdd, ../lymaille/store/mod.sdd, ../lymaille/secret.sdd, ../lymaille/tls.sdd, ../lymaille/resource_module.sdd,
     ../lymaille/error.sdd — briques assemblées
   `lymaille` : `run_batch`, `ResultCollector`, `result_module`, `restore_session`, `TurnRunner`, `TurnConfig`, `assemble`,
@@ -82,6 +83,19 @@ Must:
     `workflow::subagent_step`, comme `DEFAULT_MAX_SECS`). C'est une **surface contractuelle** : c'est sous ce nom que l'utilisateur lie ses serveurs MCP au step, et un
     renommage laisserait silencieusement sans effet les contextes déjà liés en base. Le nom respecte la grammaire de `classify` (`_`, jamais `-` : l'ancien
     `workflow-subagent` était refusé et `get_context` rendait `Ok(None)` sans requête). Le contexte est lu au niveau privé, sous le `subject` du déclencheur.
+  **Amendement du 2026-12-01 (DSD `miryad-core/memoire-semantique`, `FR-1`, `FR-2`, `FR-8`)** — montage commun avec la session interactive :
+    (a) étapes 7 et 9 : les modules `memory_session` et `memory_user` viennent de `memory_modules(AgentKind::Sub, env)` (../lymaille/natives.sdd) ;
+      droits et portées inchangés. `todo` et `result` restent construits ici ; tous s'enregistrent par `register_modules`, qui porte l'`#[allow]`
+      décrit à l'étape 9 ;
+    (b) étape 7 : les noms `taken` de `mount_role` portent `natives::MEMORY_MODULE_NAMES` en plus des modules déjà accordés et de `result` ; un
+      rôle ainsi nommé est une `StepError` non retryable avant tout tour ;
+    (c) étape 9 : le moteur reçoit `session_context_registration(contexte résolu, redactor)` et l'outil `skill` :
+      `SessionSkills::collect(toolsets, présentation, contexte résolu)` puis, l'état connu,
+      `into_tool(identifiant de l'agent, state.created_at(), limites, redactor)` ; segment : `rhai_pad_definition()` puis la définition de l'outil,
+      enregistré par `with_native_tool`. Le `redactor` connaît la clé d'API du provider. Un échec est une `StepError` non retryable ;
+    (d) depuis `lymaille` 0.5.0 (`sebt3/lymaille#24`), un toolset portant un skill `rhai-pad` tombe à l'assemblage (`failures()`) et rejoint les avis
+      qui ouvrent la tâche comme tout toolset omis, avec la raison `a skill name is reserved`. Les définitions d'outils du segment sont dans l'ordre
+      fixe `rhai_pad` puis `skill` (`sebt3/lymaille#23` : un contexte qui change ouvre un segment `Restore`).
 
 Must not:
   Utiliser un principal par défaut, ou le `subject` d'une autre source que `RunInfo::trigger` ; relire le `trigger` depuis `config` ou `inputs`.
@@ -94,7 +108,7 @@ Forbids:
   `restate_sdk::*` dans ./subagent_step.rs (kind ordinaire, ./step.sdd)
 
 Depends on:
-  ./step.rs, ../lymaille/{identity,error,secret,tls,resource_module,host,mcp_access,mcp_mount}.rs, ../lymaille/store/mod.rs, @sha2, @hex, @serde, @serde_json, @tokio, `lymaille`
+  ./step.rs, ../lymaille/{identity,error,secret,tls,resource_module,host,mcp_access,mcp_mount,natives}.rs, ../lymaille/store/mod.rs, @sha2, @hex, @serde, @serde_json, @tokio, `lymaille`
 
 Exposes:
   `SubagentStep`, `SubagentDeps`, `DEFAULT_MAX_SECS`, `SUBAGENT_CONTEXT_TYPE` (`"workflow_subagent"`) ; ré-exporté `miryad_core::workflow::{SubagentStep, SubagentDeps}` sous
@@ -175,6 +189,14 @@ Tasks:
     Acceptable ? Choix provisoire : conservée, sous `cfg(test)` uniquement.
 
   [ ] Modules amont `prometheus`, `loki` et `feeds` (arbitré le 2026-11-23, DSD `lymaille` `DEC-34`) : `SubagentDeps` gagne un champ `pub upstream: Arc<UpstreamModules>` (`Default` : aucun client) ; le registre du step devient `Capabilities::compiled()` + **`upstream.apply(…)`** + `resources` + rôles MCP (mêmes ordre et garde de collision que ./../lymaille/interactive/assemble.sdd) ; la liste `admin_only` lue par `check_grants` (aujourd'hui `&'static [&'static str]`) devient `ADMIN_ONLY_MODULES` ∪ `upstream.reserved_names()` (un `Vec`, la couture `#[cfg(test)] with_admin_only` suit). Test d'abord (un seul `Scenario` ci-dessous), puis ./subagent_step.rs. Après ./../lymaille/upstream.sdd, même branche `feat/upstream`. Fichier : ./subagent_step.rs.
+  [ ] Lot 4, case M6 : montage commun de la mémoire — tests d'abord (`Scenario` « un sous-agent lit la mémoire utilisateur sans pouvoir l'écrire »,
+    « un rôle MCP au nom d'un module de mémoire échoue le step »), puis les points (a) et (b) de l'amendement du 2026-12-01 dans
+    ./subagent_step.rs ; les tests existants restent verts. Après ../lymaille/natives.sdd (M1).
+  [ ] Lot 4, case M7 : outil `skill` et `session_context()` — tests d'abord (`Scenario` « un sous-agent lit un skill et son contexte »), puis les
+    points (c) et (d) dans ./subagent_step.rs. Après ../lymaille/natives.sdd (M2) et M6.
+  [ ] Lot 4, case M0c (portée par ../lymaille/interactive/assemble.sdd) : `context_roles` de ./subagent_step.rs cesse de lire la forme sérialisée
+    (`ToolsetContext::role_references()`, `lymaille` 0.5.0).
+
 Done when:
   Les `Scenario` unitaires sont verts sous `all(workflow, lymaille)` et `--all-features` ; les specs de ../lymaille/ sont approuvées avant
     ou avec celle-ci ; la spec est relue et approuvée avant ./subagent_step.rs.
@@ -293,3 +315,18 @@ Scenario: un toolset à dépendance amont AdminOnly échoue sans exécution pour
   Given `SubagentDeps` avec `upstream` portant `with_prometheus(client, HostAccess::AdminOnly)`, un toolset du contexte du step qui déclare `prometheus`, et un déclencheur non-admin
   When le step `subagent` s'exécute
   Then `StepError` non retryable nommant `prometheus`, aucune inférence lancée (même forme que le `Scenario` « un toolset à dépendance réservée admin échoue sans exécution »)
+
+Scenario: un sous-agent lit la mémoire utilisateur sans pouvoir l'écrire
+  Given une Memory utilisateur `m` d'`alice` et un step déclenché par `alice`
+  When le script du sous-agent lit `m`, crée une Memory de session et tente d'écrire en mémoire utilisateur
+  Then la lecture et la création de session réussissent, l'écriture utilisateur échoue (fonction inexistante)
+
+Scenario: un rôle MCP au nom d'un module de mémoire échoue le step
+  Given un contexte dont un rôle lié s'appelle `memory_session`, puis un autre `memory_user`
+  When le step est exécuté dans chaque cas
+  Then `StepError { retryable: false }` avant tout tour, sans requête d'inférence ni montage de connecteur
+
+Scenario: un sous-agent lit un skill et son contexte
+  Given un toolset du contexte portant le skill `deploy`, un second toolset, enregistré avant la règle, portant un skill `rhai-pad`, et un provider qui appelle `skill` avec `deploy`, puis `session_context()`, puis soumet son résultat
+  When le step est exécuté
+  Then les requêtes annoncent `rhai_pad` puis `skill`, le corps rendu du skill est reçu sans la clé du provider, `session_context()` répond, et la tâche s'ouvre sur l'avis du toolset écarté, raison `a skill name is reserved`

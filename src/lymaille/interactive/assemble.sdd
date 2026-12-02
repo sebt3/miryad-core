@@ -14,6 +14,7 @@ Owns:
 
 References:
   /dsd/miryad-core/lymaille.md — `FR-4`, `FR-9`, `FR-11`, `DEC-2`, `DEC-16`, `DEC-20`, `DEC-24`, `AC-8`, `AC-12`
+  ../natives.sdd — `memory_modules`, `register_modules`, `SessionSkills`, `MEMORY_MODULE_NAMES`
   ../identity.sdd — `Identity`, `check_grants` ; ../mcp_access.sdd — `server_for`, `build_auth` ; ../resource_module.sdd — `resources_module`
   ../store/mod.sdd (`LymailleStores`), ../store/draft.sdd, ../store/session_index.sdd ; ./hub.sdd (le `EventSink`) ; ./activation.sdd
   ../../workflow/subagent_step.sdd — `InferenceFactory`, montage du moteur batch (même `ScratchpadEngine::builder`)
@@ -42,13 +43,31 @@ Must:
     (`SharedHost`) ; les stores `Sea*` sont dérivés de la connexion et du `subject` à l'assemblage, non portés par la structure.
   Le jeton `forward` n'est transmis qu'à `mount_role` (donc à `build_auth`, ./../mcp_mount.sdd) et n'est conservé que dans le `SeaMcpAuth` du tour ; il disparaît avec le tour.
   Compiler sous `#[cfg(feature = "lymaille")]`.
+  **Amendement du 2026-12-01 (DSD `miryad-core/memoire-semantique`, `FR-1`, `FR-2`, `FR-8`)** — mémoire, outil `skill` et `session_context()` :
+    (a) étape 4 ter : `taken` porte en plus `natives::MEMORY_MODULE_NAMES` — un rôle MCP nommé `memory_session` ou `memory_user` est refusé comme
+      tout nom déjà pris, avant tout montage ;
+    (b) fin d'étape 5 : `SessionSkills::collect(toolsets, présentation, contexte résolu)` (../natives.sdd), lu **avant** que la présentation ne soit
+      donnée au moteur. Depuis `lymaille` 0.5.0 (`sebt3/lymaille#24`), un toolset portant un skill nommé `rhai-pad` tombe à l'assemblage
+      (`failures()`, raison `a skill name is reserved`) et donne l'avis « toolset omitted » habituel : il n'est pas présenté, `collect` ne le voit pas ;
+    (c) fin d'étape 5 : le moteur reçoit les modules de `memory_modules(nature d'agent, env)` par `register_modules`, et
+      `session_context_registration(contexte résolu, redactor)`, le `redactor` étant celui de la session (secrets du provider et du jeton). La nature
+      d'agent est celle de la **session** : `Work` → `Work`, `Config` → `Config`, toute autre → `Sub` (la plus restreinte) ; la session `Config`
+      reçoit donc la mémoire utilisateur en écriture, les autres en lecture seule ;
+    (d) étape 6 : une fois l'état connu, `into_tool(identifiant de l'agent, state.created_at(), limites, redactor de la session)` construit l'outil
+      `skill` ; les définitions d'outils du segment sont `rhai_pad_definition()` puis la définition de cet outil ; l'outil est enregistré sur le
+      `TurnRunner` par `with_native_tool` (refus → l'erreur de session habituelle).
+  Session reprise (`lymaille` 0.5.0, `sebt3/lymaille#23`) : le gestionnaire reprend la session à chaque tour ; `TurnRunner::new` ouvre un segment
+    `Restore` quand le prompt ou les définitions d'outils fournis diffèrent du dernier segment persisté, et la requête porte alors les courants. Une
+    session ouverte avant cet amendement se voit donc annoncer `skill` dès sa reprise. Le prompt et les définitions d'outils doivent être
+    **déterministes** d'un tour à l'autre (définitions dans l'ordre fixe `rhai_pad` puis `skill`, aucune valeur dépendant de l'instant) : sinon un
+    segment s'ajoute à chaque tour.
 
 Must not:
   Monter un client MCP pour une session `Config` ; accorder un module que `check_grants` refuse ; utiliser un brouillon comme version active ;
     lire un contexte d'un autre utilisateur ; garder le jeton hors du tour ; inclure un prompt, un secret ou une URL dans une erreur.
 
 Depends on:
-  ../identity.rs, ../host_module.rs, ../mcp_access.rs, ../mcp_mount.rs, ../resource_module.rs, ../store/*.rs, ./hub.rs, ../secret.rs, @zeroize, `lymaille`
+  ../natives.rs, ../identity.rs, ../host_module.rs, ../mcp_access.rs, ../mcp_mount.rs, ../resource_module.rs, ../store/*.rs, ./hub.rs, ../secret.rs, @zeroize, `lymaille`
 
 Exposes:
   `assemble_session`, `AssembleDeps`, `AssembledSession`
@@ -110,6 +129,19 @@ Tasks:
 
   [ ] Scenarios d'omission (arbitré le 2026-11-23, DSD `lymaille` `DEC-32`) : tests d'abord — (1) extraire le volet admin de `un_module_hote_reserve_refuse_assemblage` en un test distinct `un_toolset_a_dependance_absente_est_omis_en_avis_pour_un_admin` (même fixtures `G_fantome`, mêmes assertions, le test d'origine garde le refus et le montage) ; (2) écrire `un_toolset_a_dependance_absente_est_omis_en_avis_pour_un_non_admin` : non-admin dont le contexte liste `G_fantome` (dépendance `fantome` absente du registre, non réservée) → l'assemblage **réussit**, `notices` nomme `G_fantome`, aucun `Forbidden`, le toolset n'est pas présenté. Si (2) échoue (le code refuse en fait), **STOP et question** : la spec se trompe ou le code a une asymétrie. Puis, si besoin, ./assemble.rs. Fichier : ./assemble.rs (`mod tests` d'abord).
   [ ] Modules amont `prometheus`, `loki` et `feeds` (arbitré le 2026-11-23, DSD `lymaille` `DEC-34`) : `AssembleDeps` gagne un champ `pub upstream: Arc<UpstreamModules>` (`Default` : aucun client) ; `build_capabilities` enregistre dans cet ordre `Capabilities::compiled()`, **`upstream.apply(…)`**, `resources`, puis les modules d'hôte (voir le `Must` de ./../upstream.sdd) ; `gather_capabilities` augmente la liste réservée de `check_grants` de `upstream.reserved_names()` (en plus de `ADMIN_ONLY_MODULES` et de `HostModules::admin_only_names()`). Tests d'abord : les trois `Scenario` « modules amont » ci-dessous (clients de test, aucune connexion), puis ./assemble.rs. Après ./../upstream.sdd. Fichier : ./assemble.rs ; les littéraux `AssembleDeps { … }` de tests de ./manager.rs, ./../chat/bridge.rs, ./../http/routes.rs et ./../http/sse.rs (relevés par `grep -rn 'AssembleDeps {' src tests`) gagnent `upstream: Arc::default()` — mécanique, **une tâche littéraux dans chacune de ces quatre specs** (même modèle que celle de ./../../workflow/client.sdd pour `on_failure`), à créer à l'exécution si leur spec n'a pas de `Can modify` sur ces lignes — **branche `feat/upstream`, un seul commit vert à la fin**.
+  [ ] Lot 4, case M4 : mémoire dans les sessions interactives — tests d'abord (`Scenario` « la mémoire utilisateur passe d'une session Config à une
+    session de travail », « la mémoire de session reste dans sa session », « un rôle au nom d'un module de mémoire est refusé »), puis les points (a)
+    et (c, mémoire) de l'amendement du 2026-12-01 dans ./assemble.rs. Après ../natives.sdd (M1).
+  [ ] Lot 4, case M5 : outil `skill` et `session_context()` — tests d'abord (`Scenario` « l'outil skill est annoncé et lit un skill », « un skill
+    réservé est écarté avec un avis », « session_context() rend le contexte masqué », « une session reprise répond à skill »), puis les points (b),
+    (c, `session_context()`) et (d) dans ./assemble.rs. Les assertions existantes sur la liste des outils annoncés suivent. Après ../natives.sdd (M2)
+    et M4.
+  [ ] Lot 4, case M0c — liaisons de rôles lues par l'API (`lymaille` 0.5.0, `sebt3/lymaille#27`) : `toolset_context_roles` de ./assemble.rs rend
+    `ToolsetContext::role_references()` en `BTreeMap`, sans passer par la forme sérialisée ; même signature, mêmes appelants. Dans le même
+    changement, `context_roles` de ../../workflow/subagent_step.rs (sa copie, ../../workflow/subagent_step.sdd) devient un appel à
+    `toolset_context_roles` ou à `role_references()`. Test d'abord : un contexte à deux rôles rend les deux couples, y compris après un
+    aller-retour JSON. Après M0a.
+
 Done when:
   Les `Scenario` sont verts sous `lymaille` ; la spec est relue et approuvée avant ./assemble.rs.
 
@@ -212,3 +244,40 @@ Scenario: un module d'hôte du nom d'un module amont échoue fermé (2026-11-23,
   Given `with_prometheus(client, …)` et un `HostModule` de l'hôte enregistré sous le nom `prometheus`
   When `assemble_session` est appelé
   Then l'assemblage échoue en « host module name invalid or taken: prometheus » — le module amont n'est pas remplacé en silence
+
+Scenario: la mémoire utilisateur passe d'une session Config à une session de travail
+  Given une session `Config` d'`alice` dont le script crée la Memory utilisateur `m`, puis une session `Work` d'`alice` et une de `bob`
+  When chacune lit `m` et tente d'écrire en mémoire utilisateur
+  Then `alice` lit `m` en `Work` et son écriture y échoue ; `bob` ne la voit pas
+
+Scenario: la mémoire de session reste dans sa session
+  Given une session `Work` qui crée la Memory de session `n`
+  When elle la relit au tour suivant, puis une autre session du même utilisateur liste sa mémoire de session
+  Then la première la relit ; la seconde liste vide
+
+Scenario: un rôle au nom d'un module de mémoire est refusé
+  Given un toolset actif qui requiert un rôle MCP `memory_user` lié à un serveur valide
+  When la session s'ouvre
+  Then l'ouverture échoue comme pour un nom déjà pris, sans montage de connecteur
+
+Scenario: l'outil skill est annoncé et lit un skill
+  Given un contexte dont le toolset actif porte le skill `deploy`, et un `ScriptedProvider` qui appelle `skill` sans argument puis avec `deploy`
+  When un tour est joué
+  Then la requête annonce `rhai_pad` puis `skill` ; les résultats d'outil portent la liste (avec `deploy`) puis le corps rendu du skill
+
+Scenario: un skill réservé est écarté avec un avis
+  Given un toolset actif, enregistré avant la règle, portant un skill nommé `rhai-pad`, et un second toolset actif sain
+  When la session s'ouvre et `skill` lit `rhai-pad`
+  Then les avis portent « toolset omitted » pour le premier, avec la raison `a skill name is reserved` ; le second est présenté ; le texte rendu
+    est celui du skill intégré
+
+Scenario: session_context() rend le contexte masqué
+  Given un contexte lié portant un paramètre `cluster` et un paramètre dont la valeur est la clé du provider
+  When un script appelle `session_context()`
+  Then `params.cluster` a sa valeur, la clé n'apparaît pas
+
+Scenario: une session reprise répond à skill
+  Given une session persistée dont le segment n'annonce que `rhai_pad`
+  When elle est rouverte et le modèle appelle `skill`
+  Then la requête annonce `rhai_pad` puis `skill`, l'état gagne un segment `Restore`, et l'outil répond la liste des skills, jamais « unknown tool » ;
+    un second tour n'ajoute aucun segment
