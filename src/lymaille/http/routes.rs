@@ -410,9 +410,9 @@ async fn load_state(
 /// non vide rend `TurnEnded { outcome : valid }`. Les teneurs (`text`, `response`) passent par le
 /// `Redactor` du chemin d'affichage ; ni arguments d'outil ni contenu de `ToolResult` ne sortent.
 /// `System` (prompt), `Boundary` et `Discarded` (réponse écartée, conservée pour audit seulement)
-/// ne sont jamais rendus et ne comptent pas comme tour. **Limite assumée (`DEC-30`)** :
-/// `lymaille` 0.2.0 n'horodate pas ses messages ; `at` vaut l'instant de création de la session
-/// pour tout l'historique — le client ne doit pas l'employer comme date.
+/// ne sont jamais rendus et ne comptent pas comme tour. Chaque événement porte l'instant de son
+/// message (`Message::at()`) ; un message sans instant (état antérieur au format 1.2) garde
+/// l'instant de création de la session.
 fn history_events(state: &SessionState) -> Vec<SessionEvent> {
     render_history(state, &Redactor::new())
 }
@@ -423,12 +423,13 @@ fn history_events(state: &SessionState) -> Vec<SessionEvent> {
 /// n'a pas la liste des secrets de la session ; c'est la convention déjà prise côté
 /// `SessionManager::list` (`SessionSummary::from_state`).
 fn render_history(state: &SessionState, redactor: &Redactor) -> Vec<SessionEvent> {
-    let at = timestamp_rfc3339(state.created_at());
+    let created = timestamp_rfc3339(state.created_at());
     let session = state.id().as_str().to_owned();
     let messages = state.history().messages();
     let mut events = Vec::new();
     let mut turn = 0_u64;
     for (index, message) in messages.iter().enumerate() {
+        let at = message.at().map_or_else(|| created.clone(), timestamp_rfc3339);
         match message {
             Message::User { content, .. } => {
                 turn = turn.saturating_add(1);
@@ -1197,8 +1198,8 @@ mod tests {
     /// complet DSD `DEC-30`) : l'état persisté est rendu dans son ordre, sous les trois variantes
     /// de l'historique — `user_message`, `tool_call_summary` (les appels viennent avant la
     /// réponse du même tour), `turn_ended` — `turn` numerote a 1, `outcome` `valid`, `at` l'instant
-    /// de creation de la session (limite `DEC-30`), aucune donnee brute : ni prompt systeme, ni
-    /// contenu de resultat d'outil, ni frontiere de segment.
+    /// de creation de la session (fixture sans instant par message, repli du lot 4 M0b), aucune
+    /// donnee brute : ni prompt systeme, ni contenu de resultat d'outil, ni frontiere de segment.
     #[test]
     fn l_historique_rend_les_trois_variantes_dans_l_ordre_persiste() {
         let state = state_with_history();
@@ -1422,12 +1423,108 @@ mod tests {
         );
     }
 
+    /// Lot 4, case M0b (`./routes.sdd`) : chaque événement porte l'instant de SON message
+    /// (`Message::at()`, `lymaille` 0.5.1), pas celui de la création de la session. Trois instants
+    /// distincts (utilisateur, appel d'outil, réponse finale) rendent trois `at` distincts, dans
+    /// l'ordre ; `ToolCallSummary` prend l'instant de l'assistant qui porte l'appel.
+    #[test]
+    fn chaque_evenement_porte_l_instant_de_son_message() {
+        let mut history = ::lymaille::History::new();
+        history.push(
+            ::lymaille::Message::user("bonjour"),
+            ::lymaille::Timestamp::from_millis(1_730_000_001_000),
+        );
+        history.push(
+            ::lymaille::Message::assistant(
+                "",
+                None,
+                vec![::lymaille::ToolCall::new("call-1", "lookup", json!({}))],
+            ),
+            ::lymaille::Timestamp::from_millis(1_730_000_002_000),
+        );
+        history.push(
+            ::lymaille::Message::tool_result("call-1", "lookup", "contenu", None),
+            ::lymaille::Timestamp::from_millis(1_730_000_003_000),
+        );
+        history.push(
+            ::lymaille::Message::assistant("reponse", None, vec![]),
+            ::lymaille::Timestamp::from_millis(1_730_000_004_000),
+        );
+        let state = state_avec_historique("s-horodate", &history);
+        let json = serde_json::to_value(history_events(&state)).expect("le rendu serialise");
+        assert_eq!(
+            json,
+            json!([
+                {
+                    "session": "s-horodate",
+                    "at": rfc3339_de(1_730_000_001_000),
+                    "kind": { "type": "user_message", "turn": 1, "text": "bonjour" }
+                },
+                {
+                    "session": "s-horodate",
+                    "at": rfc3339_de(1_730_000_002_000),
+                    "kind": {
+                        "type": "tool_call_summary",
+                        "turn": 1,
+                        "tool": "lookup",
+                        "call_id": "call-1",
+                        "has_result": true
+                    }
+                },
+                {
+                    "session": "s-horodate",
+                    "at": rfc3339_de(1_730_000_004_000),
+                    "kind": { "type": "turn_ended", "turn": 1, "outcome": "valid", "response": "reponse" }
+                }
+            ]),
+            "chaque evenement porte l'instant de son message, dans l'ordre"
+        );
+    }
+
+    /// Lot 4, case M0b : un état sans instant (format antérieur à 1.2) rend l'instant de création
+    /// de la session pour tous ses événements — repli, pas une date inventée.
+    #[test]
+    fn un_etat_sans_instant_date_tous_les_evenements_de_la_creation() {
+        let state = state_with_history();
+        let events = history_events(&state);
+        assert_eq!(events.len(), 3, "trois evenements rendus : {events:?}");
+        for event in &events {
+            let json = serde_json::to_value(event).expect("le rendu serialise");
+            assert_eq!(
+                json["at"].as_str(),
+                Some(state_at_rfc3339().as_str()),
+                "sans instant, l'evenement vaut la creation de la session : {json}"
+            );
+        }
+    }
+
+    /// Fixture de l'instant par message : l'historique est bâti par `History::push` (API publique
+    /// de `lymaille` 0.5.1), puis injecté dans le JSON d'état comme `state_history_fixture`.
+    fn state_avec_historique(id: &str, history: &::lymaille::History) -> ::lymaille::SessionState {
+        let state = ::lymaille::SessionState::new(
+            SessionId::new(id).expect("id de fixture"),
+            ::lymaille::AgentRef::new("dev", "empreinte"),
+            "c1",
+            std::collections::BTreeMap::new(),
+            ::lymaille::Timestamp::from_millis(1_730_000_000_000),
+        );
+        let mut value: serde_json::Value =
+            serde_json::from_str(&state.to_json().expect("l'etat se serialise")).expect("JSON d'etat");
+        value["history"] = serde_json::to_value(history).expect("l'historique se serialise");
+        ::lymaille::SessionState::from_json(&value.to_string()).expect("l'etat historise se relit")
+    }
+
+    /// Un instant d'époque (millisecondes) en RFC 3339 UTC, même conversion que le mapping.
+    fn rfc3339_de(millis: i64) -> String {
+        let moment =
+            chrono::DateTime::from_timestamp_millis(millis).expect("un instant d'epoque en portee chrono");
+        moment.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    }
+
     /// L'instant de création de la fixture d'état (`Timestamp::from_millis(1_730_000_000_000)`)
     /// en RFC 3339 UTC, même conversion que le mapping.
     fn state_at_rfc3339() -> String {
-        let moment = chrono::DateTime::from_timestamp_millis(1_730_000_000_000)
-            .expect("un instant d'epoque en portee chrono");
-        moment.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+        rfc3339_de(1_730_000_000_000)
     }
 
     /// `Must` (traduction) : table variante → statut, sans contenu de session dans les textes.
