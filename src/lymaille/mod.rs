@@ -101,6 +101,10 @@ pub(crate) mod mcp_mount;
 /// ré-export `migrations` ci-dessous, assemblé par `crate::migration::Migrator` sous `lymaille`.
 mod migration;
 
+/// Montage commun des modules natifs de Memory d'une session (`src/lymaille/natives.sdd`) :
+/// `memory_session` et `memory_user` avec leurs droits par nature d'agent, `pub(crate)`.
+pub(crate) mod natives;
+
 /// Module Rhai `resources` : lecture seule des `MiryadResource` par les agents, délégation
 /// intégrale à `rest::core` (`src/lymaille/resource_module.sdd`).
 pub mod resource_module;
