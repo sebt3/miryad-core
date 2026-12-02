@@ -23,9 +23,18 @@ use crate::lymaille::identity::caller_of;
 
 /// Noms de modules Rhai réservés par la crate : les modules déjà montés par l'assemblage
 /// (`resources` de `resource_module`, les modules natifs de `lymaille` et de l'inspection des
-/// sessions). Un [`HostModule`] d'hôte ne peut pas les usurper ([`HostModules::register`],
-/// DSD `scripts-hote#FR-1`).
-pub const RESERVED_MODULE_NAMES: &[&str] = &["resources", "result", "contexts", "inspect", "sessions"];
+/// sessions, et les modules de Memory des sessions d'agents, `natives::MEMORY_MODULE_NAMES`). Un
+/// [`HostModule`] d'hôte ne peut pas les usurper ([`HostModules::register`], DSD `scripts-hote#FR-1`,
+/// `memoire-semantique#FR-1`).
+pub const RESERVED_MODULE_NAMES: &[&str] = &[
+    "resources",
+    "result",
+    "contexts",
+    "inspect",
+    "sessions",
+    "memory_session",
+    "memory_user",
+];
 
 /// Politique d'accès d'un [`HostModule`] — énumération fermée (DSD `scripts-hote#OI-1`) : pas de
 /// décision de l'hôte par appel, la politique est relue par l'enrobage central avant chaque appel.
@@ -446,6 +455,30 @@ mod tests {
                 "`{name}` n'est pas un nom de module valide"
             );
         }
+    }
+
+    // ——— Scenario : « les noms de mémoire sont réservés » ———
+    #[test]
+    fn memory_names_are_reserved() {
+        let mut registry = HostModules::default();
+        for name in ["memory_session", "memory_user"] {
+            let module = fixture(name, HostAccess::Authenticated).0;
+            assert!(
+                matches!(&registry.register(module), Err(LymailleError::Config(message))
+                    if message == &format!("host module name reserved or taken: {name}")),
+                "`{name}` est réservé aux modules de Memory"
+            );
+        }
+        assert!(
+            registry.names().is_empty(),
+            "un nom de mémoire refusé n'entre jamais dans le registre"
+        );
+        assert!(
+            crate::lymaille::natives::MEMORY_MODULE_NAMES
+                .iter()
+                .all(|name| RESERVED_MODULE_NAMES.contains(name)),
+            "les noms de mémoire réservés ici sont ceux que monte `natives`"
+        );
     }
 
     // ——— Scenario : « un module réservé à l'admin est refusé après le retrait du groupe » ———
