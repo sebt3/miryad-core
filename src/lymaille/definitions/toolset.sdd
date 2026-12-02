@@ -35,6 +35,10 @@ Must:
   `pub(crate) fn check_toolset(toolset: &lymaille::Toolset) -> lymaille::ToolsetsResult<()>` — les contrôles de l'étape 2 (contrat extractible, gabarits
     de skill compilables, plafond de rendu), **partagés** avec ../store/toolset.sdd : `put_draft` **appelle cette fonction** et propage sa
     variante typée, le hook la convertit en `HookError` depuis son affichage ; le texte rendu est expurgé (jamais le source).
+    **Amendement du 2026-12-02 (`lymaille` 0.5.0, `sebt3/lymaille#24`)** : `check_toolset` refuse aussi un skill nommé `rhai-pad` (le skill
+    intégré de `lymaille`), en `ToolsetsError::InvalidToolset` dont le message nomme la règle (`a skill name is reserved`, même texte que
+    l'assemblage de `lymaille`) — miryad désérialise ses toolsets sans passer par `Toolset::with_skill`, qui seul porte cette règle en amont ;
+    sans ce contrôle, le toolset s'enregistre puis fait échouer tout step `subagent` qui l'assemble (../../workflow/subagent_step.sdd).
   `pub const DEFAULT_RENDER_CAP_CHARS: u64` — plafond de rendu d'un corps ou d'une annexe de skill ; valeur = celle du plafond par défaut
     de `ScratchpadLimits::new()` de `lymaille` (valeur exacte à relire en source à l'implémentation ; l'implémenteur lève un `[?]` si elle
     n'est pas atteignable).
@@ -70,6 +74,9 @@ Tasks:
     Nommage TS arbitré par Sébastien le 2026-11-16 : suffixe `Model` conservé ; le `Model` est exporté sous `<PascalCase(entité)>Model` (déjà livré : `#[ts(rename = "…Model")]` dans ./toolset.rs).
     version amont qui dérive `TS` sur ses définitions. Alors : spec (`Must`, `Scenario` « le `.ts` exporté type la colonne par `Toolset` »), test de contrat (valeur construite par la crate → JSON identique
     à la forme déclarée, JSON de la déclaration accepté par la crate), puis ./toolset.rs.
+  [ ] Lot 4, case M0d — skill réservé refusé à l'écriture (amendement du 2026-12-02) : test d'abord (`Scenario` « un skill nommé rhai-pad est
+    refusé à l'écriture »), puis le contrôle dans `check_toolset` de ./toolset.rs. `put_draft` (../store/toolset.sdd) le reçoit par le partage existant :
+    un test de ce chemin-là aussi. Après M0a.
 
 Done when:
   Les `Scenario` sont verts sous `lymaille` ; la spec est relue et approuvée avant ./toolset.rs.
@@ -113,3 +120,9 @@ Scenario: l'export TypeScript du Model correspond à la sérialisation
   Given un `Model` construit avec toutes ses colonnes, sérialisé en JSON, et l'export TypeScript de ../interactive/event.sdd écrit dans un répertoire temporaire
   When la déclaration `ToolsetModel.ts` est lue
   Then chaque clé du JSON est une propriété de la déclaration avec le type attendu (`string` pour les dates, `number` pour les entiers), sans propriété en plus ; la sérialisation du `Model` n'a pas changé
+
+Scenario: un skill nommé rhai-pad est refusé à l'écriture
+  Given une version de toolset valide portant, en plus d'un skill `deploy`, un skill nommé `rhai-pad` (document désérialisé, sans `with_skill`)
+  When `before_create` est appelé, puis `put_draft` du store avec le même toolset
+  Then les deux refusent : `HookError` « invalid toolset: … » et `ToolsetsError::InvalidToolset`, nommant la règle `a skill name is reserved` ;
+    rien n'est écrit ; le même toolset sans le skill `rhai-pad` est accepté
