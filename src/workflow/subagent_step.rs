@@ -56,9 +56,6 @@ use ::lymaille::InferenceRequest;
 use ::lymaille::InferenceResponse;
 use ::lymaille::McpEnv;
 use ::lymaille::McpRetryPolicy;
-use ::lymaille::MemoryAccess;
-use ::lymaille::MemoryLevel;
-use ::lymaille::MemoryScopes;
 use ::lymaille::ModelSnapshot;
 use ::lymaille::NativeModule;
 use ::lymaille::NullSink;
@@ -92,8 +89,6 @@ use ::lymaille::ToolsetStore as _;
 use ::lymaille::TurnConfig;
 use ::lymaille::TurnRunner;
 use ::lymaille::assemble;
-use ::lymaille::memory_module;
-use ::lymaille::memory_module_read_only;
 use ::lymaille::native_modules;
 use ::lymaille::restore_session;
 use ::lymaille::result_module;
@@ -109,6 +104,7 @@ use crate::lymaille::host::SharedHost;
 use crate::lymaille::identity::{ADMIN_ONLY_MODULES, CallerPrincipal, Identity, check_grants};
 use crate::lymaille::install_crypto_provider;
 use crate::lymaille::mcp_mount::{McpConnectorFactory, MountDeps, RmcpConnectorFactory, mount_role};
+use crate::lymaille::natives::{MEMORY_MODULE_NAMES, MemoryEnv, memory_modules, register_modules};
 use crate::lymaille::resource_module::{ResourceRegistry, resources_module};
 use crate::lymaille::secret::SecretResolver;
 use crate::lymaille::store::LymailleStores;
@@ -585,11 +581,23 @@ fn base_capabilities(host: &ModuleHost<'_>) -> Result<Capabilities, StepError> {
 /// Les modules natifs du run (amendement DEC-32) : la nature `Sub` de `lymaille` les décide —
 /// `native_modules(Sub, sans parent, sans mémoire partagée)` rend `todo`, `memory_session`,
 /// `memory_user` (lecture seule pour un sous-agent) et `result`, jamais une liste portée par la
-/// définition. Chaque module construit ici est enregistré sur le moteur du pad.
+/// définition. `todo` et `result` sont construits ici ; les deux modules de Memory viennent du
+/// montage commun (`natives::memory_modules`). Tous sont rendus dans l'ordre natif, puis
+/// enregistrés sur le moteur du pad par `natives::register_modules`.
 fn native_registrations(
     host: &ModuleHost<'_>,
     collector: &Arc<ResultCollector>,
 ) -> Result<Vec<(&'static str, rhai::Module)>, StepError> {
+    // Les modules de Memory viennent du montage commun (`natives::memory_modules`, amendement
+    // du 2026-12-01 (a)) : leurs stores, portées et droits sont ceux de la nature `Sub`, liés au
+    // `subject` du déclencheur par `host.stores`.
+    let env = MemoryEnv {
+        stores: host.stores,
+        session: host.session_id,
+        sink: host.sink,
+        clock: host.clock,
+    };
+    let mut memory = memory_modules(AgentKind::Sub, &env).map_err(|error| from_lymaille(&error))?;
     let mut registrations: Vec<(&'static str, rhai::Module)> = Vec::new();
     for native in native_modules(AgentKind::Sub, false, false) {
         let module = match &native {
@@ -599,40 +607,15 @@ fn native_registrations(
                 Arc::clone(host.sink),
                 Arc::clone(host.clock),
             ),
-            NativeModule::MemorySession => memory_module(
-                MemoryLevel::Session,
-                Arc::new(host.stores.memories()),
-                MemoryScopes::new(host.trigger, "", host.session_id),
-                Arc::clone(host.sink),
-                Arc::clone(host.clock),
-            ),
-            // La portée `project` de `memory` n'a pas de référence (aucune notion de projet
-            // côté hôte) ; la nature `Sub` ne la nomme pas.
-            NativeModule::MemoryUser(access) => {
-                let scopes = MemoryScopes::new(host.trigger, "", host.session_id);
-                match access {
-                    MemoryAccess::Read => memory_module_read_only(
-                        MemoryLevel::User,
-                        Arc::new(host.stores.memories()),
-                        scopes,
-                        Arc::clone(host.sink),
-                        Arc::clone(host.clock),
-                    ),
-                    MemoryAccess::ReadWrite => memory_module(
-                        MemoryLevel::User,
-                        Arc::new(host.stores.memories()),
-                        scopes,
-                        Arc::clone(host.sink),
-                        Arc::clone(host.clock),
-                    ),
-                    // Accès ajouté par une version mineure de `lymaille` : jamais accordé au
-                    // silence, la nature `Sub` ne le nomme pas.
-                    _ => {
-                        return Err(permanent(
-                            "native module not wired for a sub-agent: memory_user (unknown access)",
-                        ));
-                    }
-                }
+            // Modules de Memory : pris dans le montage commun, à leur place dans l'ordre natif.
+            NativeModule::MemorySession | NativeModule::MemoryUser(_) => {
+                let name = native.name();
+                let index = memory
+                    .iter()
+                    .position(|(known, _)| *known == name)
+                    .ok_or_else(|| permanent(format!("native module not wired for a sub-agent: {name}")))?;
+                registrations.push(memory.remove(index));
+                continue;
             }
             NativeModule::Result => result_module(Arc::clone(collector)),
             // Modules des autres natures (`delegate`, `session`, configuration) : la nature
@@ -786,23 +769,17 @@ fn assemble_and_engine(
             .map_err(|error| permanent(format!("agent run failed: {error}")))?,
     );
     // Étape 9 : `builder(limits, presentation)` puis les enregistrements des modules natifs de
-    // la nature `Sub` — la seule canal ouvert à l'hôte depuis `lymaille` 0.4.0
+    // la nature `Sub` — le seul canal ouvert à l'hôte depuis `lymaille` 0.4.0
     // (`Presentation::with_module` est `pub(crate)` : seul `assemble` présente ; le module
     // `result` du collecteur entre donc par ce canal, origine `Host` au catalogue, comme la
     // registration de configuration de `../lymaille/interactive/assemble.rs`). Un toolset ne
     // peut porter l'un de ces noms natifs : `assemble` le refuse déjà.
-    let mut builder = ScratchpadEngine::builder(limits, assembled.into_presentation());
-    // Le `#[allow]` couvre la fermeture de `with_registration` : la signature imposée par
-    // `lymaille` 0.4.0 est `FnOnce(&mut RhaiEngine) -> ScratchpadResult<()>`, l'erreur de 128 octets
-    // est amont (`src/workflow/subagent_step.sdd`, Must étape 9).
-    #[allow(clippy::result_large_err)]
-    for (name, module) in native_registrations(host, &collector)? {
-        let shared = rhai::Shared::new(module);
-        builder = builder.with_registration(move |engine| {
-            let _registered = engine.register_static_module(name, shared);
-            Ok(())
-        });
-    }
+    // L'enregistrement passe par `natives::register_modules` (le `#[allow]` de l'erreur amont y
+    // est porté une seule fois, `src/workflow/subagent_step.sdd`, Must étape 9).
+    let builder = register_modules(
+        ScratchpadEngine::builder(limits, assembled.into_presentation()),
+        native_registrations(host, &collector)?,
+    );
     let engine = Arc::new(
         builder
             .build()
@@ -980,6 +957,9 @@ async fn prepare_run(
             .iter()
             .map(|native| (*native.name()).to_owned()),
     );
+    // Amendement du 2026-12-01 (b) : les modules de Memory sont réservés explicitement, en plus
+    // de la table native ci-dessus.
+    taken_names.extend(MEMORY_MODULE_NAMES.iter().map(|name| (*name).to_owned()));
     let taken: Vec<&str> = taken_names.iter().map(String::as_str).collect();
     let mounted =
         mount_context_roles(step, resolved, context.as_ref(), session_id, sink, clock, &taken).await?;
@@ -1122,6 +1102,9 @@ mod tests {
     use crate::users::membership::sync_group_memberships;
     use crate::users::resolve_user;
     use ::lymaille::ErrorClass;
+    use ::lymaille::Memory;
+    use ::lymaille::MemoryScope;
+    use ::lymaille::MemoryStore as _;
     use ::lymaille::Message;
     use ::lymaille::ModelProfile;
     use ::lymaille::ProviderLevel;
@@ -2990,6 +2973,173 @@ mod tests {
                 .message
                 .contains("mcp role name collides with a module: result"),
             "message fixe de la collision : {collision_result}"
+        );
+
+        assert!(spy.montes().is_empty(), "aucun connecteur créé");
+        assert!(
+            provider.requests().is_empty(),
+            "aucune requête d'inférence, aucun tour"
+        );
+    }
+
+    // ── Scenario: un sous-agent lit la mémoire utilisateur sans pouvoir l'écrire ─────────────
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn un_sous_agent_lit_la_memoire_utilisateur_sans_pouvoir_lecrire() {
+        let db = test_db().await;
+        user(&db, "alice", false).await;
+        user(&db, "root", true).await;
+        wire_catalog(&db).await;
+        put_catalog_agent(&db, &sub_agent("G_sub", "tu rends un verdict")).await;
+        let memoire =
+            Memory::new("profil", "titre", "corps-utilisateur").expect("la Memory de fixture est valide");
+        LymailleStores::new(db.clone(), "alice")
+            .memories()
+            .put(&MemoryScope::user("alice"), &memoire)
+            .await
+            .expect("la Memory utilisateur d'alice est écrite");
+        // L'écriture utilisateur échoue dans le script (`try`/`catch`) : le sous-agent en lit le
+        // message, sans que le run s'arrête. La lecture utilisateur et l'écriture/relecture de
+        // session réussissent. Le verdict porte, dans l'ordre : la lecture utilisateur, la relecture
+        // de session, puis le message attrapé.
+        let script = r#"
+            let erreur = "aucune";
+            try { memory_user::create("intrus", "titre", "corps-intrus"); } catch (err) { erreur = err.to_string(); }
+            memory_session::create("notes", "titre", "corps-session");
+            let relue = memory_session::read("notes").body;
+            result::submit(#{ verdict: memory_user::read("profil").body + " | " + relue + " | " + erreur })
+        "#;
+        let provider = Arc::new(ScriptedProvider::new(vec![Ok(pad_call(script))]));
+        let step = step_with(db.clone(), Arc::new(ScriptFactory(Arc::clone(&provider))));
+        let run = run_info("t-memoire-sub", "s1", Some("alice"));
+
+        let output = step
+            .run(&run, config("G_sub", "lis ton profil"), HashMap::new())
+            .await
+            .expect("le sous-agent lit, écrit et relit sa mémoire et soumet sa sortie");
+
+        let verdict = output
+            .get("verdict")
+            .and_then(serde_json::Value::as_str)
+            .expect("la sortie porte le verdict texte");
+        let parties: Vec<&str> = verdict.splitn(3, " | ").collect();
+        assert_eq!(parties.len(), 3, "verdict en trois parties : {verdict}");
+        assert_eq!(parties[0], "corps-utilisateur", "la lecture utilisateur réussit");
+        assert_eq!(
+            parties[1], "corps-session",
+            "la création et la relecture de session réussissent"
+        );
+        assert!(
+            parties[2].to_lowercase().contains("function not found"),
+            "l'écriture utilisateur échoue parce que la fonction n'existe pas : {}",
+            parties[2]
+        );
+
+        let session = SessionId::new(session_name(&run)).expect("le nom de session est valide");
+        let stores = LymailleStores::new(db.clone(), "alice");
+        let notes = stores
+            .memories()
+            .get(&MemoryScope::session(&session), "notes")
+            .await
+            .expect("la Memory de session se lit");
+        assert_eq!(
+            notes.map(|memory| memory.body().to_owned()),
+            Some("corps-session".to_owned()),
+            "la Memory de session est au store, sous la portée de session du run"
+        );
+        let intrus = stores
+            .memories()
+            .get(&MemoryScope::user("alice"), "intrus")
+            .await
+            .expect("la lecture du store réussit");
+        assert!(intrus.is_none(), "aucune Memory utilisateur n'est écrite");
+    }
+
+    // ── Non-régression (M6) : le module todo, enregistré par le montage commun, répond ───────────────────
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn un_sous_agent_utilise_le_module_todo() {
+        let db = test_db().await;
+        user(&db, "alice", false).await;
+        user(&db, "root", true).await;
+        wire_catalog(&db).await;
+        put_catalog_agent(&db, &sub_agent("G_sub", "tu rends un verdict")).await;
+        let script = r#"
+            let id = todo::add("preparer le rapport");
+            todo::set_status(id, "done");
+            result::submit(#{ verdict: "todo-" + todo::get(id).status })
+        "#;
+        let provider = Arc::new(ScriptedProvider::new(vec![Ok(pad_call(script))]));
+        let step = step_with(db.clone(), Arc::new(ScriptFactory(Arc::clone(&provider))));
+
+        let output = step
+            .run(
+                &run_info("t-todo-sub", "s1", Some("alice")),
+                config("G_sub", "planifie"),
+                HashMap::new(),
+            )
+            .await
+            .expect("le sous-agent appelle le module todo et soumet sa sortie");
+
+        assert_eq!(output, json!({ "verdict": "todo-done" }));
+    }
+
+    // ── Scenario: un rôle MCP au nom d'un module de mémoire échoue le step ──────────────────
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn un_role_mcp_au_nom_dun_module_de_memoire_echoue_le_step() {
+        let db = test_db().await;
+        user(&db, "alice", false).await;
+        user(&db, "bob", false).await;
+        user(&db, "root", true).await;
+        wire_catalog(&db).await;
+        put_catalog_agent(&db, &sub_agent("G_sub", "tu rends un verdict")).await;
+        inserer_serveur_statique(&db, "srv_stat").await;
+        lier_contexte(&db, "alice", &[("memory_session", "srv_stat")]).await;
+        lier_contexte(&db, "bob", &[("memory_user", "srv_stat")]).await;
+        let spy = Arc::new(SpyMcp::default());
+        let mcp: Arc<dyn McpConnectorFactory> = spy.clone();
+        let provider = Arc::new(ScriptedProvider::new(Vec::new()));
+        let step = step_with_seams(
+            db.clone(),
+            Arc::new(ScriptFactory(Arc::clone(&provider))),
+            None,
+            mcp,
+        );
+
+        let collision_session = step
+            .run(
+                &run_info("t-memoire-session", "s1", Some("alice")),
+                config("G_sub", "inspecter"),
+                HashMap::new(),
+            )
+            .await
+            .expect_err("un rôle `memory_session` face au module de mémoire du run échoue le step");
+        assert!(
+            !collision_session.retryable,
+            "non retryable : {collision_session}"
+        );
+        assert!(
+            collision_session
+                .message
+                .contains("mcp role name collides with a module: memory_session"),
+            "message fixe de la collision : {collision_session}"
+        );
+
+        let collision_user = step
+            .run(
+                &run_info("t-memoire-user", "s1", Some("bob")),
+                config("G_sub", "inspecter"),
+                HashMap::new(),
+            )
+            .await
+            .expect_err("un rôle `memory_user` face au module de mémoire du run échoue le step");
+        assert!(!collision_user.retryable, "non retryable : {collision_user}");
+        assert!(
+            collision_user
+                .message
+                .contains("mcp role name collides with a module: memory_user"),
+            "message fixe de la collision : {collision_user}"
         );
 
         assert!(spy.montes().is_empty(), "aucun connecteur créé");
