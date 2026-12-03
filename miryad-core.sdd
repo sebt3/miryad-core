@@ -396,7 +396,7 @@ Tasks:
       --each-feature` 18 passes rc 0, `cargo fmt --check`, quinze contrôles `cargo tree`
       conformes, `specdd lint` 0/0 sur 213 specs ; `banc_pg` 32 passés, 0 échec). La preuve
       CI du job `banc-pg` ne viendra qu'au premier push.
-  [ ] Lot 4, `memoire-semantique`, montage (DSD `miryad-core/memoire-semantique`, arbitré le 2026-12-01) — une case à la fois, dans cet ordre, mêmes
+  [x] Lot 4, `memoire-semantique`, montage (DSD `miryad-core/memoire-semantique`, arbitré le 2026-12-01) — une case à la fois, dans cet ordre, mêmes
     règles de vérification que le lot 3, un commit par case ; treize cases. Clôture : batterie complète de ./tooling.sdd.
       M0a [x] ./src/lymaille/mod.sdd (montée `lymaille` 0.5.0) · M0b [x] ./src/lymaille/http/routes.sdd (dates des messages) · M0c [x]
         ./src/lymaille/interactive/assemble.sdd (liaisons de rôles, avec ./src/workflow/subagent_step.rs) · M0d [x]
@@ -409,6 +409,13 @@ Tasks:
         à `lymaille` 0.5.0 (sessions reprises au contexte courant, dates des messages, toolset à skill `rhai-pad` omis) ; README au même patron.
         Fait le 2026-12-03 (Claude, rédaction directe) : entrée 0.5.0 du CHANGELOG (lymaille 0.5.2 au lieu de 0.5.0, ruptures, ajouts,
         corrections et limites connues du lot 4) et ligne `lymaille` du README ; vérifiés par la batterie de clôture du lot.
+      Validé le 2026-12-03 (validator, clôture du lot 4, batterie complète de ./tooling.sdd : `cargo fmt --check` ; tests socle 192,
+        défaut 631, vanyline 2172, complet 2231 passés, 0 échec ; clippy --all-targets -D warnings rc 0 sur les quatre profils ;
+        `cargo hack --each-feature` 18 passes rc 0 ; quinze contrôles `cargo tree` conformes (socle compris, arête oauth2 → base64
+        0.22.1) ; `specdd lint` 0/0 sur 214 specs ; banc PostgreSQL miryad-pgvector selon le job `banc-pg` : 11 filtres, 74 passés,
+        0 échec ; purge 10/10 et memory 3/3 sous PostgreSQL ; M9 vérifiée contre le diff du lot. Hors lot : 19 échecs de
+        `lymaille::store` sous PostgreSQL, antérieurs au lot — 18 helpers de test non portables, un défaut de production int4/i64
+        dans ./src/lymaille/store/session_index.rs, à arbitrer.)
     Suivent avant la tâche R, specs à écrire : la recherche sémantique (second lot de la Solution), le lot « assemblage » (rendu du prompt système
     et compaction, DSD `miryad-core/lymaille` `OI-17`, `OI-18`).
   [ ] R — Release 0.5.0 (arbitré le 2026-11-23) : **dernière tâche**, après toutes les cases `[ ]` énumérées ici — `on_failure` (./src/workflow/definition.sdd, ./src/workflow/client.sdd, ./src/workflow/interpreter.sdd, ./src/workflow/mod.sdd, puis le cas de ./src/workflow/subworkflow.sdd), les Solutions neuves `dashboards` (lot 1, specs de `./src/dashboards/`, ./src/migration/mod.sdd, ./src/lib.sdd, ./tooling.sdd), `events` et `triggers` (lot 1, specs de `./src/events/`, `./src/triggers/`, `./src/workflow/periodic.sdd`, amendements de `./src/workflow/client.sdd`, `./src/workflow/mod.sdd`, `./src/users/user.sdd`, `./src/lymaille/identity.sdd`), `notifications`, `feeds` et `embedding` (lots suivants, DSD `miryad-core` `DEC-2`), le test de `auth` (./src/auth/mod.sdd), les verrous (./src/lymaille/chat/bridge.sdd, ./src/lymaille/identity.sdd), les scénarios d'omission (./src/lymaille/interactive/assemble.sdd), J2 (./src/matrix/client.sdd), les deux cases I8 (./src/lymaille/interactive/pg_relay.sdd, ./src/workflow/predicate.sdd). `CHANGELOG.md` (entrée 0.5.0 : ajouter `on_failure` en rupture — `StepDefinition` gagne un champ — ; L1 reportée après la 0.5.0, les relais `prometheus`/`loki`/`feeds` restent en Limites connues ; relire l'entrée 0.4.1 rétroactive) ; `Cargo.toml`/`Cargo.lock` à `0.5.0` ; batterie complète (vingt-quatre combinaisons) ; `specdd lint` ; `cargo clean`. **Pas de tag ni de push sans demande explicite du développeur principal.**
