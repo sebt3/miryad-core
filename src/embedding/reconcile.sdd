@@ -19,6 +19,7 @@ Exposes:
   `pub(crate) fn needs_work_sql(...)` — le prédicat « à traiter », une seule écriture, repris par ./search.sdd pour son compte (signature libre, paramètres liés).
 
 Must:
+  **Amendement du 2026-12-03 (lot 7, DSD `embedding` `DEC-14`, `memoire-semantique#OI-12`)** : `pub(crate) async fn reconcile_scope(service: &EmbeddingService, table: &str, condition: Condition, max_rows: u64) -> Result<ReconcileReport, EmbeddingFailure>` exécute le corps de `reconcile` sur la **seule** cible `table`, la réservation restreinte à `condition` et à au plus `max_rows` lignes, en **un** lot ; mêmes bail, écriture conditionnée et espacement. Sans fournisseur : rapport nul, aucune requête. Cible non enregistrée : `InvalidDeclaration("not_registered")`.
   Sans fournisseur : rapport nul, **aucune requête**.
   Prédicat « à traiter » d'une ligne, modèle `m` et dimension `d` courants : `embedding_stale OR embedding_model IS DISTINCT FROM m OR (embedding IS NOT NULL AND vector_dims(embedding) <> d)`.
   Pour chaque cible, par table croissante, au plus `max_batches_per_run` lots ; passer à la suivante dès qu'une réservation ne rend rien.
@@ -82,6 +83,7 @@ Tasks:
       scénario neuf asserté en entier, appels compris ; `banc_pg` 32 passés, 0 échec ; deux
       mutations rouges (lignes restantes non espacées, run non arrêté) ; ./reconcile.rs de
       production inchangé.
+  [ ] Lot 7, case S1 (`DEC-14`) : tests d'abord (`Scenario` « la réconciliation d'une portée ne touche qu'elle »), puis `reconcile_scope` dans ./reconcile.rs.
 
 Done when:
   Les `Scenario` sont verts sur `embedding` et `--all-features`, banc joué.
@@ -140,3 +142,8 @@ Scenario: une troncature se signale sans le texte
   Given un fournisseur qui tronque un texte contenant `secret`
   When un run a lieu
   Then `truncated` 1, une trace portant la table et l'identifiant, jamais `secret`
+
+Scenario: la réconciliation d'une portée ne touche qu'elle
+  Given une cible de test et des lignes à traiter dans deux portées, trois dans la première
+  When `reconcile_scope` est appelée sur la première avec `max_rows` 2
+  Then deux lignes de la première sont vectorisées, la troisième et celles de l'autre portée restent à traiter

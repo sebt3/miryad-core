@@ -1,0 +1,58 @@
+Spec: vector_migration — colonnes d'embedding des Memory (`m20261204_000001_add_lymaille_memory_embedding`)
+
+Platform: Rust/miryad-core/lib — sea-orm-migration ; features `lymaille` **et** `embedding`
+
+Purpose:
+  Rendre la table des Memory vectorisable (DSD `miryad-core/memoire-semantique`, `FR-3`, `DEC-3` précisé le 2026-12-03) par **une** migration de
+    plus, sur le modèle des entrées de flux (/src/feeds/vector_migration.sdd), sans réécrire les migrations de `lymaille`. Contrat de schéma
+    immuable une fois livré. Fichier neuf.
+
+Owns:
+  ./vector_migration.rs
+
+Can modify:
+  ../migration.rs — l'entrée de la liste des migrations du module, sous `#[cfg(feature = "embedding")]`, en fin de liste ; ../mod.rs — déclaration
+    du module seulement.
+
+References:
+  /dsd/miryad-core/memoire-semantique.md — `DEC-3` ; /src/embedding/migration.sdd — `add_embedding_columns`, `drop_embedding_columns` ;
+    /src/feeds/vector_migration.sdd (précédent) ; ../migration.sdd
+
+Must:
+  Exactement une migration, `m20261204_000001_add_lymaille_memory_embedding`, ajoutée **en fin** de la liste des migrations du module `lymaille`.
+  Base **non PostgreSQL** : `up` et `down` ne font rien et réussissent (la recherche exige PostgreSQL ; SQLite reste applicable).
+  PostgreSQL, `up`, dans cet ordre :
+    1. `ALTER TABLE miryad_lymaille_memories ALTER COLUMN memory TYPE jsonb USING memory::jsonb` — `json` n'a pas d'opérateur d'égalité, que le
+      déclencheur de `add_embedding_columns` exige (`IS DISTINCT FROM`) ;
+    2. `ALTER TABLE miryad_lymaille_memories ADD COLUMN vector_id BIGSERIAL UNIQUE` — clé entière de la réconciliation ; la clé composite reste
+      la clé primaire ;
+    3. `add_embedding_columns(db, "miryad_lymaille_memories", &["memory"])`.
+  `down`, ordre inverse : `drop_embedding_columns`, retrait de `vector_id`, retour de `memory` en `json`.
+  Une extension `vector` indisponible fait échouer `up` par `MRD-EMBEDDING-004`, comme pour les entrées de flux.
+  Le store `SeaMemoryStore` (./memory.sdd) n'est pas modifié : `jsonb` se lit et s'écrit comme `json`.
+
+Must not:
+  Modifier une migration existante ; toucher une autre table ; créer l'extension autrement que par `add_embedding_columns`.
+
+Raises:
+  `DbErr` ; `MRD-EMBEDDING-004` (extension indisponible).
+
+Depends on:
+  /src/embedding/migration.sdd, @sea_orm_migration.
+
+Tasks:
+  [ ] Lot 7, case S2 : tests d'abord (`Scenario` ci-dessous ; PostgreSQL par le banc, `banc_pg`), puis ./vector_migration.rs et l'entrée de liste.
+
+Done when:
+  Les `Scenario` sont verts sur SQLite et sous le banc PostgreSQL.
+
+Scenario: la table devient vectorisable sous PostgreSQL
+  Given une base PostgreSQL migrée jusqu'aux migrations de `lymaille`, une Memory déjà écrite
+  When la migration est appliquée, puis la Memory modifiée
+  Then `vector_id` est renseigné et unique, les colonnes d'embedding existent, la Memory est marquée à revectoriser après la modification, et le
+    store la relit à l'identique
+
+Scenario: sans PostgreSQL rien ne change
+  Given une base SQLite migrée
+  When la migration est appliquée puis défaite
+  Then les deux réussissent sans modifier le schéma

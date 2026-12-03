@@ -33,6 +33,7 @@ Exposes:
       -> Result<Arc<SkillTool>, LymailleError>`.
 
 Must:
+  **Amendement du 2026-12-03 (lot 7, DSD `memoire-semantique` `FR-3` à `FR-6`)**, sous `lymaille` **et** `embedding` : `MemoryEnv` gagne `embedding: Option<&'a EmbeddingService>` ; avec un service dont la cible des Memory est enregistrée (../lymaille/store/vector.sdd), `memory_modules` pose sur chaque niveau monté `MemoryScopes::with_index(niveau, SemanticIndex::new(MemoryIndex(subject, niveau, référence)))` (./semantic.sdd) ; `SessionSkills::into_tool` reçoit le même service facultatif et pose `with_semantic_index(SkillIndex(skills retenus))`. Sans service ou sans la feature : comportement inchangé (erreur d'index absent de `lymaille`).
   **Amendement du 2026-12-03 (lot 6, DSD `lymaille` `OI-17`)** : `SessionSkills::session_meta(&self, agent: &str, started_at: Timestamp) -> Result<SessionMeta, LymailleError>` rend la métadonnée que `into_tool` construisait (agent, début RFC 3339 UTC à la seconde, toolsets présentés, skills retenus, aucun sous-agent ; `session start out of range` hors bornes) ; `into_tool` l'utilise, de sorte que le prompt système et l'outil `skill` voient **la même** métadonnée. Comportement de `into_tool` inchangé.
   `memory_modules` : prend de `native_modules(kind, false, false)` les seules entrées `MemorySession` et `MemoryUser`, dans l'ordre de la table, et rend
     pour chacune son nom (`NativeModule::name`) et son module, sur `env.stores.memories()` et les portées
@@ -74,6 +75,7 @@ Tasks:
   [x] Lot 6, case A1 (assemblage, DSD `lymaille` `OI-17`) : test d'abord (`Scenario` « la métadonnée du prompt est celle de l'outil skill »), puis
     `SessionSkills::session_meta` dans ./natives.rs, `into_tool` réécrit dessus ; les tests de M2 restent verts.
     Validé le 2026-12-03 (validator PASS : session_meta rend agent, début RFC 3339, toolsets présentés et skills sans rhai-pad, aucun sous-agent ; into_tool réécrit dessus, tests de M2 verts ; Scenario asserté (égalité prompt/outil) ; mutation agent différent dans into_tool rouge ; fmt, test + clippy complet/defaut, vanyline et clippy lymaille seule verts.)
+  [ ] Lot 7, case S6 : tests d'abord (`Scenario` « avec un service, la mémoire et les skills se cherchent ; sans, l'index est absent »), puis l'amendement dans ./natives.rs. Après ./semantic.sdd (S4, S5).
 
 Done when:
   Les `Scenario` sont verts sous `lymaille` ; la spec est relue et approuvée avant ./natives.rs.
@@ -104,3 +106,8 @@ Scenario: la métadonnée du prompt est celle de l'outil skill
   Given des skills collectés pour l'agent `main`, démarrés le 2026-12-01 à 10:00:00 UTC
   When `session_meta("main", début)` est rendu par un gabarit qui cite l'agent, le début, les toolsets et les skills, et que l'outil construit par `into_tool` rend un skill qui cite les mêmes champs
   Then les deux rendus portent les mêmes valeurs
+
+Scenario: avec un service, la mémoire et les skills se cherchent ; sans, l'index est absent
+  Given les modules et l'outil montés une fois avec un service d'embedding (fournisseur de test, cible enregistrée), une fois sans
+  When un script appelle `memory_user::search("…", 3)` et l'outil `skill` reçoit une `query`
+  Then avec le service, les deux répondent ; sans, les deux rendent l'erreur d'index absent de `lymaille`

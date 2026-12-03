@@ -33,6 +33,7 @@ References:
     `ScratchpadEngine::builder`, `RigConfig`/`RigProvider`, `CancelHandle`, `SessionState` — API à relire en source (`[?]`)
 
 Must:
+  **Amendement du 2026-12-03 (lot 7, DSD `memoire-semantique`)**, sous `embedding` : `SubagentDeps` gagne `pub embedding: Option<EmbeddingService>` (rupture du littéral, notée au CHANGELOG) ; il est passé à `MemoryEnv` et à `SessionSkills::into_tool` (../natives.sdd ou ../lymaille/natives.sdd).
   **Amendement du 2026-12-03 (lot 6 « assemblage », DSD `lymaille` `OI-17`, `OI-18`)** : mêmes points (a) et (b) que ../lymaille/interactive/assemble.sdd — prompt rendu avec `SessionSkills::session_meta(identifiant de l'agent, state.created_at())` puis masqué par le redactor du step (clé du fournisseur), échec de rendu en `StepError` non retryable au texte fixe `system prompt template invalid` (le détail de `lymaille`, qui peut citer des lignes du gabarit, part seulement dans un `tracing::warn!`) ; compaction par `ProviderSummarizer` sur le fournisseur et le profil du step, rejeu du profil ; `NoSummarizer` disparaît.
   `SubagentStep` — struct `pub`. `pub struct SubagentDeps { pub db: DatabaseConnection, pub secrets: Arc<dyn SecretResolver>, pub readers:
     Arc<ResourceReaders>, pub host: Option<SharedHost> }` (les dépendances que l'application fournit ; `host` : amendement DEC-27, `None` par défaut). `pub fn new(deps: SubagentDeps) -> Self`.
@@ -198,6 +199,7 @@ Tasks:
   [ ] Lot 6, case A4 (prompt rendu et compaction du sous-agent, DSD `lymaille` `OI-17`, `OI-18`) : tests d'abord (`Scenario` « le sous-agent
     reçoit son prompt rendu », « un gabarit invalide échoue le step sans tour »), puis les deux points dans ./subagent_step.rs. Après
     ../lymaille/natives.sdd (A1).
+  [ ] Lot 7, case S7 (portée par ../lymaille/interactive/assemble.sdd) : champ `embedding` de `SubagentDeps` passé au montage commun.
 
   [ ] Modules amont `prometheus`, `loki` et `feeds` (arbitré le 2026-11-23, DSD `lymaille` `DEC-34`) : `SubagentDeps` gagne un champ `pub upstream: Arc<UpstreamModules>` (`Default` : aucun client) ; le registre du step devient `Capabilities::compiled()` + **`upstream.apply(…)`** + `resources` + rôles MCP (mêmes ordre et garde de collision que ./../lymaille/interactive/assemble.sdd) ; la liste `admin_only` lue par `check_grants` (aujourd'hui `&'static [&'static str]`) devient `ADMIN_ONLY_MODULES` ∪ `upstream.reserved_names()` (un `Vec`, la couture `#[cfg(test)] with_admin_only` suit). Test d'abord (un seul `Scenario` ci-dessous), puis ./subagent_step.rs. Après ./../lymaille/upstream.sdd, même branche `feat/upstream`. Fichier : ./subagent_step.rs.
   [x] Lot 4, case M6 : montage commun de la mémoire — tests d'abord (`Scenario` « un sous-agent lit la mémoire utilisateur sans pouvoir l'écrire »,

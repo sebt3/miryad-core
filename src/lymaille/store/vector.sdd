@@ -1,0 +1,53 @@
+Spec: vector — les Memory décrites au moteur d'embedding
+
+Platform: Rust/miryad-core/lib — features `lymaille` **et** `embedding`
+
+Purpose:
+  Décrire la table des Memory au service d'embedding (DSD `miryad-core/memoire-semantique`, `FR-3`, `DEC-3`) : quelle table, quelle clé, quel
+    texte ; sur le modèle de /src/feeds/vector.sdd. Fichier neuf.
+
+Owns:
+  ./vector.rs
+
+Can modify:
+  ./mod.rs — déclaration du module et ré-export de `register_lymaille_memories` seulement.
+
+References:
+  /src/embedding/target.sdd — `Target` ; /src/embedding/config.sdd — `register_target` ; ./vector_migration.sdd ; ./memory.sdd ;
+    `lymaille::memory_embedding_text` (0.5.2)
+
+Exposes:
+  `pub fn register_lymaille_memories(service: EmbeddingService) -> Result<EmbeddingService, EmbeddingError>`.
+  `pub(crate) struct MemoryTarget` — `impl Target`.
+  `pub(crate) const MEMORIES_TABLE: &str = "miryad_lymaille_memories";`
+
+Must:
+  Cible : table `miryad_lymaille_memories`, clé `vector_id` (`i64`), colonne source `memory`.
+  Texte d'une Memory : `lymaille::memory_embedding_text` sur la `Memory` désérialisée de la colonne `memory` ; une ligne illisible est omise
+    (tracée sans contenu).
+  `register_lymaille_memories` enregistrée deux fois : `InvalidDeclaration("table_registered")`.
+
+Must not:
+  Écrire ; tracer un texte ; lire hors de la table.
+
+Raises:
+  `EmbeddingError::InvalidDeclaration`.
+
+Depends on:
+  /src/embedding/target.sdd, /src/embedding/config.sdd, ./memory.sdd, `lymaille`.
+
+Tasks:
+  [ ] Lot 7, case S3 : tests d'abord (`Scenario` ci-dessous, SQLite avec une table de test portant `vector_id`), puis ./vector.rs.
+
+Done when:
+  Les `Scenario` sont verts.
+
+Scenario: le texte d'une Memory est celui de lymaille
+  Given deux Memory écrites par le store, de `vector_id` 1 et 2, et un identifiant 3 absent
+  When `texts` est appelé avec 1, 2 et 3
+  Then il rend les deux textes de `memory_embedding_text`, et rien pour 3
+
+Scenario: une seconde déclaration est refusée
+  Given un service où les Memory sont déjà enregistrées
+  When `register_lymaille_memories` est rappelée
+  Then l'erreur est `InvalidDeclaration("table_registered")`

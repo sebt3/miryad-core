@@ -21,6 +21,7 @@ References:
   `lymaille::{ScratchpadEngine, EngineBuilder, assemble, TurnRunner, TurnConfig, config_registration, ConfigStores, ConfigEnv, InspectionSlot}`
 
 Must:
+  **Amendement du 2026-12-03 (lot 7, DSD `memoire-semantique`)**, sous `embedding` : `AssembleDeps` gagne `pub embedding: Option<EmbeddingService>` (rupture du littéral, notée au CHANGELOG) ; il est passé à `MemoryEnv` et à `SessionSkills::into_tool` (../natives.sdd ou ../lymaille/natives.sdd).
   **Amendement du 2026-12-03 (lot 6 « assemblage », DSD `lymaille` `OI-17`, `OI-18`)** :
     (a) prompt système : le `SegmentContext` porte `redactor.redact(render_prompt(gabarit de la définition, contexte résolu, session_meta))`, où
       `session_meta` vient de `SessionSkills::session_meta(identifiant de l'agent, state.created_at())` (../natives.sdd) et le `redactor` est
@@ -111,6 +112,7 @@ Tasks:
     Validé le 2026-12-03 (validator PASS : SegmentContext porte redact(render_prompt(gabarit, contexte de la portée, session_meta(definition.id(), state.created_at()))), redactor de session, rendu à chaque assemblage (ouverture et reprise) ; échec → InvalidDefinition("system prompt template invalid") fixe, warn! avec l'agent et le message de lymaille seulement ; 4 tests ; mutations agent différent, redactor vide, début = horloge, erreur dynamique, rendu non masqué et contexte vide toutes rouges ; batterie de case verte. Effets de bord relevés : aucun contrôle du gabarit à l'écriture d'un agent ; `open` n'assemble pas, un échec d'assemblage au premier tour n'est que tracé.)
   [ ] Lot 6, case A3 (compaction, DSD `lymaille` `OI-18`) : test d'abord (`Scenario` « une session au seuil de contexte compacte et continue »),
     puis le point (b) dans ./assemble.rs. Après A2.
+  [ ] Lot 7, case S7 (avec ../../workflow/subagent_step.sdd) : test d'abord (une session et un sous-agent montés avec un service cherchent une Memory écrite dans la même session, sous le banc PostgreSQL), puis le champ et son passage dans ./assemble.rs et ../../workflow/subagent_step.rs. Après ../natives.sdd (S6).
 
   [x] Amendement du 2026-11-11 (étape 4 ter, arbitrage du développeur principal : « oui, tâche 1 ») : test d'abord (`Scenario` « un rôle du nom d'un module d'hôte monté est refusé »), puis ./assemble.rs ; ne passe à `[x]` qu'avec le `validator` en vert.
     Validé 2026-11-12 (validator PASS : `taken` = modules de base + intersection définition ∩ registre (exactement ce que l'étape 5 monte, parité avec ./script_runner.rs vérifiée), garde avant tout montage, collision fatale même pour un rôle optionnel ; test `un_role_du_nom_dun_module_hote_monte_est_refuse` (rouge d'abord prouvé), batteries ciblées `lymaille` et `workflow,lymaille` vertes, clippy `-D warnings` et `fmt` verts ; le `[?]` ligne 69 n'est pas aggravé).
