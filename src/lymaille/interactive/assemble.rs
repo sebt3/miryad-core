@@ -3824,6 +3824,54 @@ mod tests {
         wire_catalog(&db).await;
         let alice = compte(&db, "alice", false).await;
         put_agent(&db, &alice, &agent_avec_prompt("dev", prompt)).await;
+        refuser_l_ouverture(db, alice).await
+    }
+
+    /// Gabarit mal formé : `put_agent` le refuse à l'écriture (`store/catalog.sdd`), donc la ligne
+    /// est posée par une insertion brute de test ; le refus visé est celui de l'ouverture.
+    async fn refus_du_gabarit_mal_forme(prompt: &str) -> LymailleError {
+        let db = db_test().await;
+        wire_catalog(&db).await;
+        let alice = compte(&db, "alice", false).await;
+        inserer_agent_brut(&db, alice.user_id, &agent_avec_prompt("dev", prompt)).await;
+        refuser_l_ouverture(db, alice).await
+    }
+
+    /// Insertion brute d'une définition privée, sans aucun contrôle d'écriture (fixture de test).
+    async fn inserer_agent_brut(db: &DatabaseConnection, owner_id: i32, definition: &AgentDefinition) {
+        let value = serde_json::to_value(definition).expect("la définition se sérialise");
+        let kind = serde_json::to_value(definition.kind())
+            .expect("la nature se sérialise")
+            .as_str()
+            .expect("la nature est un texte")
+            .to_owned();
+        let mut insert = sea_orm::sea_query::Query::insert();
+        insert
+            .into_table(sea_orm::sea_query::Alias::new("miryad_lymaille_agents"))
+            .columns([
+                sea_orm::sea_query::Alias::new("owner_id"),
+                sea_orm::sea_query::Alias::new("agent_id"),
+                sea_orm::sea_query::Alias::new("kind"),
+                sea_orm::sea_query::Alias::new("profile"),
+                sea_orm::sea_query::Alias::new("definition"),
+                sea_orm::sea_query::Alias::new("created_at"),
+            ])
+            .values(vec![
+                sea_orm::sea_query::Expr::val(owner_id),
+                sea_orm::sea_query::Expr::val(definition.id().to_owned()),
+                sea_orm::sea_query::Expr::val(kind),
+                sea_orm::sea_query::Expr::val(definition.profile().unwrap_or_default().to_owned()),
+                sea_orm::sea_query::Expr::val(value),
+                sea_orm::sea_query::Expr::val(chrono::Utc::now()),
+            ])
+            .expect("les colonnes et valeurs de fixture correspondent");
+        db.execute(&insert)
+            .await
+            .expect("ligne d'agent insérée à la main");
+    }
+
+    /// Suite de `refus_du_gabarit` : contexte, session et assemblage, qui doivent refuser.
+    async fn refuser_l_ouverture(db: DatabaseConnection, alice: CallerPrincipal) -> LymailleError {
         inserer_contexte_de(
             &db,
             alice.user_id,
@@ -3854,7 +3902,7 @@ mod tests {
     /// Scenario: une variable absente du gabarit refuse l'ouverture (gabarit à la syntaxe invalide)
     #[tokio::test(flavor = "multi_thread")]
     async fn un_gabarit_mal_forme_refuse_louverture_sans_ligne_du_gabarit() {
-        let refus = refus_du_gabarit("Ligne une\nBonjour {{#if cluster}} sans fin").await;
+        let refus = refus_du_gabarit_mal_forme("Ligne une\nBonjour {{#if cluster}} sans fin").await;
         assert!(
             matches!(&refus, LymailleError::InvalidDefinition(message) if message == "system prompt template invalid"),
             "l'erreur est le texte fixe, sans aucune ligne du gabarit : {refus:?}"

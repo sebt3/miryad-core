@@ -127,6 +127,10 @@ impl Entity {
         definition
             .validate()
             .map_err(|cause| HookError::new(format!("invalid agent definition: {cause}")))?;
+        // Amendement du 2026-12-03 (DSD `lymaille` `OI-17`) : le prompt est un gabarit, contrôlé
+        // à l'écriture (syntaxe seulement). Refus à texte fixe : la cause de lymaille n'est pas citée.
+        ::lymaille::check_template("system prompt", definition.prompt())
+            .map_err(|_| HookError::new("invalid agent: system prompt template invalid"))?;
         Self::verifier_identifiant(definition.id())?;
         if let Some(ligne) = existing
             && definition.id() != ligne.agent_id.as_str()
@@ -533,6 +537,95 @@ mod tests {
                 );
             }
             Ok(_) => panic!("la définition refusée par `validate` devait être rejetée"),
+        }
+    }
+
+    /// Scenario « un prompt au gabarit invalide est refusé à l'écriture » (création) : le refus
+    /// rend le texte fixe, sans aucune ligne du gabarit.
+    #[tokio::test]
+    async fn before_create_refuse_un_prompt_au_gabarit_invalide() {
+        let valeur = definition(
+            "triage",
+            AgentKind::Sub,
+            "Bonjour {{#if cluster}} sans fin",
+            "qwen",
+        );
+        match Entity::before_create(&hook_db(), active_avec(valeur), &principal()).await {
+            Err(erreur) => {
+                assert_eq!(erreur.message, "invalid agent: system prompt template invalid");
+                assert!(
+                    !erreur.message.contains("{{"),
+                    "aucune ligne du gabarit : {erreur:?}"
+                );
+                assert!(
+                    !erreur.message.contains("sans fin"),
+                    "aucune ligne du gabarit : {erreur:?}"
+                );
+            }
+            Ok(_) => panic!("un prompt au gabarit invalide doit être refusé à la création"),
+        }
+    }
+
+    /// Scenario « un prompt au gabarit invalide est refusé à l'écriture » (mise à jour).
+    #[tokio::test]
+    async fn before_update_refuse_un_prompt_au_gabarit_invalide() {
+        let valeur = definition(
+            "triage",
+            AgentKind::Sub,
+            "Bonjour {{#if cluster}} sans fin",
+            "qwen",
+        );
+        match Entity::before_update(
+            &hook_db(),
+            active_avec(valeur),
+            &modele(1, "triage"),
+            &principal(),
+        )
+        .await
+        {
+            Err(erreur) => {
+                assert_eq!(erreur.message, "invalid agent: system prompt template invalid");
+                assert!(
+                    !erreur.message.contains("{{"),
+                    "aucune ligne du gabarit : {erreur:?}"
+                );
+                assert!(
+                    !erreur.message.contains("sans fin"),
+                    "aucune ligne du gabarit : {erreur:?}"
+                );
+            }
+            Ok(_) => panic!("un prompt au gabarit invalide doit être refusé à la mise à jour"),
+        }
+    }
+
+    /// Scenario « un prompt sans `{{` est accepté » : création et mise à jour.
+    #[tokio::test]
+    async fn prompt_sans_accolades_est_accepte() {
+        let creation = definition("triage", AgentKind::Sub, "trie les tickets", "qwen");
+        if let Err(erreur) = Entity::before_create(&hook_db(), active_avec(creation), &principal()).await {
+            panic!("un prompt sans `{{` doit être accepté à la création : {erreur:?}");
+        }
+        let maj = definition("triage", AgentKind::Sub, "trie les tickets", "qwen");
+        if let Err(erreur) =
+            Entity::before_update(&hook_db(), active_avec(maj), &modele(1, "triage"), &principal()).await
+        {
+            panic!("un prompt sans `{{` doit être accepté à la mise à jour : {erreur:?}");
+        }
+    }
+
+    /// Scenario « un prompt au gabarit valide est accepté » : création et mise à jour.
+    #[tokio::test]
+    async fn prompt_au_gabarit_valide_est_accepte() {
+        let prompt = "Bonjour {{context.params.cluster}}";
+        let creation = definition("triage", AgentKind::Sub, prompt, "qwen");
+        if let Err(erreur) = Entity::before_create(&hook_db(), active_avec(creation), &principal()).await {
+            panic!("un gabarit valide doit être accepté à la création : {erreur:?}");
+        }
+        let maj = definition("triage", AgentKind::Sub, prompt, "qwen");
+        if let Err(erreur) =
+            Entity::before_update(&hook_db(), active_avec(maj), &modele(1, "triage"), &principal()).await
+        {
+            panic!("un gabarit valide doit être accepté à la mise à jour : {erreur:?}");
         }
     }
 

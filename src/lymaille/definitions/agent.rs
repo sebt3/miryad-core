@@ -94,6 +94,10 @@ impl Entity {
         definition
             .validate()
             .map_err(|cause| HookError::new(format!("invalid agent definition: {cause}")))?;
+        // Amendement du 2026-12-03 (DSD `lymaille` `OI-17`) : le prompt est un gabarit, contrôlé
+        // à l'écriture (syntaxe seulement). Refus à texte fixe : la cause de lymaille n'est pas citée.
+        ::lymaille::check_template("system prompt", definition.prompt())
+            .map_err(|_| HookError::new("invalid agent: system prompt template invalid"))?;
         if !matches!(identity::classify(definition.id()), Ok(identity::IdKind::Catalog)) {
             return Err(HookError::new("agent id must start with G_ (catalog)"));
         }
@@ -410,6 +414,89 @@ mod tests {
         }
     }
 
+    /// Scenario « un prompt au gabarit invalide est refusé à l'écriture » (création) : le refus
+    /// rend le texte fixe, sans aucune ligne du gabarit.
+    #[tokio::test]
+    async fn before_create_refuse_un_prompt_au_gabarit_invalide() {
+        let valeur = definition(
+            "G_triage",
+            AgentKind::Sub,
+            "Bonjour {{#if cluster}} sans fin",
+            "qwen",
+        );
+        match Entity::before_create(&hook_db(), active_avec(valeur), &principal()).await {
+            Err(erreur) => {
+                assert_eq!(erreur.message, "invalid agent: system prompt template invalid");
+                assert!(
+                    !erreur.message.contains("{{"),
+                    "aucune ligne du gabarit : {erreur:?}"
+                );
+                assert!(
+                    !erreur.message.contains("sans fin"),
+                    "aucune ligne du gabarit : {erreur:?}"
+                );
+            }
+            Ok(_) => panic!("un prompt au gabarit invalide doit être refusé à la création"),
+        }
+    }
+
+    /// Scenario « un prompt au gabarit invalide est refusé à l'écriture » (mise à jour).
+    #[tokio::test]
+    async fn before_update_refuse_un_prompt_au_gabarit_invalide() {
+        let valeur = definition(
+            "G_triage",
+            AgentKind::Sub,
+            "Bonjour {{#if cluster}} sans fin",
+            "qwen",
+        );
+        match Entity::before_update(&hook_db(), active_avec(valeur), &modele("G_triage"), &principal()).await
+        {
+            Err(erreur) => {
+                assert_eq!(erreur.message, "invalid agent: system prompt template invalid");
+                assert!(
+                    !erreur.message.contains("{{"),
+                    "aucune ligne du gabarit : {erreur:?}"
+                );
+                assert!(
+                    !erreur.message.contains("sans fin"),
+                    "aucune ligne du gabarit : {erreur:?}"
+                );
+            }
+            Ok(_) => panic!("un prompt au gabarit invalide doit être refusé à la mise à jour"),
+        }
+    }
+
+    /// Scenario « un prompt sans `{{` est accepté » : création et mise à jour.
+    #[tokio::test]
+    async fn prompt_sans_accolades_est_accepte() {
+        let creation = definition("G_triage", AgentKind::Sub, "trie les tickets", "qwen");
+        if let Err(erreur) = Entity::before_create(&hook_db(), active_avec(creation), &principal()).await {
+            panic!("un prompt sans `{{` doit être accepté à la création : {erreur:?}");
+        }
+        let maj = definition("G_triage", AgentKind::Sub, "trie les tickets", "qwen");
+        if let Err(erreur) =
+            Entity::before_update(&hook_db(), active_avec(maj), &modele("G_triage"), &principal()).await
+        {
+            panic!("un prompt sans `{{` doit être accepté à la mise à jour : {erreur:?}");
+        }
+    }
+
+    /// Scenario « un prompt au gabarit valide est accepté » : création et mise à jour.
+    #[tokio::test]
+    async fn prompt_au_gabarit_valide_est_accepte() {
+        let prompt = "Bonjour {{context.params.cluster}}";
+        let creation = definition("G_triage", AgentKind::Sub, prompt, "qwen");
+        if let Err(erreur) = Entity::before_create(&hook_db(), active_avec(creation), &principal()).await {
+            panic!("un gabarit valide doit être accepté à la création : {erreur:?}");
+        }
+        let maj = definition("G_triage", AgentKind::Sub, prompt, "qwen");
+        if let Err(erreur) =
+            Entity::before_update(&hook_db(), active_avec(maj), &modele("G_triage"), &principal()).await
+        {
+            panic!("un gabarit valide doit être accepté à la mise à jour : {erreur:?}");
+        }
+    }
+
     /// `Must` étape 1 : `definition` absente ou non objet est refusée avant toute désérialisation.
     #[tokio::test]
     async fn before_create_refuse_une_definition_absente_ou_non_objet() {
@@ -534,6 +621,86 @@ mod tests {
             Set("sub".to_string()),
             "le contenu modifié passe : les colonnes dérivées suivent la nouvelle définition"
         );
+    }
+
+    /// Scenario « un agent au prompt invalide déjà en base se corrige » : la ligne invalide est
+    /// posée par une insertion brute (le contrôle d'écriture ne la voit pas), puis la mise à jour
+    /// au prompt corrigé est acceptée et celle qui garde l'ancien prompt est refusée.
+    #[tokio::test]
+    async fn un_agent_au_prompt_invalide_deja_en_base_se_corrige() {
+        use sea_orm::ColumnTrait as _;
+        use sea_orm::ConnectionTrait as _;
+        use sea_orm::EntityTrait as _;
+        use sea_orm::QueryFilter as _;
+        use sea_orm::sea_query::Alias;
+        use sea_orm::sea_query::Query;
+
+        let db = crate::lymaille::store::test_support::test_db().await;
+        let invalide = AgentDefinition::new(
+            "G_triage".to_string(),
+            AgentKind::Sub,
+            "Bonjour {{#if cluster}} sans fin".to_string(),
+        )
+        .with_profile("qwen".to_string());
+        let mut insert = Query::insert();
+        insert
+            .into_table(Alias::new("miryad_lymaille_catalog_agents"))
+            .columns([
+                Alias::new("agent_id"),
+                Alias::new("kind"),
+                Alias::new("profile"),
+                Alias::new("definition"),
+                Alias::new("created_at"),
+            ])
+            .values(vec![
+                sea_orm::sea_query::Expr::val("G_triage"),
+                sea_orm::sea_query::Expr::val("sub"),
+                sea_orm::sea_query::Expr::val("qwen"),
+                sea_orm::sea_query::Expr::val(
+                    serde_json::to_value(&invalide).expect("la fixture se sérialise"),
+                ),
+                sea_orm::sea_query::Expr::val(Utc::now()),
+            ])
+            .expect("les colonnes et valeurs de fixture correspondent");
+        db.execute(&insert)
+            .await
+            .expect("la ligne invalide est insérée à la main");
+        let existante = Entity::find()
+            .filter(Column::AgentId.eq("G_triage"))
+            .one(&db)
+            .await
+            .expect("la lecture de la ligne réussit")
+            .expect("la ligne invalide est en base");
+
+        let corrigee = AgentDefinition::new(
+            "G_triage".to_string(),
+            AgentKind::Sub,
+            "Bonjour {{context.params.cluster}}".to_string(),
+        )
+        .with_profile("qwen".to_string());
+        let acceptee = Entity::before_update(
+            &hook_db(),
+            active_avec(serde_json::to_value(corrigee).expect("ok")),
+            &existante,
+            &principal(),
+        )
+        .await;
+        assert!(
+            acceptee.is_ok(),
+            "la mise à jour au prompt corrigé est acceptée : {acceptee:?}"
+        );
+
+        match Entity::before_update(
+            &hook_db(),
+            active_avec(serde_json::to_value(invalide).expect("ok")),
+            &existante,
+            &principal(),
+        )
+        .await
+        {
+            Err(erreur) => assert_eq!(erreur.message, "invalid agent: system prompt template invalid"),
+            Ok(_) => panic!("la mise à jour qui garde l'ancien prompt invalide est refusée"),
+        }
     }
 
     /// Scenario « politiques du catalogue » : les métadonnées du `Must`, exactes.
