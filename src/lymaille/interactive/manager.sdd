@@ -17,6 +17,7 @@ References:
   `lymaille::{TurnRunner, TurnOutput, CancelHandle, TurnGate, SessionId, SessionKind, SessionError, restore_session}`
 
 Must:
+  **Amendement du 2026-12-03 (lot 6, case A7)** : quand l'assemblage échoue au début d'un tour (gabarit invalide, contexte incompatible, fournisseur introuvable…), le gestionnaire ne se contente plus de la trace : il publie sur le hub de la session un `TurnEnded` d'issue `Failed` dont la réponse est le texte fixe `session assembly failed` (rang : celui du tour tenté s'il est connu, sinon 0), puis libère le tour. Le détail de l'erreur reste dans la trace serveur seulement. Le client SSE et le pont Matrix voient ainsi l'échec.
   `pub struct SessionManager` — `Clone` (état partagé), créé par `SessionManager::new(deps: ManagerDeps)` où `ManagerDeps` regroupe : la connexion,
     @EventHub, `Arc<ResourceReaders>` / écrivains, `Arc<dyn SecretResolver>`, la fabrique d'inférence (`InferenceFactory` de ../workflow/subagent_step.sdd
     réutilisée), `TurnGate`, l'horloge, les limites (`max_open_per_user` défaut 8, `idle_ttl` défaut 30 min avant déchargement mémoire).
@@ -117,6 +118,7 @@ Tasks:
   [x] Issue #81 lot 3 — `subscribe_from` : `subscribe_from(&self, subject, id, after: Option<u64>) -> Result<Subscription, LymailleError>` cloisonne comme `subscribe` puis `EventHub::subscribe_from` (./hub.sdd) ; `subscribe`
     Validé 2026-11-16 (batterie COMPLÈTE verte `BATTERY_FAIL=0`, 17 combinaisons tests + clippy, fmt, `cargo tree` ; relecture `spec-dd` + batterie tenue par le primary). @subscribe_from cloisonne comme `subscribe` puis délègue au hub ; `subscribe` = `subscribe_from(None)` ; 404 pour une session d'un autre (Scenario verrouillé).
     reste, et vaut `subscribe_from(.., None)`. `Scenario` : « un abonné reprend après un curseur ». Tests d'abord, puis ./manager.rs. Après la tâche « journal » de ./hub.sdd.
+  [ ] Lot 6, case A7 (tour en échec d'assemblage visible, arbitré le 2026-12-03) : test d'abord (`Scenario` « un échec d'assemblage termine le tour en échec visible »), puis la publication dans ./manager.rs. Vérifier que le pont Matrix rend l'échec à l'utilisateur comme tout `TurnEnded` `Failed`.
 
 Done when:
   Les `Scenario` sont verts sous `lymaille` ; la spec est relue et approuvée avant ./manager.rs.
@@ -236,3 +238,8 @@ Scenario: un abonné reprend après un curseur (issue #81, lot 3)
   Given un journal contenant les événements 1 à 5 de la session et un abonnement par `subscribe_from(.., Some(3))`
   When un sixième événement est publié
   Then l'abonné reçoit les événements 4, 5 puis 6, dans cet ordre, chacun avec son curseur ; une session d'un autre `subject` rend `NotFound` indiscernable
+
+Scenario: un échec d'assemblage termine le tour en échec visible
+  Given une session ouverte dont l'agent a un prompt au gabarit invalide, et un abonné au hub de cette session
+  When un message est envoyé
+  Then l'abonné reçoit un `TurnEnded` d'issue `failed` et de réponse `session assembly failed`, sans détail d'erreur ; un message suivant peut être envoyé (le tour est libéré)
