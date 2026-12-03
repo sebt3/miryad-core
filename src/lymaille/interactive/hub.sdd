@@ -63,7 +63,7 @@ Depends on:
   ./event.rs, ../store/audit.rs, ../error.rs, @tokio, @serde_json, `lymaille::{EventSink, Event, SessionId}`, ../store/events.rs (lot 3), @uuid, @serde, @tracing-subscriber (dev-dependency : capture des traces en test)
 
 Exposes:
-  `EventHub::{new, register, subscribe, close, publish_host, with_relay, on_command, request_cancel, request_close, with_log, subscribe_from}` et, en `pub(crate)`, `EventHub::has_journal` (ratifié 2026-11-16 ; consommé par ./../http/sse.sdd), `HOST_PAYLOAD_MAX`, `RELAY_EVENT_MAX`, `Subscription::{recv, recv_cursor}`, `impl EventSink`, `EventRelay`, `RelayMessage`, `RelayBody`, `RelayCommand`, `LogConfig`
+  `EventHub::{new, register, subscribe, close, publish_host, host_session, with_relay, on_command, request_cancel, request_close, with_log, subscribe_from}` et, en `pub(crate)`, `EventHub::has_journal` (ratifié 2026-11-16 ; consommé par ./../http/sse.sdd), `HOST_PAYLOAD_MAX`, `RELAY_EVENT_MAX`, `Subscription::{recv, recv_cursor}`, `impl EventSink`, `EventRelay`, `RelayMessage`, `RelayBody`, `RelayCommand`, `LogConfig`
 
 Tasks:
   [x] Réalignement R8 (DSD `DEC-30`, 2026-11-03) : spec amendée (diffusion de `SessionEvent`, `publish_host`) avec la spec neuve ./event.sdd. Spec approuvée le 2026-11-04.

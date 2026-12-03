@@ -63,7 +63,7 @@ Must:
     à vérifier, sinon amendement soumis à accord). La combinaison `lymaille,matrix` s'ajoute à la batterie (/tooling.sdd, /.github/workflows/workflows.sdd,
     /AGENTS.md) : tests, clippy `-D warnings` ; `cargo tree --features lymaille,matrix -e normal -i matrix-sdk` doit imprimer une ligne.
 
-  **Amendement 2026-11-11 (DSD `scripts-hote`)** : déclarer `pub mod host_module;` (./host_module.sdd) et `pub mod script_runner;` (./script_runner.sdd) ; ré-exports plats `host_module::{HostAccess, HostModule, HostFunction, HostCallError, HostModules, HostSelect}` et
+  **Amendement 2026-11-11 (DSD `scripts-hote`)** : déclarer `pub mod host_module;` (./host_module.sdd) et `pub mod script_runner;` (./script_runner.sdd) ; ré-exports plats `host_module::{HostAccess, HostModule, HostFunction, HostCallError, HostModules, HostSelect, HostCall, HostSession}` (`HostCall` et `HostSession` ajoutés le 2026-12-03, DSD `scripts-hote#DEC-7`) et
     `script_runner::{ScriptRunner, ScriptLimits}`. L'application construit un `HostModules` au démarrage (`register` échoue sur un nom réservé ou en double) et le fournit à `AssembleDeps`, aux dépendances du step `subagent` et au `ScriptRunner`.
 
   **Amendement DEC-27 et DEC-30 (2026-11-03)** : déclarer en plus `pub mod host;` (./host.sdd). Ré-exports plats ajoutés : `host::{LymailleHost, McpRequest, McpDecision, McpGrant, HostError,

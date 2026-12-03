@@ -91,7 +91,7 @@ use ::lymaille::skill_definition;
 
 use crate::lymaille::error::LymailleError;
 use crate::lymaille::host::SharedHost;
-use crate::lymaille::host_module::{HostModules, HostSelect, mount_host_modules};
+use crate::lymaille::host_module::{HostCall, HostModules, HostSelect, mount_host_modules};
 use crate::lymaille::identity::{ADMIN_ONLY_MODULES, CallerPrincipal, check_grants};
 use crate::lymaille::install_crypto_provider;
 use crate::lymaille::mcp_mount::{McpConnectorFactory, MountDeps, RmcpConnectorFactory, mount_role};
@@ -798,7 +798,7 @@ fn build_capabilities(deps: &AssembleDeps, caller: &CallerPrincipal) -> Result<C
     for (name, module) in mount_host_modules(
         &deps.host_modules,
         deps.db.clone(),
-        &caller.subject,
+        &HostCall::new(caller.subject.as_str()),
         HostSelect::All,
     ) {
         let Some(next) = capabilities.with_module(name, Arc::new(module)) else {
@@ -1042,7 +1042,7 @@ fn from_session(error: SessionError) -> LymailleError {
 mod tests {
     use super::*;
     use crate::lymaille::definitions::mcp_server;
-    use crate::lymaille::host_module::{HostAccess, HostFunction, HostModule};
+    use crate::lymaille::host_module::{HostAccess, HostCall, HostFunction, HostModule};
     use crate::lymaille::identity::Identity;
     use crate::lymaille::interactive::event::SessionEventKind;
     use crate::lymaille::mcp_mount::{DynMcpAuth, DynMcpConnector, McpConnectorFactory};
@@ -2073,7 +2073,7 @@ mod tests {
         fn access(&self) -> HostAccess {
             self.access
         }
-        fn functions(&self, _subject: &str) -> Vec<HostFunction> {
+        fn functions(&self, _call: &HostCall) -> Vec<HostFunction> {
             vec![HostFunction {
                 name: "show",
                 params: 1,

@@ -29,7 +29,7 @@ use ::lymaille::{
 use crate::lymaille::definitions::{catalog_context, context_type, user_context};
 use crate::lymaille::error::LymailleError;
 use crate::lymaille::host::{LymailleHost, SharedHost};
-use crate::lymaille::host_module::{HostModules, HostSelect, mount_host_modules};
+use crate::lymaille::host_module::{HostCall, HostModules, HostSelect, mount_host_modules};
 use crate::lymaille::identity::{CallerPrincipal, IdKind, caller_of, classify};
 use crate::lymaille::install_crypto_provider;
 use crate::lymaille::interactive::assemble::{role_requirements, toolset_context_roles};
@@ -221,7 +221,7 @@ impl ScriptRunner {
         for (name, module) in mount_host_modules(
             &self.deps.host_modules,
             self.deps.db.clone(),
-            subject,
+            &HostCall::new(subject),
             HostSelect::Named(&grants.modules),
         ) {
             let _registered = engine.register_static_module(name, Arc::new(module));
@@ -591,7 +591,7 @@ mod tests {
     use super::{ScriptDeps, ScriptLimits, ScriptRunner};
     use crate::lymaille::error::LymailleError;
     use crate::lymaille::host::{HostError, LymailleHost, McpRequest, ScriptGrants, SharedHost};
-    use crate::lymaille::host_module::{HostAccess, HostFunction, HostModule, HostModules};
+    use crate::lymaille::host_module::{HostAccess, HostCall, HostFunction, HostModule, HostModules};
     use crate::lymaille::identity::{CallerPrincipal, Identity};
     use crate::lymaille::mcp_mount::{DynMcpAuth, DynMcpConnector, McpConnectorFactory};
     use crate::lymaille::resource_module::ResourceRegistry;
@@ -673,7 +673,7 @@ mod tests {
         fn access(&self) -> HostAccess {
             self.access
         }
-        fn functions(&self, _subject: &str) -> Vec<HostFunction> {
+        fn functions(&self, _call: &HostCall) -> Vec<HostFunction> {
             vec![HostFunction {
                 name: "show",
                 params: 1,
@@ -1105,6 +1105,53 @@ mod tests {
             autre => panic!("`ScriptFailed` attendue, obtenu : {autre:?}"),
         }
         let _ = alice;
+    }
+
+    /// Module d'hôte `lieu` du Scenario « un script ne reçoit aucune session » : `where()` rend
+    /// `"none"` hors session et l'identifiant de la session sinon (DSD `scripts-hote#DEC-7`).
+    struct Lieu;
+
+    impl HostModule for Lieu {
+        fn name(&self) -> &'static str {
+            "lieu"
+        }
+        fn access(&self) -> HostAccess {
+            HostAccess::Authenticated
+        }
+        fn functions(&self, call: &HostCall) -> Vec<HostFunction> {
+            let lieu = call
+                .session()
+                .map_or_else(|| "none".to_owned(), |session| session.id().to_owned());
+            vec![HostFunction {
+                name: "where",
+                params: 0,
+                call: Arc::new(move |_args: &mut [rhai::Dynamic]| Ok(rhai::Dynamic::from(lieu.clone()))),
+            }]
+        }
+    }
+
+    // ——— Scenario : « un script ne reçoit aucune session » ———
+    #[tokio::test(flavor = "multi_thread")]
+    async fn un_script_ne_recoit_aucune_session() {
+        let db = db_test().await;
+        let _alice = compte(&db, "alice", false).await;
+        inserer_type(&db, "G_t_lieu", grants(&[], &["lieu"]), true).await;
+        inserer_contexte(&db, "G_lieu", Some("G_t_lieu"), &[]).await;
+        let mut registry = HostModules::new();
+        registry.register(Arc::new(Lieu)).expect("lieu se registre");
+        let deps = deps_with(
+            db.clone(),
+            empty_registry(),
+            Arc::new(registry),
+            SpyFactory::new(),
+        );
+        let runner = ScriptRunner::new(deps);
+
+        let rendu = runner
+            .run("G_lieu", "alice", "lieu::where()", &ScriptLimits::default(), None)
+            .await
+            .expect("le module accordé est appelable");
+        assert_eq!(rendu, json!("none"), "le script appelle le module sans session");
     }
 
     /// Préparation du Scenario 4 : deux serveurs dont l'espion refuse l'accès selon le groupe du
@@ -1564,7 +1611,7 @@ mod tests {
         fn access(&self) -> HostAccess {
             HostAccess::Authenticated
         }
-        fn functions(&self, _subject: &str) -> Vec<HostFunction> {
+        fn functions(&self, _call: &HostCall) -> Vec<HostFunction> {
             let appels = Arc::clone(&self.appels);
             vec![HostFunction {
                 name: "show",

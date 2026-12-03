@@ -141,7 +141,9 @@ pub mod turn_lock;
 // de noms).
 pub use error::LymailleError;
 pub use host::{HostError, LymailleHost, McpDecision, McpGrant, McpRequest, SharedHost};
-pub use host_module::{HostAccess, HostCallError, HostFunction, HostModule, HostModules, HostSelect};
+pub use host_module::{
+    HostAccess, HostCall, HostCallError, HostFunction, HostModule, HostModules, HostSelect, HostSession,
+};
 pub use http::conversations_router;
 pub use identity::{CallerPrincipal, Identity};
 pub use interactive::{

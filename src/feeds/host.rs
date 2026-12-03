@@ -30,7 +30,7 @@ use crate::embedding::config::EmbeddingService;
 use crate::embedding::error::{EmbeddingError, EmbeddingFailure};
 #[cfg(feature = "embedding")]
 use crate::embedding::search::SearchParams;
-use crate::lymaille::host_module::{HostAccess, HostCallError, HostFunction, HostModule};
+use crate::lymaille::host_module::{HostAccess, HostCall, HostCallError, HostFunction, HostModule};
 use crate::lymaille::identity::caller_of;
 use crate::lymaille::resource_module::{dynamic_to_json, json_to_dynamic};
 use crate::query::Pagination;
@@ -96,8 +96,8 @@ impl HostModule for FeedsHostModule {
         HostAccess::Authenticated
     }
 
-    fn functions(&self, subject: &str) -> Vec<HostFunction> {
-        let subject = subject.to_owned();
+    fn functions(&self, call: &HostCall) -> Vec<HostFunction> {
+        let subject = call.subject().to_owned();
         let subscriptions_handle = (self.service.clone(), subject.clone());
         let entries_handle = (self.service.clone(), subject.clone());
         let entry_handle = (self.service.clone(), subject.clone());
@@ -428,7 +428,9 @@ mod tests {
     use crate::feeds::policy::{FeedsNetPolicy, IpNet};
     #[cfg(feature = "embedding")]
     use crate::feeds::vector::register_feed_entries;
-    use crate::lymaille::host_module::{HostAccess, HostModule, HostModules, HostSelect, mount_host_modules};
+    use crate::lymaille::host_module::{
+        HostAccess, HostCall, HostModule, HostModules, HostSelect, mount_host_modules,
+    };
     use crate::lymaille::resource_module::dynamic_to_json;
     use crate::migration::Migrator;
     use crate::users::resolve_user;
@@ -586,7 +588,7 @@ mod tests {
             .register(Arc::new(FeedsHostModule::new(service)))
             .expect("`feed_reader` s'enregistre");
         let mut engine = rhai::Engine::new();
-        for (name, module) in mount_host_modules(&registry, db, subject, HostSelect::All) {
+        for (name, module) in mount_host_modules(&registry, db, &HostCall::new(subject), HostSelect::All) {
             let _registered = engine.register_static_module(name, Arc::new(module));
         }
         engine
@@ -601,7 +603,7 @@ mod tests {
             .register(Arc::new(module))
             .expect("`feed_reader` s'enregistre");
         let mut engine = rhai::Engine::new();
-        for (name, module) in mount_host_modules(&registry, db, subject, HostSelect::All) {
+        for (name, module) in mount_host_modules(&registry, db, &HostCall::new(subject), HostSelect::All) {
             let _registered = engine.register_static_module(name, Arc::new(module));
         }
         engine
@@ -743,7 +745,11 @@ mod tests {
             HostAccess::Authenticated,
             "la politique est Authenticated"
         );
-        let mut names: Vec<&str> = module.functions("ana").into_iter().map(|f| f.name).collect();
+        let mut names: Vec<&str> = module
+            .functions(&HostCall::new("ana"))
+            .into_iter()
+            .map(|f| f.name)
+            .collect();
         names.sort_unstable();
         assert_eq!(
             names,
@@ -766,7 +772,7 @@ mod tests {
         registry
             .register(Arc::new(module))
             .expect("`feed_reader` s'enregistre");
-        let mounted = mount_host_modules(&registry, b.db.clone(), "ana", HostSelect::All);
+        let mounted = mount_host_modules(&registry, b.db.clone(), &HostCall::new("ana"), HostSelect::All);
         let montes: Vec<&str> = mounted.iter().map(|(name, _)| *name).collect();
         assert_eq!(montes, ["feed_reader"], "monté sous le nom `feed_reader`");
     }
@@ -779,7 +785,11 @@ mod tests {
     async fn sans_with_search_aucune_fonction_search_n_est_exposee() {
         let b = banc().await;
         let module = FeedsHostModule::new(b.service.clone());
-        let mut names: Vec<&str> = module.functions("ana").into_iter().map(|f| f.name).collect();
+        let mut names: Vec<&str> = module
+            .functions(&HostCall::new("ana"))
+            .into_iter()
+            .map(|f| f.name)
+            .collect();
         names.sort_unstable();
         assert_eq!(
             names,
@@ -862,7 +872,7 @@ mod tests {
             "la politique reste Authenticated"
         );
         let mut foncs: Vec<(&str, usize)> = module
-            .functions("ana")
+            .functions(&HostCall::new("ana"))
             .into_iter()
             .map(|f| (f.name, f.params))
             .collect();
@@ -894,7 +904,7 @@ mod tests {
         use crate::embedding::test_support::pg_db;
         use crate::feeds::entity::{entry, feed, subscription};
         use crate::feeds::vector::register_feed_entries;
-        use crate::lymaille::host_module::{HostModules, HostSelect, mount_host_modules};
+        use crate::lymaille::host_module::{HostCall, HostModules, HostSelect, mount_host_modules};
         use crate::migration::Migrator;
         use crate::users::resolve_user;
         use rhai::Dynamic;
@@ -979,7 +989,8 @@ mod tests {
                 .register(Arc::new(module))
                 .expect("`feed_reader` s'enregistre");
             let mut engine = rhai::Engine::new();
-            for (name, module) in mount_host_modules(&registry, db, subject, HostSelect::All) {
+            for (name, module) in mount_host_modules(&registry, db, &HostCall::new(subject), HostSelect::All)
+            {
                 let _registered = engine.register_static_module(name, Arc::new(module));
             }
             engine

@@ -29,6 +29,7 @@ use ::lymaille::SessionId;
 
 use super::event::SessionEvent;
 use crate::lymaille::error::LymailleError;
+use crate::lymaille::host_module::HostSession;
 use crate::lymaille::store::SeaEventLog;
 use crate::lymaille::store::audit::AuditWriter;
 
@@ -37,7 +38,7 @@ use crate::lymaille::store::audit::AuditWriter;
 pub const HOST_PAYLOAD_MAX: usize = 65_536;
 
 /// Texte fixe de refus d'un événement d'hôte invalide (`publish_host`, `Must` de ./hub.sdd).
-const HOST_INVALID: &str = "host event invalid";
+pub(crate) const HOST_INVALID: &str = "host event invalid";
 
 /// Basse de capacité d'une file de session, quel que soit le `capacity` demandé.
 const CAPACITY_MIN: usize = 16;
@@ -278,6 +279,13 @@ impl EventHub {
         });
         self.inner.route(id.as_str(), &event);
         Ok(())
+    }
+
+    /// Émetteur lié à la session `id` (DSD `scripts-hote#DEC-7`) : le seul moyen de construire une
+    /// [`HostSession`]. Il partage le hub et ne publie que dans `id`, par [`publish_host`](Self::publish_host).
+    #[must_use]
+    pub fn host_session(&self, id: &SessionId) -> HostSession {
+        HostSession::new(id.clone(), self.clone())
     }
 
     /// Canal de `id`, créé au besoin avec la capacité du hub et le `subject` donné.
