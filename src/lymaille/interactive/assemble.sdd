@@ -21,6 +21,14 @@ References:
   `lymaille::{ScratchpadEngine, EngineBuilder, assemble, TurnRunner, TurnConfig, config_registration, ConfigStores, ConfigEnv, InspectionSlot}`
 
 Must:
+  **Amendement du 2026-12-03 (lot 6 « assemblage », DSD `lymaille` `OI-17`, `OI-18`)** :
+    (a) prompt système : le `SegmentContext` porte `redactor.redact(render_prompt(gabarit de la définition, contexte résolu, session_meta))`, où
+      `session_meta` vient de `SessionSkills::session_meta(identifiant de l'agent, state.created_at())` (../natives.sdd) et le `redactor` est
+      celui de la session (clé du fournisseur, jeton). Rendu à chaque assemblage, ouverture et reprise ; déterministe pour une session donnée.
+      Un échec du rendu (variable absente, gabarit illisible) fait échouer l'assemblage par `LymailleError::InvalidDefinition("system prompt
+      template invalid: <message de lymaille>")` — le message nomme le gabarit, jamais son contenu ni une valeur du contexte.
+    (b) compaction : la stratégie est `DefaultStrategy::new(ProviderSummarizer::new(fournisseur de la session, profil de la session),
+      profil.replay())` ; `NoSummarizer` disparaît. Le fournisseur est celui des tours (`DynProvider`, rendu `Clone`).
   **Amendement du 2026-12-03 (DSD `scripts-hote#DEC-7`)** — étape 5 : les modules d'hôte sont montés avec `HostCall::new(subject).with_session(deps.hub.host_session(session))` : toute session assemblée ici (web ou pont Matrix) donne aux fonctions d'hôte l'émetteur de **sa** session.
   `pub async fn assemble_session(deps: &AssembleDeps, caller: &CallerPrincipal, kind: SessionKind, agent_id: &str, session: &SessionId, token:
     Option<Zeroizing<String>>) -> Result<AssembledSession, LymailleError>` où `AssembledSession` porte le `TurnRunner` prêt, le `CancelHandle` racine
@@ -95,6 +103,11 @@ Tasks:
   [x] Lot 5, case H2 (contexte d'hôte, DSD `scripts-hote#FR-8`, `AC-7`) : test d'abord (`Scenario` « une fonction d'hôte d'une session
     publie dans son flux SSE »), puis la session fournie au montage des modules d'hôte dans ./assemble.rs. Après ../host_module.sdd (H1).
     Validé le 2026-12-03 (validator PASS : étape 5 montée avec HostCall::new(caller.subject).with_session(deps.hub.host_session(session)), session = paramètre de assemble_session, suivi jusqu'à manager.rs au tour et à la reprise (open n'assemble pas ; build_capabilities avant restore, indépendant de l'état) ; subject = appelant vérifié par readable ; pont Matrix : collecte ne garde que TurnEnded, host ignoré sans erreur ; test une_fonction_dhote_dune_session_publie_dans_son_flux (par un toolset qui dépend de `ui`, DEC-32) asserte le host ui.navigate sur la première session et l'absence sur la seconde ; mutation session fixe rouge ; batterie complète verte.)
+  [ ] Lot 6, case A2 (prompt rendu, DSD `lymaille` `OI-17`) : tests d'abord (`Scenario` « le prompt système est rendu et masqué », « une variable
+    absente du gabarit refuse l'ouverture », « une reprise sans changement n'ouvre aucun segment »), puis le point (a) dans ./assemble.rs. Après
+    ../natives.sdd (A1).
+  [ ] Lot 6, case A3 (compaction, DSD `lymaille` `OI-18`) : test d'abord (`Scenario` « une session au seuil de contexte compacte et continue »),
+    puis le point (b) dans ./assemble.rs. Après A2.
 
   [x] Amendement du 2026-11-11 (étape 4 ter, arbitrage du développeur principal : « oui, tâche 1 ») : test d'abord (`Scenario` « un rôle du nom d'un module d'hôte monté est refusé »), puis ./assemble.rs ; ne passe à `[x]` qu'avec le `validator` en vert.
     Validé 2026-11-12 (validator PASS : `taken` = modules de base + intersection définition ∩ registre (exactement ce que l'étape 5 monte, parité avec ./script_runner.rs vérifiée), garde avant tout montage, collision fatale même pour un rôle optionnel ; test `un_role_du_nom_dun_module_hote_monte_est_refuse` (rouge d'abord prouvé), batteries ciblées `lymaille` et `workflow,lymaille` vertes, clippy `-D warnings` et `fmt` verts ; le `[?]` ligne 69 n'est pas aggravé).
@@ -294,3 +307,23 @@ Scenario: une fonction d'hôte d'une session publie dans son flux SSE
   When un tour de la première session exécute, par `rhai_pad`, la fonction d'un toolset qui dépend de `ui` et relaie `navigate` (un module brut n'est
     jamais présenté au LLM, DSD `miryad-core/lymaille#DEC-32`)
   Then l'abonné de la première session reçoit l'événement `host` `ui.navigate` avec `{"to": "/projets"}` (ou la forme que le module construit), la seconde rien
+
+Scenario: le prompt système est rendu et masqué
+  Given un agent dont le prompt est `Cluster {{context.params.cluster}}, agent {{session.agent_id}}, clé {{context.params.cle}}`, un contexte où `cluster` vaut `prod-1` et `cle` la valeur de la clé du fournisseur
+  When un tour est joué
+  Then la requête porte `Cluster prod-1, agent <id de l'agent>` et jamais la clé ; aucun `{{` n'y figure
+
+Scenario: une variable absente du gabarit refuse l'ouverture
+  Given un agent dont le prompt cite `{{context.params.inconnu}}`
+  When la session est assemblée
+  Then l'erreur est `InvalidDefinition` commençant par `system prompt template invalid`, qui ne cite pas le gabarit, et aucun tour n'est joué
+
+Scenario: une reprise sans changement n'ouvre aucun segment
+  Given une session au prompt rendu, jouée puis reprise deux fois sans changement de définition ni de contexte
+  When chaque reprise joue un tour
+  Then l'état n'a toujours qu'un segment
+
+Scenario: une session au seuil de contexte compacte et continue
+  Given un profil au budget de contexte réduit, et un fournisseur scripté qui rend un résumé à la demande de compaction puis une réponse
+  When un tour dépasse le seuil
+  Then la compaction a lieu par le fournisseur de la session (la requête de résumé porte la transcription), l'historique repart du résumé, et le tour est `Valid` au lieu d'échouer

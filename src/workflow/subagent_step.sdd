@@ -33,6 +33,7 @@ References:
     `ScratchpadEngine::builder`, `RigConfig`/`RigProvider`, `CancelHandle`, `SessionState` — API à relire en source (`[?]`)
 
 Must:
+  **Amendement du 2026-12-03 (lot 6 « assemblage », DSD `lymaille` `OI-17`, `OI-18`)** : mêmes points (a) et (b) que ../lymaille/interactive/assemble.sdd — prompt rendu avec `SessionSkills::session_meta(identifiant de l'agent, state.created_at())` puis masqué par le redactor du step (clé du fournisseur), échec de rendu en `StepError` non retryable à message fixe nommant le gabarit ; compaction par `ProviderSummarizer` sur le fournisseur et le profil du step, rejeu du profil ; `NoSummarizer` disparaît.
   `SubagentStep` — struct `pub`. `pub struct SubagentDeps { pub db: DatabaseConnection, pub secrets: Arc<dyn SecretResolver>, pub readers:
     Arc<ResourceReaders>, pub host: Option<SharedHost> }` (les dépendances que l'application fournit ; `host` : amendement DEC-27, `None` par défaut). `pub fn new(deps: SubagentDeps) -> Self`.
     `pub fn with_max_secs_ceiling(self, ceiling: u64) -> Result<Self, LymailleError>` (amendement DEC-29) : `ceiling` dans `1..=LONG_CEILING_MAX_SECS`, sinon
@@ -194,6 +195,9 @@ Tasks:
     [?] Couture de test `#[cfg(test)] with_admin_only` sur `SubagentDeps` (champ privé `admin_only`, défaut `ADMIN_ONLY_MODULES`) pour tester le refus
     d'une dépendance réservée sans dépendre d'un module d'hôte inexistant en batch — même forme que les coutures `inference`/`mcp` déjà actées.
     Acceptable ? Choix provisoire : conservée, sous `cfg(test)` uniquement.
+  [ ] Lot 6, case A4 (prompt rendu et compaction du sous-agent, DSD `lymaille` `OI-17`, `OI-18`) : tests d'abord (`Scenario` « le sous-agent
+    reçoit son prompt rendu », « un gabarit invalide échoue le step sans tour »), puis les deux points dans ./subagent_step.rs. Après
+    ../lymaille/natives.sdd (A1).
 
   [ ] Modules amont `prometheus`, `loki` et `feeds` (arbitré le 2026-11-23, DSD `lymaille` `DEC-34`) : `SubagentDeps` gagne un champ `pub upstream: Arc<UpstreamModules>` (`Default` : aucun client) ; le registre du step devient `Capabilities::compiled()` + **`upstream.apply(…)`** + `resources` + rôles MCP (mêmes ordre et garde de collision que ./../lymaille/interactive/assemble.sdd) ; la liste `admin_only` lue par `check_grants` (aujourd'hui `&'static [&'static str]`) devient `ADMIN_ONLY_MODULES` ∪ `upstream.reserved_names()` (un `Vec`, la couture `#[cfg(test)] with_admin_only` suit). Test d'abord (un seul `Scenario` ci-dessous), puis ./subagent_step.rs. Après ./../lymaille/upstream.sdd, même branche `feat/upstream`. Fichier : ./subagent_step.rs.
   [x] Lot 4, case M6 : montage commun de la mémoire — tests d'abord (`Scenario` « un sous-agent lit la mémoire utilisateur sans pouvoir l'écrire »,
@@ -341,3 +345,13 @@ Scenario: un sous-agent lit un skill et son contexte
   Given un toolset du contexte portant le skill `deploy`, un second toolset, enregistré avant la règle, portant un skill `rhai-pad`, et un provider qui appelle `skill` avec `deploy`, puis `session_context()`, puis soumet son résultat
   When le step est exécuté
   Then les requêtes annoncent `rhai_pad` puis `skill`, le corps rendu du skill est reçu sans la clé du provider, `session_context()` répond, et la tâche s'ouvre sur l'avis du toolset écarté, raison `a skill name is reserved`
+
+Scenario: le sous-agent reçoit son prompt rendu
+  Given un agent sous-agent dont le prompt cite `{{context.params.cluster}}` et `{{session.agent_id}}`, et un contexte où `cluster` vaut `prod-1`
+  When le step est exécuté
+  Then la première requête porte le prompt rendu, sans `{{`, et jamais la clé du fournisseur
+
+Scenario: un gabarit invalide échoue le step sans tour
+  Given un agent sous-agent dont le prompt cite une variable absente
+  When le step est exécuté
+  Then `StepError { retryable: false }` dont le message commence par `system prompt template invalid`, sans requête d'inférence
