@@ -40,6 +40,11 @@ Exposes:
 
 Tasks:
   [x] Tests d'abord (SQLite mémoire), puis ./session_index.rs.
+  [ ] Lot correctif C4, case P1 (2026-12-03, relevé à la clôture du lot 4 ; décision du développeur principal) : `script_errors` lit la
+    colonne `turn` (`INTEGER`, int4 sous PostgreSQL, ./../migration.rs) en `Option<i64>` : sous PostgreSQL, toute ligne fait échouer l'appel
+    (`database failed to decode a stored column`). Test d'abord (`Scenario` « script_errors se relit sous PostgreSQL », rouge sous le banc
+    `MIRYAD_TEST_PG_URL`), puis lecture au type de la colonne dans ./session_index.rs, conversion en `u64` inchangée. Le validator relit les
+    autres lectures de colonnes entières de `src/lymaille/store/` (type lu contre type migré) et nomme tout autre écart.
 
 Done when:
   Les `Scenario` sont verts sous `lymaille` ; la spec est relue et approuvée avant ./session_index.rs.
@@ -68,3 +73,8 @@ Scenario: script_errors est cloisonné
   Given des erreurs de script d'une session de `alice`
   When `bob` (non-admin) appelle `script_errors` sur cet identifiant
   Then liste vide
+
+Scenario: script_errors se relit sous PostgreSQL
+  Given une base PostgreSQL de test (`MIRYAD_TEST_PG_URL`) et deux erreurs de script consignées aux tours 1 et 3 d'une session d'`alice`
+  When `alice` appelle `script_errors` sur cette session
+  Then les deux erreurs reviennent, aux tours 1 puis 3, sans erreur de décodage ; le même test passe sous SQLite

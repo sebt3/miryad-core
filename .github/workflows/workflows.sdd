@@ -121,6 +121,7 @@ Must:
     `MIRYAD_TEST_PG_URL` pointe ce service pour le seul job `banc-pg`. Il exécute `cargo test --all-features -- --ignored` avec **la liste explicite des filtres** des tests qui n'exigent que PostgreSQL : `banc_pg`, et les modules ou noms des tests PostgreSQL antérieurs (`dashboards::migration::`, `dashboards::resolve::`, `events::migration::`, `triggers::migration::`, `feeds::`, `lymaille::turn_lock::`, `lymaille::store::events::`, `lymaille::interactive::pg_relay::`, `sur_postgres`, `deux_repliques`).
     Avant les tests, le job crée l'extension **dans `public`** (`CREATE EXTENSION IF NOT EXISTS vector`) : les tests posent un schéma neuf en tête de `search_path` et ne la créent jamais — créée par l'un d'eux, elle vivrait dans son schéma, invisible des autres.
     Aucun test exigeant Restate, `podman` ou un homeserver Matrix n'y est sélectionné. Le job échoue si aucun test n'est exécuté. La toolchain et le cache suivent les autres jobs.
+  **Amendement 2026-12-03 (lot correctif C4, case P4)** : le job `banc-pg` joue en plus, après la boucle des filtres `--ignored`, une course **sans** `--ignored` : `cargo test --all-features --lib lymaille::store::` — les tests de `src/lymaille/store/` choisissent PostgreSQL quand `MIRYAD_TEST_PG_URL` est posée (`test_support::test_db`) ; leurs « passed » s'ajoutent au total, et un échec fait échouer le job.
 
 Must not:
   Publier alors que les tests ou le harnais ont échoué.
@@ -216,6 +217,9 @@ Tasks:
     Validé 2026-11-29 (synthèse validator PASS : job bloquant @banc-pg conforme énoncé par énoncé à l'amendement — @pgvector/@pgvector:@pg17 dont le digest @Docker @Hub concorde avec le commentaire du @YAML, @health-cmd @pg_isready, @identifiants en clair sans @volume, @MIRYAD_TEST_PG_URL au seul job (@grep @2 @occurrences), @CREATE @EXTENSION @vector en @public avant les tests, onze @filtres écrits un par ligne sans ajout, double garde @status/@total contre « aucun test exécuté », @checkout/@toolchain/@cache byte-identiques aux autres jobs ; inventaire @--ignored @--list @75 tests classé : aucun @Restate/@podman/@Matrix sélectionné ; preuve locale verte @33 @passed dont @banc_pg @0 attendu, deux @filtres rejoués par le @validator ; @ci.yml seul touché, @YAML @parse @OK, @specdd @lint @rc @0).
     [?] Le @job lui-même n'est pas prouvé avant le premier @push (pull de l'image, @healthcheck côté @runner, présence du @client @psql sur @ubuntu-latest — supposée, non vérifiée ici, @runner @GitHub) — conforme à la clause de preuve de la case : la preuve en @CI vient au premier @push. Choix provisoire : pousser la preuve au premier @push, rien de plus à faire ici.
     [?] Les filtres @dashboards::resolve:: et @sur_postgres chevauchent deux @Scenario (@33 courses pour @31 @tests @distincts) — conséquence de la liste imposée par l'amendement, rejouée telle quelle. Choix provisoire : garder la liste ; tout retrait est un amendement de la présente spec, à arbitrer.
+  [ ] Lot correctif C4, case P4 (2026-12-03, accord du développeur principal donné le même jour pour l'amendement de la CI) : après P1 à P3,
+    la course `cargo test --all-features --lib lymaille::store::` sans `--ignored` dans le job `banc-pg` de ./ci.yml, comptée dans le total ;
+    vérifiée localement contre le banc avant le commit.
 
 Done when:
   La CI prouve les tests, le harnais et le formatage sur chaque combinaison de features, et un

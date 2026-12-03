@@ -40,6 +40,11 @@ Exposes:
 
 Tasks:
   [x] Tests d'abord (SQLite mémoire), puis ./draft.rs.
+  [ ] Lot correctif C4, case P2 (2026-12-03) : l'helper de test `row_count` sélectionne `Alias::new("*")`, que PostgreSQL quote en
+    colonne `"*"` (42703) : les tests qui comptent des lignes ne passent que sous SQLite. Réécrire l'helper de façon portable (sélection de
+    `Asterisk` ou d'une colonne de clé, ou `COUNT(*)` lu sous un alias explicite), dans ./toolset.rs et ./draft.rs, tests seulement ; les
+    tests existants passent sous SQLite et sous le banc PostgreSQL (`cargo test --all-features --lib lymaille::store::` avec
+    `MIRYAD_TEST_PG_URL`). Aucun changement de code de production.
 
 Done when:
   Les `Scenario` sont verts sous `lymaille` ; la spec est relue et approuvée avant ./draft.rs.
