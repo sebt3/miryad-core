@@ -83,7 +83,8 @@ Tasks:
       scénario neuf asserté en entier, appels compris ; `banc_pg` 32 passés, 0 échec ; deux
       mutations rouges (lignes restantes non espacées, run non arrêté) ; ./reconcile.rs de
       production inchangé.
-  [ ] Lot 7, case S1 (`DEC-14`) : tests d'abord (`Scenario` « la réconciliation d'une portée ne touche qu'elle »), puis `reconcile_scope` dans ./reconcile.rs.
+  [x] Lot 7, case S1 (`DEC-14`) : tests d'abord (`Scenario` « la réconciliation d'une portée ne touche qu'elle »), puis `reconcile_scope` dans ./reconcile.rs.
+    Validé le 2026-12-03 (validator PASS : fichier reconstruit après une troncature conforme à HEAD, les 11 tests existants présents et identiques, seule la fixture `table_posee` reçoit une colonne `owner` par défaut `'a'` ; production limitée à `reserver` paramétré par la portée et la limite, `Decor` étendu, extraction à l'identique de `traiter_reservations`, ajout de `reconcile_scope` ; chemin global inchangé ; colonnes `&'static str` passées par `quote`, valeurs liées, paramètres numérotés à la suite du prédicat, un seul lot `LIMIT max_rows`, sans fournisseur aucune requête, cible absente `not_registered` ; mutations portée ignorée et max_rows ignoré rouges ; module 14 passés sous le banc, `banc_pg` 33 passés ; batterie de case verte ; `#[allow(dead_code)]` provisoire citant ../lymaille/semantic.sdd S4).
 
 Done when:
   Les `Scenario` sont verts sur `embedding` et `--all-features`, banc joué.

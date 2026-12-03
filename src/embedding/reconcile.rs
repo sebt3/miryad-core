@@ -23,6 +23,7 @@ use sea_orm::entity::prelude::DateTimeUtc;
 
 use crate::embedding::config::EmbeddingLimits;
 use crate::embedding::config::EmbeddingService;
+use crate::embedding::error::EmbeddingError;
 use crate::embedding::error::EmbeddingFailure;
 use crate::embedding::provider::Embedding;
 use crate::embedding::provider::EmbeddingProvider;
@@ -78,43 +79,54 @@ struct Reservation {
 }
 
 /// La réservation d'un lot (`./reconcile.sdd`, `Must`) : **une seule instruction** qui pose le
-/// bail sur les lignes à traiter dont le bail courant est absent ou échu, au plus `batch_size`,
-/// `FOR UPDATE SKIP LOCKED`, par essais croissants puis clé croissante, et rend clé, révision et
-/// essais. `maintenant` et l'échéance du bail viennent de l'horloge, relus à chaque lot.
+/// bail sur les lignes à traiter dont le bail courant est absent ou échu, dans la conjonction des
+/// égalités `portee` (vide pour le run global), au plus `limite`, `FOR UPDATE SKIP LOCKED`, par
+/// essais croissants puis clé croissante, et rend clé, révision et essais. Les valeurs de la
+/// portée sont liées ; les noms de colonnes sont statiques (fixés par le code appelant).
+/// `maintenant` et l'échéance du bail viennent de l'horloge, relus à chaque lot.
 async fn reserver(
-    db: &DatabaseConnection,
+    decor: &Decor<'_>,
     cible: &dyn Target,
-    modele: &str,
-    dimensions: usize,
-    limites: &EmbeddingLimits,
+    limite: i64,
+    portee: &[(&'static str, String)],
     maintenant: DateTimeUtc,
 ) -> Result<Vec<Reservation>, DbErr> {
     let table = quote(cible.table());
     let cle = quote(cible.id_column());
     // La dimension est validée à 1..=16_000 par ./config.sdd : la conversion est sans échec
     // atteignable ; hors plage, un modèle impossible ne réserverait rien d'erroné.
-    let dimensions = i32::try_from(dimensions).unwrap_or(i32::MAX);
-    let (a_traiter, mut valeurs) = needs_work_sql(modele, dimensions, 1);
-    // Paramètres : 1 modèle et 2 dimension (prédicat), 3 borne inférieure du bail, 4 taille du
-    // lot, 5 échéance du bail posé.
-    let limite = i64::try_from(limites.batch_size).unwrap_or(0); // borne 1..=1_000 (./config.sdd)
-    let secondes = i64::try_from(limites.lease_secs).unwrap_or(i64::MAX); // borne 60..=86_400
+    let dimensions = i32::try_from(decor.dimensions).unwrap_or(i32::MAX);
+    let (a_traiter, mut valeurs) = needs_work_sql(decor.modele, dimensions, 1);
+    // Paramètres : 1 modèle et 2 dimension (prédicat) ; 3 et suivants, une valeur par égalité de
+    // la portée ; puis la borne inférieure du bail, la taille du lot et l'échéance du bail posé.
+    let mut egalites: Vec<String> = Vec::with_capacity(portee.len());
+    for (index, (colonne, valeur)) in portee.iter().enumerate() {
+        let parametre = 3usize.saturating_add(index);
+        egalites.push(format!(" AND {} = ${parametre}", quote(colonne)));
+        valeurs.push(Value::from(valeur.clone()));
+    }
+    let clause_portee = egalites.concat();
+    let p_bail = 3usize.saturating_add(portee.len());
+    let p_limite = p_bail.saturating_add(1);
+    let p_echeance = p_bail.saturating_add(2);
+    let secondes = i64::try_from(decor.limites.lease_secs).unwrap_or(i64::MAX); // borne 60..=86_400
     let duree = chrono::TimeDelta::try_seconds(secondes).unwrap_or_default();
     let echeance = maintenant.checked_add_signed(duree).unwrap_or(maintenant);
     valeurs.push(Value::from(maintenant));
     valeurs.push(Value::BigInt(Some(limite)));
     valeurs.push(Value::from(echeance));
     let sql = format!(
-        "UPDATE {table} SET \"embedding_claimed_until\" = $5 \
+        "UPDATE {table} SET \"embedding_claimed_until\" = ${p_echeance} \
          WHERE {cle} IN (SELECT {cle} FROM {table} \
-         WHERE {a_traiter} \
-         AND (\"embedding_claimed_until\" IS NULL OR \"embedding_claimed_until\" <= $3) \
-         ORDER BY \"embedding_attempts\", {cle} LIMIT $4 \
+         WHERE {a_traiter}{clause_portee} \
+         AND (\"embedding_claimed_until\" IS NULL OR \"embedding_claimed_until\" <= ${p_bail}) \
+         ORDER BY \"embedding_attempts\", {cle} LIMIT ${p_limite} \
          FOR UPDATE SKIP LOCKED) \
          RETURNING {cle}::bigint AS cle, \"embedding_revision\" AS revision, \
          \"embedding_attempts\" AS tentatives"
     );
-    let lignes = db
+    let lignes = decor
+        .db
         .query_all_raw(Statement::from_sql_and_values(DbBackend::Postgres, sql, valeurs))
         .await?;
     let mut reservations = Vec::with_capacity(lignes.len());
@@ -226,7 +238,9 @@ fn tracer_espacement(table: &str, cle: i64, categorie: &str) {
 struct Decor<'a> {
     db: &'a DatabaseConnection,
     modele: &'a str,
+    dimensions: usize,
     limites: &'a EmbeddingLimits,
+    provider: &'a dyn EmbeddingProvider,
 }
 
 /// Écrire le rendu d'un texte sur sa ligne (`./reconcile.sdd`, `Must`) : vecteur conditionné à la
@@ -400,6 +414,62 @@ pub async fn reconcile(service: &EmbeddingService) -> Result<ReconcileReport, Em
     reconcile_with(service, &chrono::Utc::now).await
 }
 
+/// Le traitement d'un lot réservé (`./reconcile.sdd`, `Must`) : textes lus par la cible, identifiant
+/// disparu ignoré, texte vide soldé sans fournisseur, les autres vectorisés par un seul appel.
+/// Rend la suite du run imposée par le sort du lot.
+async fn traiter_reservations(
+    decor: &Decor<'_>,
+    cible: &dyn Target,
+    maintenant: DateTimeUtc,
+    reservees: Vec<Reservation>,
+    rapport: &mut ReconcileReport,
+) -> Result<Suite, EmbeddingFailure> {
+    let db = decor.db;
+    let cles: Vec<i64> = reservees.iter().map(|reservation| reservation.cle).collect();
+    let par_cle: HashMap<i64, String> = cible.texts(db, &cles).await?.into_iter().collect();
+    let mut a_vectoriser: Vec<(Reservation, String)> = Vec::new();
+    for reservation in reservees {
+        match par_cle.get(&reservation.cle) {
+            // Un identifiant disparu est ignoré (`./reconcile.sdd`, `Must`).
+            None => {}
+            Some(texte) if texte.trim().is_empty() => {
+                let ecriture = ecrire_ligne(db, cible, reservation, None, decor.modele, maintenant).await;
+                match ecriture {
+                    Ok(touche) => {
+                        if touche == 0 {
+                            rapport.superseded = rapport.superseded.saturating_add(1);
+                        } else {
+                            rapport.empty = rapport.empty.saturating_add(1);
+                        }
+                    }
+                    // Un `DbErr` à l'écriture : espacer la ligne (échec tracé et ignoré), puis
+                    // rendre l'erreur d'origine (`./reconcile.sdd`, `Must`).
+                    Err(erreur) => {
+                        if espacer(db, cible, reservation, decor.limites, maintenant)
+                            .await
+                            .is_err()
+                        {
+                            tracing::warn!(
+                                table = cible.table(),
+                                cle = reservation.cle,
+                                categorie = "erreur de base",
+                                "embedding espacement apres erreur de base"
+                            );
+                        }
+                        return Err(EmbeddingFailure::Db(erreur));
+                    }
+                }
+            }
+            Some(texte) => a_vectoriser.push((reservation, texte.clone())),
+        }
+    }
+    if a_vectoriser.is_empty() {
+        return Ok(Suite::Poursuite);
+    }
+    // Les textes du lot partent en un seul appel, hors de toute transaction.
+    vectoriser_lot(decor, decor.provider, cible, maintenant, &a_vectoriser, rapport).await
+}
+
 /// Le corps du run avec une horloge injectée (`./reconcile.sdd`, `Exposes`) : `maintenant` est
 /// relu à l'horloge **à chaque lot**, le bail court depuis la réservation et non depuis le début
 /// du run. Aucune transaction n'est ouverte pendant un appel au fournisseur.
@@ -419,15 +489,16 @@ pub(crate) async fn reconcile_with(
         // Sans fournisseur : rapport nul, aucune requête (`./reconcile.sdd`, `Must`).
         return Ok(ReconcileReport::default());
     };
-    let db = service.db();
-    let limites = service.limits();
     let modele = provider.model_id().to_owned();
-    let dimensions = provider.dimensions();
+    let limites = service.limits();
     let decor = Decor {
-        db,
+        db: service.db(),
         modele: &modele,
+        dimensions: provider.dimensions(),
         limites: &limites,
+        provider,
     };
+    let limite = i64::try_from(limites.batch_size).unwrap_or(0); // borne 1..=1_000 (./config.sdd)
     let mut rapport = ReconcileReport::default();
     // Un `Unavailable` espace puis arrête tout le run (`./reconcile.sdd`, `Must`) : plus de
     // réservation, plus de table, le rapport part en `Ok`.
@@ -438,57 +509,15 @@ pub(crate) async fn reconcile_with(
         }
         for _ in 0..limites.max_batches_per_run {
             let maintenant = clock();
-            let reservees = reserver(db, cible, &modele, dimensions, &limites, maintenant).await?;
+            let reservees = reserver(&decor, cible, limite, &[], maintenant).await?;
             if reservees.is_empty() {
                 break; // réservation vide : passer à la table suivante
             }
             rapport.claimed = rapport
                 .claimed
                 .saturating_add(u64::try_from(reservees.len()).unwrap_or(u64::MAX));
-            let cles: Vec<i64> = reservees.iter().map(|reservation| reservation.cle).collect();
-            let par_cle: HashMap<i64, String> = cible.texts(db, &cles).await?.into_iter().collect();
-            let mut a_vectoriser: Vec<(Reservation, String)> = Vec::new();
-            for reservation in reservees {
-                match par_cle.get(&reservation.cle) {
-                    // Un identifiant disparu est ignoré (`./reconcile.sdd`, `Must`).
-                    None => {}
-                    Some(texte) if texte.trim().is_empty() => {
-                        let ecriture = ecrire_ligne(db, cible, reservation, None, &modele, maintenant).await;
-                        match ecriture {
-                            Ok(touche) => {
-                                if touche == 0 {
-                                    rapport.superseded = rapport.superseded.saturating_add(1);
-                                } else {
-                                    rapport.empty = rapport.empty.saturating_add(1);
-                                }
-                            }
-                            // Un `DbErr` à l'écriture : espacer la ligne (échec tracé et ignoré),
-                            // puis rendre l'erreur d'origine (`./reconcile.sdd`, `Must`).
-                            Err(erreur) => {
-                                if espacer(db, cible, reservation, &limites, maintenant)
-                                    .await
-                                    .is_err()
-                                {
-                                    tracing::warn!(
-                                        table = cible.table(),
-                                        cle = reservation.cle,
-                                        categorie = "erreur de base",
-                                        "embedding espacement apres erreur de base"
-                                    );
-                                }
-                                return Err(EmbeddingFailure::Db(erreur));
-                            }
-                        }
-                    }
-                    Some(texte) => a_vectoriser.push((reservation, texte.clone())),
-                }
-            }
-            if a_vectoriser.is_empty() {
-                continue;
-            }
-            // Les textes du lot partent en un seul appel, hors de toute transaction.
             if let Suite::ArretDuRun =
-                vectoriser_lot(&decor, provider, cible, maintenant, &a_vectoriser, &mut rapport).await?
+                traiter_reservations(&decor, cible, maintenant, reservees, &mut rapport).await?
             {
                 arret_du_run = true;
                 break;
@@ -507,14 +536,65 @@ pub(crate) async fn reconcile_with(
     Ok(rapport)
 }
 
+/// La réconciliation d'une portée (`./reconcile.sdd`, `Must`, DEC-14) : le corps de `reconcile`
+/// sur la seule cible `table`, la réservation restreinte à la conjonction des égalités `scope` et
+/// à au plus `max_rows` lignes, en **un** lot. Sans fournisseur : rapport nul, aucune requête.
+/// Cible non enregistrée : `InvalidDeclaration("not_registered")`.
+///
+/// # Errors
+///
+/// [`EmbeddingFailure::Db`] pour tout `DbErr` nu levé par la base ;
+/// [`EmbeddingFailure::Invalid`] nommant `not_registered` si la table n'est pas enregistrée.
+#[allow(dead_code)] // ../lymaille/semantic.sdd, case S4 : consommateur attendu (reconciliation par portée).
+pub(crate) async fn reconcile_scope(
+    service: &EmbeddingService,
+    table: &str,
+    scope: &[(&'static str, String)],
+    max_rows: u64,
+) -> Result<ReconcileReport, EmbeddingFailure> {
+    let Some(provider) = service.provider() else {
+        // Sans fournisseur : rapport nul, aucune requête (`./reconcile.sdd`, `Must`).
+        return Ok(ReconcileReport::default());
+    };
+    let Some(cible) = service.target(table) else {
+        return Err(EmbeddingFailure::Invalid(EmbeddingError::InvalidDeclaration(
+            "not_registered",
+        )));
+    };
+    let modele = provider.model_id().to_owned();
+    let limites = service.limits();
+    let decor = Decor {
+        db: service.db(),
+        modele: &modele,
+        dimensions: provider.dimensions(),
+        limites: &limites,
+        provider,
+    };
+    let maintenant = chrono::Utc::now();
+    let limite = i64::try_from(max_rows).unwrap_or(i64::MAX);
+    let reservees = reserver(&decor, cible, limite, scope, maintenant).await?;
+    let mut rapport = ReconcileReport::default();
+    if reservees.is_empty() {
+        return Ok(rapport);
+    }
+    rapport.claimed = u64::try_from(reservees.len()).unwrap_or(u64::MAX);
+    traiter_reservations(&decor, cible, maintenant, reservees, &mut rapport).await?;
+    Ok(rapport)
+}
+
 #[cfg(test)]
 mod tests {
     use super::ReconcileReport;
     use super::reconcile;
+    use super::reconcile_scope;
     use super::reconcile_with;
     use crate::embedding::config::EmbeddingService;
+    use crate::embedding::error::EmbeddingError;
+    use crate::embedding::error::EmbeddingFailure;
+    use crate::embedding::test_support::ScriptedProvider;
     use sea_orm::DbBackend;
     use sea_orm::MockDatabase;
+    use std::sync::Arc;
 
     /// Scenario « sans fournisseur rien n'est fait » : un service sans fournisseur sur un
     /// `MockDatabase` sans attente rend un rapport nul et **aucune requête** n'atteint la base
@@ -528,6 +608,50 @@ mod tests {
             .await
             .expect("sans fournisseur le rapport est nul");
         assert_eq!(rapport, ReconcileReport::default(), "rapport nul");
+        assert!(
+            temoin.into_transaction_log().is_empty(),
+            "aucune requete ne doit atteindre la base"
+        );
+    }
+
+    /// Scenario « la réconciliation d'une portée sans fournisseur ne fait rien » : rapport nul,
+    /// aucune requête n'atteint la base (journal vide).
+    #[tokio::test]
+    async fn scenario_portee_sans_fournisseur_rien_n_est_fait() {
+        let db = MockDatabase::new(DbBackend::Postgres).into_connection();
+        let temoin = db.clone();
+        let service = EmbeddingService::new(db).expect("la base PostgreSQL fictive se monte");
+        let rapport = reconcile_scope(&service, "reconcile_notes", &[], 2)
+            .await
+            .expect("sans fournisseur la portee rend un rapport nul");
+        assert_eq!(rapport, ReconcileReport::default(), "rapport nul");
+        assert!(
+            temoin.into_transaction_log().is_empty(),
+            "aucune requete ne doit atteindre la base"
+        );
+    }
+
+    /// Scenario « une portée sur une cible non enregistrée est refusée » : avec fournisseur, la
+    /// table absente de `EmbeddingService` rend `InvalidDeclaration("not_registered")` avant
+    /// toute requête.
+    #[tokio::test]
+    async fn scenario_portee_cible_non_enregistree_refusee() {
+        let db = MockDatabase::new(DbBackend::Postgres).into_connection();
+        let temoin = db.clone();
+        let service = EmbeddingService::new(db)
+            .expect("la base PostgreSQL fictive se monte")
+            .with_provider(Arc::new(ScriptedProvider::nouveau("m1", 4)))
+            .expect("le fournisseur se monte");
+        let erreur = reconcile_scope(&service, "absente", &[], 2)
+            .await
+            .expect_err("une table non enregistree est refusee");
+        assert!(
+            matches!(
+                erreur,
+                EmbeddingFailure::Invalid(EmbeddingError::InvalidDeclaration("not_registered"))
+            ),
+            "la regle nommee est not_registered : {erreur:?}"
+        );
         assert!(
             temoin.into_transaction_log().is_empty(),
             "aucune requete ne doit atteindre la base"
@@ -557,6 +681,7 @@ mod tests {
     mod banc_pg {
         use super::ReconcileReport;
         use super::reconcile;
+        use super::reconcile_scope;
         use super::reconcile_with;
         use crate::embedding::config::EmbeddingLimits;
         use crate::embedding::config::EmbeddingService;
@@ -620,7 +745,7 @@ mod tests {
         async fn table_posee(titres: &[&str]) -> DatabaseConnection {
             let db = crate::embedding::test_support::pg_db().await;
             db.execute_unprepared(
-                "CREATE TABLE reconcile_notes (id integer PRIMARY KEY, title text NOT NULL)",
+                "CREATE TABLE reconcile_notes (id integer PRIMARY KEY, title text NOT NULL, owner text NOT NULL DEFAULT 'a')",
             )
             .await
             .expect("la table reconcile_notes se pose");
@@ -1295,6 +1420,50 @@ mod tests {
             assert!(stale, "la cinquieme ligne n'est pas touchee");
             assert_eq!(attempts, 0);
             assert!(!bail);
+        }
+
+        /// Scenario « la réconciliation d'une portée ne touche qu'elle » : cinq lignes dont les
+        /// ids 1 et 2 ont `owner` `b` et les ids 3, 4, 5 `owner` `a`. `reconcile_scope` sur
+        /// `owner = a` avec `max_rows` 2 : les ids 3 et 4 sont vectorisées ; la ligne 5 de la
+        /// portée et les lignes de l'autre portée restent à traiter (vecteur NULL, aucun modèle
+        /// écrit, rien envoyé pour elles).
+        #[tokio::test]
+        #[ignore = "exige PostgreSQL (MIRYAD_TEST_PG_URL)"]
+        async fn scenario_la_reconciliation_d_une_portee_ne_touche_qu_elle() {
+            let db = table_posee(&["un", "deux", "trois", "quatre", "cinq"]).await;
+            db.execute_unprepared("UPDATE reconcile_notes SET owner = 'b' WHERE id IN (1, 2)")
+                .await
+                .expect("les proprietaires se posent");
+            let fournisseur = Arc::new(ScriptedProvider::nouveau("m1", 4));
+            let service = service_sur(&db, Arc::clone(&fournisseur), EmbeddingLimits::default());
+            let portee = [("owner", "a".to_owned())];
+            let rapport = reconcile_scope(&service, "reconcile_notes", &portee, 2)
+                .await
+                .expect("la portee se reconcilie");
+            assert_eq!(rapport.claimed, 2, "deux lignes reservees dans la portee");
+            assert_eq!(rapport.embedded, 2, "deux lignes vectorisees");
+
+            for id in [3, 4] {
+                let (nul, _, modele, embedded, _, _, _) = etat_crate(&db, id).await;
+                assert!(!nul, "la ligne {id} de la portee a son vecteur");
+                assert_eq!(modele.as_deref(), Some("m1"), "le modele est ecrit sur {id}");
+                assert!(embedded, "embedded_at est pose sur {id}");
+            }
+            for id in [1, 2, 5] {
+                let (nul, _, modele, embedded, _, attempts, bail) = etat_crate(&db, id).await;
+                assert!(nul, "la ligne {id} reste sans vecteur");
+                assert_eq!(modele, None, "aucun modele n'est ecrit sur {id}");
+                assert!(!embedded, "embedded_at reste nul sur {id}");
+                assert_eq!(attempts, 0, "aucun essai sur {id}");
+                assert!(!bail, "aucun bail sur {id}");
+            }
+            let mut envoyes: Vec<String> = fournisseur.appels().into_iter().flatten().collect();
+            envoyes.sort();
+            assert_eq!(
+                envoyes,
+                vec!["quatre".to_owned(), "trois".to_owned()],
+                "seuls les textes des deux lignes reservees partent au fournisseur"
+            );
         }
 
         /// Scenario « une troncature se signale sans le texte » : un fournisseur qui tronque un
