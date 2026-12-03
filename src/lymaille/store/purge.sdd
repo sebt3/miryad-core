@@ -55,8 +55,9 @@ Tasks:
     Validé 2026-11-16 (batterie COMPLÈTE verte `BATTERY_FAIL=0`, 17 combinaisons tests + clippy, fmt, `cargo tree` ; relecture `spec-dd` + batterie tenue par le primary). `PurgeReport.session_events: u64` ; `purge_sessions` appelle `SeaEventLog::purge_before(cutoff)` au même seuil, dans sa propre requête (étape 3). Scenario « la purge supprime les événements anciens » verrouillé.
     propre requête, comme les autres ; une panne de cette suppression est une erreur `Store`, les suppressions précédentes restent valides) ; `Scenario` « la purge supprime les événements anciens ». Tests d'abord (SQLite mémoire), puis ./purge.rs.
     Après ./events.sdd (tâche « Déclaration et ré-exports »). `[?]` de rétention propre au journal : voir ./events.sdd.
-  [ ] Lot 4, case M8 : la mémoire de session part avec sa session — test d'abord (`Scenario` ci-dessous), puis ./purge.rs ; le littéral
+  [x] Lot 4, case M8 : la mémoire de session part avec sa session — test d'abord (`Scenario` ci-dessous), puis ./purge.rs ; le littéral
     `PurgeReport` du test de ./mod.rs gagne le champ.
+    Validé le 2026-12-03 (validator PASS : fmt, tests et clippy --all-targets en complet et vanyline, clippy lib --features lymaille verts ; tests de purge verts sous SQLite et sous PostgreSQL (banc miryad-pgvector, 10/10) ; critère des Memory identique à celui des sessions (même cutoff, même comparaison, clé (subject, session_id)) ; mutations tuées : suppression retirée, rapprochement sans subject, niveau non filtré, ordre inversé, et après complément `the_exact_cutoff_is_kept` : `<=` sur les sessions et `<=` sur les Memory ; limite de la session reprise entre les deux suppressions reportée dans DSD `memoire-semantique#DEC-5`).
 
 Done when:
   Les `Scenario` sont verts sous `lymaille` ; la spec est relue et approuvée avant ./purge.rs.

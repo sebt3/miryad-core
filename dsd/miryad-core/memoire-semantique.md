@@ -101,7 +101,7 @@ Donner aux agents des sessions assemblées par la crate une mémoire qu'ils peuv
     - **Context:** la table des `Memory` n'a aucune date, seule `purge_sessions` supprime des sessions, et sa spec exclut les mémoires de la rétention.
     - **Decision:** la purge supprime les `Memory` de session liées aux sessions qu'elle retire, rapprochées par (`subject`, identifiant de session), avant de retirer celles-ci, et les compte dans son rapport.
     - **Alternatives:** les conserver ; leur donner une rétention propre (nouvelle migration).
-    - **Consequences:** aucune migration ; l'interdit de `SpecDD /src/lymaille/store/purge.sdd` se restreint aux mémoires utilisateur ; une purge interrompue entre les deux suppressions se complète au passage suivant.
+    - **Consequences:** aucune migration ; l'interdit de `SpecDD /src/lymaille/store/purge.sdd` se restreint aux mémoires utilisateur ; une purge interrompue entre les deux suppressions se complète au passage suivant. Limite assumée (relevée à la validation du lot 4 M8, 2026-12-03) : sans transaction englobante, une session reprise pile entre les deux suppressions garde sa ligne mais a perdu sa mémoire ; il faut une session inactive au-delà de la rétention et reprise dans cette fenêtre de quelques millisecondes.
     - **Source:** user instruction, 2026-12-01
 
 ## SpecDD Realization
