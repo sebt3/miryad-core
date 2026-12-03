@@ -465,9 +465,11 @@ async fn assemble_with(
     // reprise : un ordre ou une valeur instable ajouterait un segment à chaque tour).
     // Garde : l'outil passe toujours par `skill_tool_de_session`, seul porteur du redactor de session
     // (clé du provider, jeton) ; le test `le_skill_masque_la_cle_du_provider` n'observe que ce chemin.
+    // Amendement du 2026-12-03 (a) : prompt rendu puis masqué, avant que `skills` ne parte dans l'outil.
+    let prompt = prompt_de_session(&resolved, &scope, &skills, state.created_at(), token.as_ref())?;
     let skill_tool = skill_tool_de_session(skills, &resolved, state.created_at(), &limits, token.as_ref())?;
     let segment = SegmentContext::new(
-        resolved.definition.prompt().to_owned(),
+        prompt,
         vec![rhai_pad_definition(), skill_definition()],
         ModelSnapshot::new(resolved.profile.model(), resolved.profile.replay()),
     );
@@ -830,14 +832,7 @@ fn build_engine(
     token: Option<&Zeroizing<String>>,
 ) -> Result<(Arc<ScratchpadEngine>, Vec<String>, SessionSkills), LymailleError> {
     let limits = ScratchpadLimits::new();
-    let resolved_context: ResolvedContext = match scope.context.as_ref() {
-        Some(context) => context
-            .resolve(std::iter::empty::<(String, String, serde_json::Value)>())
-            .map_err(from_toolsets)?,
-        None => empty_context()?
-            .resolve(std::iter::empty::<(String, String, serde_json::Value)>())
-            .map_err(from_toolsets)?,
-    };
+    let resolved_context = resolve_context(scope)?;
     let assembled = assemble(&scope.toolsets, capabilities, &resolved_context, &limits);
     // Amendement du 2026-12-01 (b) : les skills des seuls toolsets présentés, lus avant que la
     // présentation ne parte au moteur.
@@ -903,6 +898,61 @@ fn build_engine(
         notices,
         skills,
     ))
+}
+
+/// Contexte résolu de la portée (le contexte lié, ou le contexte vide sans lien) : paramètres et rôles que le gabarit
+/// du prompt et les skills voient.
+fn resolve_context(scope: &Scope) -> Result<ResolvedContext, LymailleError> {
+    match scope.context.as_ref() {
+        Some(context) => context
+            .resolve(std::iter::empty::<(String, String, serde_json::Value)>())
+            .map_err(from_toolsets),
+        None => empty_context()?
+            .resolve(std::iter::empty::<(String, String, serde_json::Value)>())
+            .map_err(from_toolsets),
+    }
+}
+
+/// Prompt système de la session (amendement du 2026-12-03, point (a)) : la métadonnée est celle de l'outil `skill`
+/// (`session_meta`, sur le début de session connu), le contexte celui de la portée, puis le rendu est masqué.
+fn prompt_de_session(
+    resolved: &Resolved,
+    scope: &Scope,
+    skills: &SessionSkills,
+    started_at: Timestamp,
+    token: Option<&Zeroizing<String>>,
+) -> Result<String, LymailleError> {
+    let context = resolve_context(scope)?;
+    let meta = skills.session_meta(resolved.definition.id(), started_at)?;
+    prompt_systeme(
+        resolved.definition.id(),
+        resolved.definition.prompt(),
+        &context,
+        &meta,
+        &configured_redactor(resolved.api_key.as_ref(), token),
+    )
+}
+
+/// Prompt système d'une session (amendement du 2026-12-03, point (a)) : le gabarit de la définition rendu avec le
+/// contexte résolu et la métadonnée de session, puis masqué par le redactor de la session. Un échec du rendu donne le
+/// texte fixe `system prompt template invalid` ; le message de `lymaille` (qui peut citer des lignes du gabarit) ne part
+/// qu'en trace serveur, avec l'identifiant de l'agent.
+fn prompt_systeme(
+    agent_id: &str,
+    gabarit: &str,
+    context: &ResolvedContext,
+    meta: &::lymaille::SessionMeta,
+    redactor: &::lymaille::Redactor,
+) -> Result<String, LymailleError> {
+    match ::lymaille::render_prompt(gabarit, context, meta) {
+        Ok(rendu) => Ok(redactor.redact(&rendu)),
+        Err(error) => {
+            tracing::warn!(agent = agent_id, error = %error, "system prompt template invalid");
+            Err(LymailleError::InvalidDefinition(
+                "system prompt template invalid".to_owned(),
+            ))
+        }
+    }
 }
 
 /// Outil `skill` d'une session (amendement du 2026-12-01, point (d)) : les skills présentés, le
@@ -3702,5 +3752,174 @@ mod tests {
         let relu: ToolsetContext =
             serde_json::from_value(json).expect("le JSON se redeserialise en contexte");
         assert_eq!(toolset_context_roles(&relu), attendu);
+    }
+
+    /// Agent de test au prompt donné, profil `qwen`, en nature `Work`.
+    fn agent_avec_prompt(id: &str, prompt: &str) -> AgentDefinition {
+        AgentDefinition::new(id.to_owned(), AgentKind::Work, prompt.to_owned())
+            .with_profile("qwen".to_owned())
+    }
+
+    /// Contexte utilisateur `moncontexte` (sans toolset) portant les paramètres donnés.
+    fn contexte_avec_parametres(params: &[(&str, serde_json::Value)]) -> ToolsetContext {
+        let mut context = ToolsetContext::new("moncontexte".to_owned(), ContextLevel::User)
+            .expect("le contexte de fixture se construit");
+        for (name, value) in params {
+            context = context
+                .with_parameter((*name).to_owned(), value.clone())
+                .expect("le paramètre de fixture s'ajoute");
+        }
+        context
+    }
+
+    /// Scenario: le prompt système est rendu et masqué
+    #[tokio::test(flavor = "multi_thread")]
+    async fn le_prompt_systeme_est_rendu_et_masque() {
+        let db = db_test().await;
+        wire_catalog(&db).await;
+        let alice = compte(&db, "alice", false).await;
+        put_agent(
+            &db,
+            &alice,
+            &agent_avec_prompt(
+                "dev",
+                "Cluster {{context.params.cluster}}, agent {{session.agent_id}}, clé {{context.params.cle}}",
+            ),
+        )
+        .await;
+        inserer_contexte_de(
+            &db,
+            alice.user_id,
+            contexte_avec_parametres(&[("cluster", json!("prod-1")), ("cle", json!("cle-fixe"))]),
+        )
+        .await;
+        let provider = Arc::new(ScriptedProvider::new(vec![Ok(final_text("fin"))]));
+        let deps = deps_with(db.clone(), Arc::clone(&provider), SpyFactory::new());
+        let session = SessionId::new("s-prompt-rendu").expect("identifiant de session de test");
+        inserer_session(&deps, &alice, &session, "moncontexte", SessionKind::Work).await;
+        let mut assembled = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("l'assemblage de travail réussit");
+        let _tour = assembled.run_turn("bonjour").await.expect("le tour se joue");
+
+        let requetes = provider.requests();
+        let systeme = requetes[0].system_prompt();
+        assert!(
+            systeme.starts_with("Cluster prod-1, agent dev, clé "),
+            "le prompt est rendu avec le contexte et l'agent : {systeme}"
+        );
+        assert!(
+            !systeme.contains("cle-fixe"),
+            "la clé du provider n'atteint jamais le prompt : {systeme}"
+        );
+        assert!(!systeme.contains("{{"), "aucun gabarit ne subsiste : {systeme}");
+    }
+
+    /// Refus d'ouverture d'un agent dont le gabarit est `prompt` : l'erreur rendue, sans tour.
+    async fn refus_du_gabarit(prompt: &str) -> LymailleError {
+        let db = db_test().await;
+        wire_catalog(&db).await;
+        let alice = compte(&db, "alice", false).await;
+        put_agent(&db, &alice, &agent_avec_prompt("dev", prompt)).await;
+        inserer_contexte_de(
+            &db,
+            alice.user_id,
+            contexte_avec_parametres(&[("cluster", json!("prod-1"))]),
+        )
+        .await;
+        let provider = Arc::new(ScriptedProvider::new(Vec::new()));
+        let deps = deps_with(db.clone(), Arc::clone(&provider), SpyFactory::new());
+        let session = SessionId::new("s-gabarit-refuse").expect("identifiant de session de test");
+        inserer_session(&deps, &alice, &session, "moncontexte", SessionKind::Work).await;
+        let refus = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect_err("un gabarit invalide refuse l'ouverture");
+        assert!(provider.requests().is_empty(), "aucun tour n'est joué");
+        refus
+    }
+
+    /// Scenario: une variable absente du gabarit refuse l'ouverture
+    #[tokio::test(flavor = "multi_thread")]
+    async fn une_variable_absente_refuse_louverture() {
+        let refus = refus_du_gabarit("Cluster {{context.params.inconnu}}").await;
+        assert!(
+            matches!(&refus, LymailleError::InvalidDefinition(message) if message == "system prompt template invalid"),
+            "l'erreur est le texte fixe, sans le gabarit ni la variable : {refus:?}"
+        );
+    }
+
+    /// Scenario: une variable absente du gabarit refuse l'ouverture (gabarit à la syntaxe invalide)
+    #[tokio::test(flavor = "multi_thread")]
+    async fn un_gabarit_mal_forme_refuse_louverture_sans_ligne_du_gabarit() {
+        let refus = refus_du_gabarit("Ligne une\nBonjour {{#if cluster}} sans fin").await;
+        assert!(
+            matches!(&refus, LymailleError::InvalidDefinition(message) if message == "system prompt template invalid"),
+            "l'erreur est le texte fixe, sans aucune ligne du gabarit : {refus:?}"
+        );
+    }
+
+    /// Scenario: une reprise sans changement n'ouvre aucun segment
+    #[tokio::test(flavor = "multi_thread")]
+    async fn une_reprise_sans_changement_nouvre_aucun_segment() {
+        let db = db_test().await;
+        wire_catalog(&db).await;
+        let alice = compte(&db, "alice", false).await;
+        put_agent(
+            &db,
+            &alice,
+            &agent_avec_prompt("dev", "Debut {{session.started_at}}"),
+        )
+        .await;
+        inserer_contexte_de(&db, alice.user_id, contexte_avec_parametres(&[])).await;
+        let provider = Arc::new(ScriptedProvider::new(vec![
+            Ok(final_text("premier")),
+            Ok(final_text("second")),
+            Ok(final_text("troisieme")),
+        ]));
+        let horloge = Arc::new(ManualClock::new(Timestamp::from_millis(1_796_119_200_000)));
+        let deps = deps_avec_horloge(db.clone(), Arc::clone(&provider), &horloge);
+        let session = SessionId::new("s-reprise-stable").expect("identifiant de session de test");
+        inserer_session(&deps, &alice, &session, "moncontexte", SessionKind::Work).await;
+
+        // Chaque tour passe par un nouvel assemblage sur le même SessionId, comme le gestionnaire.
+        let mut premier = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("l'assemblage réussit");
+        let _tour = premier
+            .run_turn("bonjour")
+            .await
+            .expect("le premier tour se joue");
+        drop(premier);
+        horloge.advance(Duration::from_secs(60));
+        let mut second = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("la première reprise réussit");
+        let _tour = second.run_turn("encore").await.expect("le second tour se joue");
+        drop(second);
+        horloge.advance(Duration::from_secs(60));
+        let mut troisieme = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("la seconde reprise réussit");
+        let _tour = troisieme
+            .run_turn("encore une fois")
+            .await
+            .expect("le troisième tour se joue");
+
+        assert_eq!(
+            bornes_persistees(&db, &alice.subject, &session).await,
+            [BoundaryKind::Start],
+            "les reprises sans changement n'ouvrent aucun segment"
+        );
+        let requetes = provider.requests();
+        assert!(
+            requetes[0].system_prompt().contains("Debut 2026-12-01T10:00:00Z"),
+            "le prompt porte le début de session : {}",
+            requetes[0].system_prompt()
+        );
+        assert_eq!(
+            requetes[0].system_prompt(),
+            requetes[2].system_prompt(),
+            "le prompt est le même à la reprise"
+        );
     }
 }

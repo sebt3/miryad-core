@@ -139,8 +139,35 @@ impl SessionSkills {
         }
     }
 
+    /// Métadonnée de session (`natives.sdd`, amendement du 2026-12-03, case A1) : l'agent, le début en RFC 3339 UTC, les
+    /// toolsets présentés, les skills retenus (sans le skill intégré) et aucun sous-agent. Le prompt système et l'outil
+    /// `skill` la lisent tous deux : elle est la même pour l'un et l'autre.
+    ///
+    /// # Errors
+    ///
+    /// `LymailleError::InvalidDefinition("session start out of range")` quand `started_at` n'est pas une date représentable.
+    pub(crate) fn session_meta(
+        &self,
+        agent: &str,
+        started_at: Timestamp,
+    ) -> Result<SessionMeta, LymailleError> {
+        let started = rfc3339_utc(started_at)?;
+        let skill_names = self
+            .presented
+            .iter()
+            .map(|(_, skill)| skill.name().to_owned())
+            .collect();
+        Ok(SessionMeta::new(
+            agent.to_owned(),
+            started,
+            self.toolsets.clone(),
+            skill_names,
+            None,
+        ))
+    }
+
     /// Construit l'outil `skill` de la session : les skills retenus, le skill intégré, le contexte, le plafond de
-    /// rendu de `limits`, le `redactor` et les métadonnées de session (sans sous-agent : aucune délégation montée).
+    /// rendu de `limits`, le `redactor` et les métadonnées de session (`session_meta`).
     ///
     /// # Errors
     ///
@@ -154,14 +181,8 @@ impl SessionSkills {
         limits: &ScratchpadLimits,
         redactor: Redactor,
     ) -> Result<Arc<SkillTool>, LymailleError> {
-        let started = rfc3339_utc(started_at)?;
+        let session = self.session_meta(agent, started_at)?;
         let builtin = builtin_rhai_pad_skill(limits).map_err(|error| unavailable(&error))?;
-        let skill_names = self
-            .presented
-            .iter()
-            .map(|(_, skill)| skill.name().to_owned())
-            .collect();
-        let session = SessionMeta::new(agent.to_owned(), started, self.toolsets, skill_names, None);
         SkillTool::new(
             self.presented,
             builtin,
@@ -196,7 +217,7 @@ mod tests {
         AgentKind, CancelHandle, Capabilities, Clock, ContextLevel, EventSink, ManualClock, NullSink,
         Presentation, PresentedToolset, Redactor, ResolvedContext, RunEnv, RunOutcome, RunStatus, Scratchpad,
         ScratchpadEngine, ScratchpadLimits, SessionId, Skill, Timestamp, Toolset, ToolsetContext, assemble,
-        builtin_rhai_pad_skill,
+        builtin_rhai_pad_skill, render_prompt,
     };
     use serde_json::{Value, json};
     use vynil_core::Semver;
@@ -644,6 +665,35 @@ mod tests {
         assert!(
             !texte.contains("s3cret-value-123"),
             "le secret déclaré n'apparaît pas dans le texte: {texte}"
+        );
+    }
+
+    /// Scenario: la métadonnée du prompt est celle de l'outil skill
+    #[test]
+    fn la_metadonnee_du_prompt_est_celle_de_loutil_skill() {
+        let corps = "Agent {{session.agent_id}}, début {{session.started_at}}, toolsets {{#each session.toolsets}}<{{name}}>{{/each}}, skills {{#each session.skills}}[{{this}}]{{/each}}.";
+        let toolsets = vec![toolset_avec("ops", skill("deploy", "déploie le service", corps))];
+        let limits = ScratchpadLimits::new();
+        let assembled = assemble(&toolsets, &Capabilities::compiled(), &contexte_vide(), &limits);
+        let debut = Timestamp::from_millis(DEBUT_MS);
+
+        let meta = SessionSkills::collect(&toolsets, assembled.presentation(), contexte_vide())
+            .session_meta("main", debut)
+            .expect("la métadonnée de session se rend");
+        let prompt = render_prompt(corps, &contexte_vide(), &meta).expect("le gabarit du prompt se rend");
+
+        let outil = SessionSkills::collect(&toolsets, assembled.presentation(), contexte_vide())
+            .into_tool("main", debut, &limits, Redactor::new())
+            .expect("l'outil skill se monte");
+        let texte = outil.call(Some("deploy"), None).expect("le skill se lit");
+
+        assert!(
+            prompt.contains("Agent main, début 2026-12-01T10:00:00Z, toolsets <ops>, skills [deploy]."),
+            "le prompt voit l'agent, le début, les toolsets et les skills de la session: {prompt}"
+        );
+        assert_eq!(
+            prompt, texte,
+            "le prompt système et l'outil skill rendent les mêmes valeurs"
         );
     }
 }

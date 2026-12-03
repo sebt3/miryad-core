@@ -105,9 +105,10 @@ Tasks:
   [x] Lot 5, case H2 (contexte d'hôte, DSD `scripts-hote#FR-8`, `AC-7`) : test d'abord (`Scenario` « une fonction d'hôte d'une session
     publie dans son flux SSE »), puis la session fournie au montage des modules d'hôte dans ./assemble.rs. Après ../host_module.sdd (H1).
     Validé le 2026-12-03 (validator PASS : étape 5 montée avec HostCall::new(caller.subject).with_session(deps.hub.host_session(session)), session = paramètre de assemble_session, suivi jusqu'à manager.rs au tour et à la reprise (open n'assemble pas ; build_capabilities avant restore, indépendant de l'état) ; subject = appelant vérifié par readable ; pont Matrix : collecte ne garde que TurnEnded, host ignoré sans erreur ; test une_fonction_dhote_dune_session_publie_dans_son_flux (par un toolset qui dépend de `ui`, DEC-32) asserte le host ui.navigate sur la première session et l'absence sur la seconde ; mutation session fixe rouge ; batterie complète verte.)
-  [ ] Lot 6, case A2 (prompt rendu, DSD `lymaille` `OI-17`) : tests d'abord (`Scenario` « le prompt système est rendu et masqué », « une variable
+  [x] Lot 6, case A2 (prompt rendu, DSD `lymaille` `OI-17`) : tests d'abord (`Scenario` « le prompt système est rendu et masqué », « une variable
     absente du gabarit refuse l'ouverture », « une reprise sans changement n'ouvre aucun segment »), puis le point (a) dans ./assemble.rs. Après
     ../natives.sdd (A1).
+    Validé le 2026-12-03 (validator PASS : SegmentContext porte redact(render_prompt(gabarit, contexte de la portée, session_meta(definition.id(), state.created_at()))), redactor de session, rendu à chaque assemblage (ouverture et reprise) ; échec → InvalidDefinition("system prompt template invalid") fixe, warn! avec l'agent et le message de lymaille seulement ; 4 tests ; mutations agent différent, redactor vide, début = horloge, erreur dynamique, rendu non masqué et contexte vide toutes rouges ; batterie de case verte. Effets de bord relevés : aucun contrôle du gabarit à l'écriture d'un agent ; `open` n'assemble pas, un échec d'assemblage au premier tour n'est que tracé.)
   [ ] Lot 6, case A3 (compaction, DSD `lymaille` `OI-18`) : test d'abord (`Scenario` « une session au seuil de contexte compacte et continue »),
     puis le point (b) dans ./assemble.rs. Après A2.
 
