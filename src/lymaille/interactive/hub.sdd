@@ -17,6 +17,7 @@ References:
   `lymaille::session::{EventSink, Event, SessionId}`
 
 Must:
+  **Amendement du 2026-12-03 (DSD `scripts-hote#DEC-7`)** : `pub fn host_session(&self, id: &SessionId) -> HostSession` rend l'émetteur lié à `id` (../host_module.sdd) ; il partage le hub (clone) et ne publie que par `publish_host(id, …)`. Case H1 de ../host_module.sdd.
   `pub struct EventHub` — `Clone` (état partagé `Arc`), `impl EventSink` : `emit(event)` pousse d'abord les erreurs de script à l'audit **depuis l'événement amont** (l'enregistrement complet), puis le convertit par `SessionEvent::from(&event)` ; retrouve le canal de `event.session`, `send` sans attendre ;
     aucun abonné → l'événement est abandonné (pas d'accumulation) ; l'erreur `SendError` est ignorée.
   `pub fn new(audit: Option<AuditWriter>, capacity: usize) -> Self` : `capacity` borne la file de chaque session (défaut conseillé 256, borné [16, 4096]).

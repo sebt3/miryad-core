@@ -17,6 +17,7 @@ Exposes:
   **Amendement 2026-11-29 (DSD `embedding` `FR-8`)** — sous `#[cfg(feature = "embedding")]` : `FeedsHostModule::with_search(self, service: EmbeddingService) -> Self` (`#[must_use]`) ajoute `feed_reader::search(query)` et `feed_reader::search(query, options)`.
 
 Must:
+  **Amendement du 2026-12-03 (DSD `scripts-hote#DEC-7`)** : `functions(&self, call: &HostCall)` ; le module lit `call.subject()` comme il lisait `subject`, ignore la session ; adaptation mécanique par la case H1 de ../lymaille/host_module.sdd.
   `subscriptions` accepte une table `{page?, per_page?}` ; `entries` une table `{feed_id?, unread?, liked?, page?, per_page?}` ; une clé inconnue ou un type faux : erreur à message fixe `invalid arguments`.
   Agir pour l'utilisateur de `caller_of(db, subject)` et rendre la même donnée que les services, convertie comme le fait `resource_module` (`json_to_dynamic`, rendue `pub(crate)`).
   Entrée absente ou étrangère : `not found` ; autre échec : `internal error` (détail en `tracing::warn!`, sans contenu).

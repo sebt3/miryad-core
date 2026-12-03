@@ -21,6 +21,7 @@ References:
   `lymaille::{ScratchpadEngine, EngineBuilder, assemble, TurnRunner, TurnConfig, config_registration, ConfigStores, ConfigEnv, InspectionSlot}`
 
 Must:
+  **Amendement du 2026-12-03 (DSD `scripts-hote#DEC-7`)** — étape 5 : les modules d'hôte sont montés avec `HostCall::new(subject).with_session(deps.hub.host_session(session))` : toute session assemblée ici (web ou pont Matrix) donne aux fonctions d'hôte l'émetteur de **sa** session.
   `pub async fn assemble_session(deps: &AssembleDeps, caller: &CallerPrincipal, kind: SessionKind, agent_id: &str, session: &SessionId, token:
     Option<Zeroizing<String>>) -> Result<AssembledSession, LymailleError>` où `AssembledSession` porte le `TurnRunner` prêt, le `CancelHandle` racine
     et les avis de provenance :
@@ -91,6 +92,8 @@ Tasks:
     Ratifié 2026-11-11 : les lignes `host_modules: Arc::new(HostModules::new())` ajoutées aux littéraux `#[cfg(test)]` de ./manager.rs, ../http/sse.rs, ../http/routes.rs et ../chat/bridge.rs (hors `Owns`, aucune assertion touchée) sont acceptées.
   [x] Amendement du 2026-11-11 (consolidation de `ADMIN_ONLY_MODULES`) : retirer la déclaration locale de ./assemble.rs, importer `identity::ADMIN_ONLY_MODULES` ; `assemble_with` garde sa liste en paramètre ; tests verts.
     Validé 2026-11-11 (batterie ciblée `lymaille` et `workflow,lymaille` verte).
+  [ ] Lot 5, case H2 (contexte d'hôte, DSD `scripts-hote#FR-8`, `AC-7`) : test d'abord (`Scenario` « une fonction d'hôte d'une session
+    publie dans son flux SSE »), puis la session fournie au montage des modules d'hôte dans ./assemble.rs. Après ../host_module.sdd (H1).
 
   [x] Amendement du 2026-11-11 (étape 4 ter, arbitrage du développeur principal : « oui, tâche 1 ») : test d'abord (`Scenario` « un rôle du nom d'un module d'hôte monté est refusé »), puis ./assemble.rs ; ne passe à `[x]` qu'avec le `validator` en vert.
     Validé 2026-11-12 (validator PASS : `taken` = modules de base + intersection définition ∩ registre (exactement ce que l'étape 5 monte, parité avec ./script_runner.rs vérifiée), garde avant tout montage, collision fatale même pour un rôle optionnel ; test `un_role_du_nom_dun_module_hote_monte_est_refuse` (rouge d'abord prouvé), batteries ciblées `lymaille` et `workflow,lymaille` vertes, clippy `-D warnings` et `fmt` verts ; le `[?]` ligne 69 n'est pas aggravé).
@@ -284,3 +287,8 @@ Scenario: une session reprise répond à skill
   When elle est rouverte et le modèle appelle `skill`
   Then la requête annonce `rhai_pad` puis `skill`, l'état gagne un segment `Restore`, et l'outil répond la liste des skills, jamais « unknown tool » ;
     un second tour n'ajoute aucun segment
+
+Scenario: une fonction d'hôte d'une session publie dans son flux SSE
+  Given un registre d'hôte portant un module `ui` dont `navigate(to)` émet `ui.navigate` sur sa session, et deux sessions `Work` d'`alice` abonnées au hub
+  When un tour de la première session exécute `ui::navigate("/projets")` par `rhai_pad`
+  Then l'abonné de la première session reçoit l'événement `host` `ui.navigate` avec `{"to": "/projets"}` (ou la forme que le module construit), la seconde rien
