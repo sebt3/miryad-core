@@ -13,7 +13,7 @@ Owns:
 Can modify:
   /src/migration/mod.rs — la chaîne `crate::lymaille::store::vector_migrations()` en **toute fin** de la liste centrale, sous
     `#[cfg(all(feature = "lymaille", feature = "embedding"))]`, et les tests d'ordre d'enregistrement de la liste centrale qui attendent la
-    dernière entrée (précédent `feeds`, case V3 ; `AGENTS.md` : aligner un test d'ordre n'est pas modifier une migration) ; ./mod.rs — déclaration
+    dernière entrée (précédent `feeds`, case V3 ; `AGENTS.md` : aligner un test d'ordre n'est pas modifier une migration) ; /src/migration/m20260930_000001_index_api_tokens_subject.rs — son seul test d'ordre d'enregistrement, même règle ; ./mod.rs — déclaration
     du module et ré-export de `vector_migrations` seulement.
 
 References:

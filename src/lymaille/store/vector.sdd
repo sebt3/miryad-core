@@ -37,7 +37,7 @@ Depends on:
   /src/embedding/target.sdd, /src/embedding/config.sdd, ./memory.sdd, `lymaille`.
 
 Tasks:
-  [ ] Lot 7, case S3 : tests d'abord (`Scenario` ci-dessous, SQLite avec une table de test portant `vector_id`), puis ./vector.rs.
+  [ ] Lot 7, case S3 : tests d'abord (`Scenario` ci-dessous, SQLite avec une table de test portant `vector_id`, et le Scenario de bout en bout sous le banc), puis ./vector.rs.
 
 Done when:
   Les `Scenario` sont verts.
@@ -51,3 +51,8 @@ Scenario: une seconde déclaration est refusée
   Given un service où les Memory sont déjà enregistrées
   When `register_lymaille_memories` est rappelée
   Then l'erreur est `InvalidDeclaration("table_registered")`
+
+Scenario: de la migration à la cible sous PostgreSQL
+  Given une base PostgreSQL migrée par le migrateur central (`banc_pg`), deux Memory écrites par le store et une ligne dont `memory` n'est pas une `Memory`
+  When `texts` est appelé par la cible enregistrée avec les `vector_id` attribués et un identifiant absent
+  Then les `vector_id` sont attribués automatiquement, les deux textes sont ceux de `memory_embedding_text`, la ligne illisible et l'identifiant absent sont omis sans erreur
