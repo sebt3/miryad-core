@@ -170,4 +170,4 @@ Scenario: un rôle forward est monté avec le jeton de l'hôte
 Scenario: un script ne reçoit aucune session
   Given un module d'hôte accordé dont la fonction `where()` rend `"none"` sans session et l'identifiant sinon
   When un script l'appelle par `ScriptRunner::run`
-  Then le résultat est `"none"
+  Then le résultat est `"none"`

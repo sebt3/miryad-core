@@ -25,6 +25,11 @@ Must:
     L'enrobage central passe `call.subject()` là où il prenait `subject` (relecture du principal avant chaque appel, inchangée).
     L'alias privé du corps d'une fonction, qui s'appelait `HostCall`, est renommé (`HostFn`) : aucun effet hors du fichier.
     ../mod.rs ré-exporte `HostCall` et `HostSession` à côté de `HostModule`.
+    **Arité 0 (relevé à la case H1, 2026-12-03)** : Rhai 1.27 lit le premier argument de toute fonction déclarée non pure sans le garder
+      (`func_call.rs:1043`) : une `HostFunction` de `params == 0` faisait paniquer l'évaluation. L'enrobage déclare `is_pure() = true` —
+      il ne modifie jamais ses arguments — et garde `is_volatile() = true`, qui seul empêche le repliement d'un appel à la compilation
+      (`non_volatile_only` de l'optimiseur) ; il **clone** les arguments reçus au lieu de les vider, de sorte qu'aucune variable du script
+      n'est jamais altérée par un appel. Une fonction d'hôte sans argument est donc appelable (`module::where()`).
   `pub fn is_module_name(name: &str) -> bool` (pure) : `[A-Za-z_][A-Za-z0-9_]*` ASCII, non vide — grammaire **volontairement plus stricte** que celle de Rhai (unicode-aware ; `rhai::is_valid_identifier` n'est public que sous la feature `internals`,
     absente du graphe) ; **seule copie** de la crate : ./definitions/context_type.sdd (noms de `modules` de `script_grants`) l'appelle, elle n'est pas réimplémentée.
   Ordre des refus à l'appel : le `subject` est résolu **avant** la politique (`AdminOnly`) ; un `subject` sans compte reçoit `no account for this session` quelle que soit la politique (le sujet est celui de l'appelant : aucune fuite).
@@ -61,7 +66,7 @@ Tasks:
     Validé 2026-11-11 : 5 tests ↔ 5 `Scenario`, rouge d'abord démontré (34 symboles absents), batterie ciblée `lymaille` tests+clippy et clippy `--all-features` + fmt verts.
     Soldé 2026-11-11 : `Module::set_raw_fn` n'existe pas dans `rhai` 1.27 ; le `Must` nomme désormais l'API réelle, `FuncRegistration::set_into_module_raw` (contrat identique).
   [ ] Lot 5, case H1 (contexte d'hôte, DSD `scripts-hote#DEC-7`) : tests d'abord (`Scenario` « une fonction d'hôte publie dans sa session
-    seule », « un payload invalide est refusé sans fuite », « hors session, la fonction le sait », et « un script ne reçoit aucune session » de
+    seule », « un payload invalide est refusé sans fuite », « hors session, la fonction le sait », « une fonction sans argument est appelable », et « un script ne reçoit aucune session » de
     ./script_runner.sdd), puis `HostCall`, `HostSession`, la nouvelle signature de `functions` et de
     `mount_host_modules` dans ./host_module.rs, `EventHub::host_session` dans ./interactive/hub.rs, les ré-exports de ./mod.rs ; adaptation
     **mécanique** des appelants et implémentations (`HostCall::new(subject)`, session absente partout) : ./script_runner.rs, ./interactive/assemble.rs,
@@ -121,3 +126,8 @@ Scenario: hors session, la fonction le sait
   Given le même module monté avec `HostCall::new("alice")`
   When la fonction lit sa session
   Then elle est absente, et la fonction peut refuser par un `HostCallError` de son choix
+
+Scenario: une fonction sans argument est appelable
+  Given un module d'hôte dont la fonction `ping()` (`params` 0) rend `"pong"`, et une variable de script `x = [1, 2]`
+  When un script appelle `ping()` puis une fonction d'arité 1 du même module avec `x`, puis relit `x`
+  Then `ping()` rend `"pong"` sans erreur, et `x` vaut toujours `[1, 2]` après l'appel
