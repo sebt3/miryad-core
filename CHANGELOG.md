@@ -5,13 +5,15 @@ instable avant `1.0` : un changement de version mineure peut être cassant.
 
 ## [0.5.0] — 2026-11-27
 
-Migration sur `lymaille` 0.4.0 et `vynil-core` 0.10.0 (DSD `miryad-core/lymaille#DEC-32`), le fil Matrix vérifié, et les Solutions
+Migration sur `lymaille` 0.5.2 et `vynil-core` 0.10.0 (DSD `miryad-core/lymaille#DEC-32`, `OI-19`), la mémoire et l'outil `skill` des
+sessions d'agents (DSD `miryad-core/memoire-semantique`, premier lot), le fil Matrix vérifié, et les Solutions
 neuves `dashboards`, `events`, `triggers` (lot 1, corrigées par les lots correctifs C1 et C2), `notifications` et `feeds` (lot 2),
 `embedding` (lot 3, avec ses correctifs pour `feeds`).
 
 ### Ruptures
 
-- **`lymaille` 0.4** (au lieu de 0.3, feature `ts-rs` conservée) et **`vynil-core` 0.10.0** (au lieu de 0.9.1). Les types de `lymaille`
+- **`lymaille` 0.5.2** (au lieu de 0.3, feature `ts-rs` conservée ; la 0.5.0 est retirée pour un défaut de portée mémoire de sa
+  façade `SessionHost`, que la crate n'utilise pas) et **`vynil-core` 0.10.0** (au lieu de 0.9.1). Les types de `lymaille`
   vus par l'hôte changent : une définition d'agent ne porte plus aucun droit (`AgentDefinition::modules`, `Grants` et leurs dérivés
   disparaissent, `toolsets` devient `toolset_restriction` pour un sous-agent). Les lignes d'agents qui portaient un champ `modules`
   l'ignorent en lecture ; aucune reprise de données (feature `lymaille` jamais déployée).
@@ -43,8 +45,28 @@ neuves `dashboards`, `events`, `triggers` (lot 1, corrigées par les lots correc
   d'embedding de `miryad_feeds_entries`, sous `feeds` et `embedding` combinés). `m20261124_000002` est modifiée en place (exception
   actée le 2026-11-26 dans `AGENTS.md` : suivi des essais sur les remises, colonne `dedup_key` unique du journal).
 
+- **`lymaille`, état des sessions** : `lymaille` 0.5 horodate chaque message (format d'état 1.2, illisible par `lymaille` 0.4) et
+  journalise `ToolsetOmitted` ; une fois déployée, la montée ne se défait pas. Un état antérieur se relit, ses messages sans date.
+- **`lymaille`, noms réservés** : `memory_session` et `memory_user` rejoignent `RESERVED_MODULE_NAMES` — un `HostModule` d'application
+  ou un rôle MCP de ce nom est refusé.
+- **`lymaille`, catalogue** : un toolset portant un skill nommé `rhai-pad` (le skill intégré de `lymaille`) est refusé à l'écriture
+  (`check_toolset`, hooks et `put_draft`) ; une ligne déjà en base est omise à l'assemblage avec un avis.
+- **`PurgeReport`** gagne le champ `session_memories` : un littéral hors de la crate ne compile plus.
+- **Sous-agent de workflow** : un tour de batch dispose de huit itérations au lieu d'une, et s'arrête dès que le résultat est conclu
+  (`lymaille` 0.5.2) — le sous-agent peut lire un skill, son contexte ou sa mémoire avant de soumettre.
+
 ### Ajouts
 
+- **`lymaille`, mémoire des sessions** : les sessions interactives et les sous-agents de workflow montent `memory_session` (Memory
+  de la session) et `memory_user` (Memory de l'utilisateur, portée par son `subject`), avec les droits de la table de `lymaille` selon la
+  nature de session — écriture utilisateur en `Config` seulement, lecture partout ; montage commun (`natives`) aux deux chemins.
+- **`lymaille`, outil `skill` et `session_context()`** : la requête annonce `rhai_pad` puis `skill`, qui liste et lit les skills des
+  seuls toolsets présentés (rendus avec le contexte et la session, masqués par le redactor de la session) ; `session_context()` rend le
+  contexte résolu, masqué. Une session reprise reçoit le prompt et les outils courants dans un segment `Restore`.
+- **`lymaille`, historique** : chaque événement de l'historique d'une session est daté de l'instant de son message (repli sur la
+  création de la session pour un état antérieur).
+- **`lymaille`, purge** : la purge des sessions retire les Memory de session de chaque session retirée, avant elle, et les compte
+  (`PurgeReport::session_memories`) ; les Memory utilisateur ne sont jamais purgées.
 - **`lymaille`** : `ensure_toolset` — publication par l'hôte des toolsets du catalogue (création, rejeu sans effet, mise à jour sur version
   supérieure, lignes modifiées ou non gérées préservées), sur le modèle de `ensure_agent`.
 - Sous-agents du workflow (`subagent_step`) assemblés sur `Capabilities` et `Presentation`.
@@ -114,6 +136,10 @@ neuves `dashboards`, `events`, `triggers` (lot 1, corrigées par les lots correc
 
 ### Corrections
 
+- **Sous-agent de workflow** : à une itération par tour, tout appel d'outil autre que la soumission faisait échouer le run ; corrigé
+  avec `lymaille` 0.5.2 (huit itérations, arrêt à la conclusion, sans requête de clôture).
+- **`lymaille`** : une session reprise envoyait le prompt et les définitions d'outils de sa création (`lymaille` 0.4) ; elle reçoit les
+  courants.
 - **`lymaille`** : le contrôle des droits lit la clé `dependencies` d'un toolset ; un préfixe de mauvaise casse (`g_…`/`h_…`) rend
   `InvalidDefinition` ; les hooks des agents privés ne contrôlent plus de droits.
 - **`auth`** : le test du callback de login bornait `Max-Age` à l'envers (course de frontière de seconde, intermittent) ; test seul, aucun changement de comportement.
@@ -144,6 +170,9 @@ neuves `dashboards`, `events`, `triggers` (lot 1, corrigées par les lots correc
 
 ### Limites connues
 
+- **Mémoire des sessions** : la recherche sémantique des Memory et des skills (second lot de `miryad-core/memoire-semantique`)
+  n'est pas livrée ; aucune surface d'administration ne lit ni ne purge la mémoire utilisateur d'un autre compte (DSD `OI-10`) ; une
+  session reprise pile entre les deux suppressions d'une purge garde sa ligne mais perd sa mémoire (`DEC-5`).
 - Les relais des features amont (`lymaille-prometheus`, `lymaille-loki`, `lymaille-embedder`, `lymaille-feeds`, `DEC-33`) sont **reportés** à une version suivante.
 - Les tests d'intégration Restate `#[ignore]` (conditions `when` et exports, #84/#85) n'ont jamais tourné contre un vrai `restate-server`.
 - **`feeds`** : les entrées (`miryad_feeds_entries`) ne sont jamais purgées dans cette version — la table ne connait aucune
