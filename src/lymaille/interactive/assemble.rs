@@ -37,7 +37,6 @@ use ::lymaille::Capabilities;
 use ::lymaille::Clock;
 use ::lymaille::ConfigEnv;
 use ::lymaille::ConfigStores;
-use ::lymaille::ContextError;
 use ::lymaille::ContextStore as _;
 use ::lymaille::ContextType;
 use ::lymaille::ContextTypeStore as _;
@@ -55,7 +54,7 @@ use ::lymaille::ProfileStore as _;
 use ::lymaille::Provenance;
 use ::lymaille::Provider;
 use ::lymaille::ProviderStore as _;
-use ::lymaille::ReplayMode;
+use ::lymaille::ProviderSummarizer;
 use ::lymaille::ResolvedContext;
 use ::lymaille::ResolvedProfile;
 use ::lymaille::RestoredSession;
@@ -71,7 +70,6 @@ use ::lymaille::SessionKind;
 use ::lymaille::SessionState;
 use ::lymaille::SessionStore as _;
 use ::lymaille::SkillTool;
-use ::lymaille::Summarizer;
 use ::lymaille::SystemClock;
 use ::lymaille::Timestamp;
 use ::lymaille::Toolset;
@@ -146,7 +144,10 @@ impl InferenceFactory for RigInferenceFactory {
     }
 }
 
-/// Client objet rendu compatible avec le générique [`InferenceProvider`] de `lymaille`.
+/// Client objet rendu compatible avec le générique [`InferenceProvider`] de `lymaille`. `Clone` : un
+/// `Arc`, partagé entre les tours et le résumeur de compaction (`./assemble.sdd`, amendement du
+/// 2026-12-03 (b)).
+#[derive(Clone)]
 struct DynProvider(Arc<dyn DynInference>);
 
 impl InferenceProvider for DynProvider {
@@ -155,23 +156,6 @@ impl InferenceProvider for DynProvider {
         request: InferenceRequest,
     ) -> impl Future<Output = Result<InferenceResponse, InferenceError>> + Send {
         self.0.complete_dyn(request)
-    }
-}
-
-/// Summarizer de l'assemblage interactif : `lymaille` 0.1.0 n'en fournit aucun de production ;
-/// si la compactation était atteinte, l'échec est rapporté honnêtement (jamais un résumé vide
-/// fabriqué). Même position que `NoSummarizer` du step batch.
-struct NoSummarizer;
-
-impl Summarizer for NoSummarizer {
-    fn summarize(
-        &self,
-        _transcript: &str,
-        _digest: Option<&::lymaille::Digest>,
-    ) -> impl Future<Output = Result<String, ContextError>> + Send {
-        std::future::ready(Err(ContextError::Summarizer(
-            "no summarizer is wired for interactive sessions".to_owned(),
-        )))
     }
 }
 
@@ -232,7 +216,7 @@ impl AssembleDeps {
 /// Session assemblée : le `TurnRunner` prêt à recevoir les tours de l'utilisateur, l'annulation
 /// racine de la session et les avis de provenance (rôles omis, écarts de reprise `OI-8`).
 pub struct AssembledSession {
-    runner: TurnRunner<DynProvider, DefaultStrategy<NoSummarizer>, SeaSessionStore>,
+    runner: TurnRunner<DynProvider, DefaultStrategy<ProviderSummarizer<DynProvider>>, SeaSessionStore>,
     cancel: CancelHandle,
     notices: Vec<String>,
     toolset_versions: BTreeMap<String, String>,
@@ -355,6 +339,19 @@ pub async fn assemble_session(
     .await
 }
 
+/// Stratégie de compaction d'une session (`./assemble.sdd`, amendement du 2026-12-03 (b)) : le
+/// résumé passe par le fournisseur de la session, avec le profil de la session ; le rejeu du
+/// raisonnement suit ce même profil.
+fn strategie_de_session(
+    provider: &DynProvider,
+    profile: &ResolvedProfile,
+) -> DefaultStrategy<ProviderSummarizer<DynProvider>> {
+    DefaultStrategy::new(
+        ProviderSummarizer::new(provider.clone(), profile.clone()),
+        profile.replay(),
+    )
+}
+
 /// Cœur de `assemble_session` avec la liste de modules réservés injectée — séparateur du
 /// `Scenario` « un module réservé à l'admin est refusé à l'assemblage » ; la fonction publique
 /// passe la liste vide.
@@ -474,9 +471,11 @@ async fn assemble_with(
         ModelSnapshot::new(resolved.profile.model(), resolved.profile.replay()),
     );
     let cancel = CancelHandle::new();
+    let provider = DynProvider(resolved.client);
+    let strategy = strategie_de_session(&provider, &resolved.profile);
     let mut runner = TurnRunner::new(
-        DynProvider(resolved.client),
-        DefaultStrategy::new(NoSummarizer, ReplayMode::None),
+        provider,
+        strategy,
         resolved.profile,
         segment,
         pad,
@@ -1422,9 +1421,13 @@ mod tests {
             deps.clock.now(),
         )
         .with_kind(SessionKind::Work);
+        let provider = DynProvider(resolved.client);
         let mut ancienne = TurnRunner::new(
-            DynProvider(resolved.client),
-            DefaultStrategy::new(NoSummarizer, ReplayMode::None),
+            provider.clone(),
+            DefaultStrategy::new(
+                ProviderSummarizer::new(provider, resolved.profile.clone()),
+                ::lymaille::ReplayMode::None,
+            ),
             resolved.profile,
             segment,
             Scratchpad::new(Arc::new(moteur)),
@@ -3920,6 +3923,188 @@ mod tests {
             requetes[0].system_prompt(),
             requetes[2].system_prompt(),
             "le prompt est le même à la reprise"
+        );
+    }
+
+    /// Scenario: une session au seuil de contexte compacte et continue
+    #[tokio::test(flavor = "multi_thread")]
+    async fn une_session_au_seuil_de_contexte_compacte_et_continue() {
+        use ::lymaille::ReportedUsage;
+
+        let db = db_test().await;
+        wire_catalog(&db).await;
+        // Budget réduit : 8 000 tokens de fenêtre, réponse max 100. Le prompt de résumé et le rendu
+        // des outils pèsent environ 4 000 tokens ; un premier tour rapporté à 4 500 tokens de
+        // prompt place le second tour au-delà du seuil de compaction.
+        LymailleStores::new(db.clone(), "root".to_owned())
+            .profiles()
+            .put_profile(
+                &ModelProfile::new(
+                    "qwen-petit".to_owned(),
+                    "local".to_owned(),
+                    "qwen-test".to_owned(),
+                )
+                .with_context_size(8_000)
+                .with_max_response(100),
+            )
+            .await
+            .expect("l'admin ecrit le profil au budget réduit");
+        let alice = compte(&db, "alice", false).await;
+        put_agent(
+            &db,
+            &alice,
+            &AgentDefinition::new("dev".to_owned(), AgentKind::Work, "le prompt".to_owned())
+                .with_profile("qwen-petit".to_owned()),
+        )
+        .await;
+        inserer_contexte_de(&db, alice.user_id, contexte_avec_parametres(&[])).await;
+        let premier_tour = InferenceResponse::new(
+            ::lymaille::Message::assistant("premier".to_owned(), None, Vec::new()),
+            Some(ReportedUsage::new(4_500, 10)),
+        );
+        let provider = Arc::new(ScriptedProvider::new(vec![
+            Ok(premier_tour),
+            Ok(final_text("Résumé du début de la conversation.")),
+            Ok(final_text("second")),
+        ]));
+        let deps = deps_with(db.clone(), Arc::clone(&provider), SpyFactory::new());
+        let session = SessionId::new("s-compaction").expect("identifiant de session de test");
+        inserer_session(&deps, &alice, &session, "moncontexte", SessionKind::Work).await;
+        let mut assembled = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("l'assemblage de travail réussit");
+        let premier = assembled
+            .run_turn("bonjour")
+            .await
+            .expect("le premier tour se joue");
+        assert!(
+            matches!(premier.outcome(), ::lymaille::Outcome::Valid),
+            "le premier tour est valide : {:?}",
+            premier.outcome()
+        );
+        let second = assembled
+            .run_turn("encore")
+            .await
+            .expect("le second tour se joue");
+        assert!(
+            matches!(second.outcome(), ::lymaille::Outcome::Valid),
+            "la compaction par le fournisseur de la session laisse le tour valide : {:?}",
+            second.outcome()
+        );
+
+        let requetes = provider.requests();
+        assert_eq!(
+            requetes.len(),
+            3,
+            "premier tour, requête de résumé, réponse du second tour"
+        );
+        assert_eq!(
+            requetes[1].profile(),
+            requetes[0].profile(),
+            "le résumé part avec le profil de la session"
+        );
+        assert!(
+            requetes[1].messages().iter().any(|message| matches!(
+                message,
+                ::lymaille::Message::User { content, .. } if content.contains("bonjour")
+            )),
+            "la requête de résumé porte la transcription, par le fournisseur de la session"
+        );
+        let suite = requetes[2].messages();
+        assert!(
+            suite.iter().any(|message| matches!(
+                message,
+                ::lymaille::Message::User { content, .. } if content.contains("Résumé du début")
+            )),
+            "l'historique repart du résumé : {suite:?}"
+        );
+        assert!(
+            !suite.iter().any(|message| matches!(
+                message,
+                ::lymaille::Message::User { content, .. } if content.contains("bonjour")
+            )),
+            "l'historique compacté ne porte plus le premier tour : {suite:?}"
+        );
+        assert_eq!(
+            bornes_persistees(&db, &alice.subject, &session).await,
+            [BoundaryKind::Start, BoundaryKind::Compaction],
+            "la compaction ouvre un segment après le début"
+        );
+    }
+
+    /// Le raisonnement rejoué par le profil de la session entre dans la requête de résumé de la
+    /// compaction (`./assemble.sdd`, amendement du 2026-12-03 (b) : `profil.replay()`). Sous
+    /// `ReplayMode::None` la transcription n'en porte pas trace.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn le_raisonnement_rejoue_entre_dans_le_resume() {
+        use ::lymaille::{Reasoning, ReplayMode, ReportedUsage};
+
+        let db = db_test().await;
+        wire_catalog(&db).await;
+        LymailleStores::new(db.clone(), "root".to_owned())
+            .profiles()
+            .put_profile(
+                &ModelProfile::new(
+                    "qwen-rejeu".to_owned(),
+                    "local".to_owned(),
+                    "qwen-test".to_owned(),
+                )
+                .with_context_size(8_000)
+                .with_max_response(100)
+                .with_replay(ReplayMode::AllTurns),
+            )
+            .await
+            .expect("l'admin ecrit le profil au rejeu du raisonnement");
+        let alice = compte(&db, "alice", false).await;
+        put_agent(
+            &db,
+            &alice,
+            &AgentDefinition::new("dev".to_owned(), AgentKind::Work, "le prompt".to_owned())
+                .with_profile("qwen-rejeu".to_owned()),
+        )
+        .await;
+        inserer_contexte_de(&db, alice.user_id, contexte_avec_parametres(&[])).await;
+        let premier_tour = InferenceResponse::new(
+            ::lymaille::Message::assistant(
+                "premier",
+                Some(Reasoning::new("qwen-test", "raisonnement de test")),
+                Vec::new(),
+            ),
+            Some(ReportedUsage::new(4_500, 10)),
+        );
+        let provider = Arc::new(ScriptedProvider::new(vec![
+            Ok(premier_tour),
+            Ok(final_text("Résumé.")),
+            Ok(final_text("second")),
+        ]));
+        let deps = deps_with(db.clone(), Arc::clone(&provider), SpyFactory::new());
+        let session = SessionId::new("s-rejeu-resume").expect("identifiant de session de test");
+        inserer_session(&deps, &alice, &session, "moncontexte", SessionKind::Work).await;
+        let mut assembled = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("l'assemblage de travail réussit");
+        let _premier = assembled
+            .run_turn("bonjour")
+            .await
+            .expect("le premier tour se joue");
+        let second = assembled
+            .run_turn("encore")
+            .await
+            .expect("le second tour se joue");
+        assert!(
+            matches!(second.outcome(), ::lymaille::Outcome::Valid),
+            "la compaction aboutit : {:?}",
+            second.outcome()
+        );
+
+        let requetes = provider.requests();
+        assert!(
+            requetes[1].messages().iter().any(|message| matches!(
+                message,
+                ::lymaille::Message::User { content, .. }
+                    if content.contains("reasoning: raisonnement de test")
+            )),
+            "le raisonnement rejoué figure dans la transcription du résumé"
         );
     }
 }
