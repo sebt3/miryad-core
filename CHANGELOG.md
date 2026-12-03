@@ -57,6 +57,13 @@ neuves `dashboards`, `events`, `triggers` (lot 1, corrigées par les lots correc
 - **`lymaille`, modules d'hôte** : `HostModule::functions(&self, subject: &str)` devient `functions(&self, call: &HostCall)` et
   `mount_host_modules(…, subject, …)` prend `call: &HostCall` ; un module lit `call.subject()` comme il lisait `subject`.
 
+- **`lymaille`, prompt système** : le prompt d'un agent est désormais un **gabarit Handlebars rendu** à chaque assemblage (contexte résolu et
+  métadonnée de session). Un prompt à la syntaxe de gabarit invalide est refusé à l'écriture (hooks des agents du catalogue et privés,
+  `SeaAgentStore::put_agent`). Un gabarit qui cite une variable absente du contexte se découvre à l'assemblage : la session s'ouvre, mais
+  chaque tour se termine en échec visible (`TurnEnded` d'issue `failed`, réponse `session assembly failed`), une reprise échoue par
+  `InvalidDefinition("system prompt template invalid")`, et un step `subagent` échoue sans reprise (détail en trace serveur seulement).
+  Un `{{` littéral doit être échappé.
+
 ### Ajouts
 
 - **`lymaille`, contexte d'appel des modules d'hôte** (DSD `miryad-core/scripts-hote` `FR-8`, `DEC-7`) : `HostCall` (`subject`, session
@@ -142,6 +149,13 @@ neuves `dashboards`, `events`, `triggers` (lot 1, corrigées par les lots correc
 
 ### Corrections
 
+- **`lymaille`, prompt système** : le gabarit du prompt était envoyé brut au modèle ; il est rendu, puis masqué par le redactor de la
+  session (sessions interactives et sous-agents de workflow). Le rendu est déterministe : une reprise sans changement n'ouvre aucun segment.
+- **`lymaille`, compaction** : les deux assemblages branchaient un résumeur qui échouait toujours, de sorte qu'une session atteignant le
+  seuil de contexte échouait à chaque tour ; la compaction passe par le fournisseur et le profil de la session (`ProviderSummarizer`), avec
+  le mode de rejeu du profil.
+- **`lymaille`, tours** : un échec d'assemblage au début d'un tour (gabarit invalide, contexte incompatible…) n'était que tracé ; il publie
+  désormais un `TurnEnded` d'issue `failed` (réponse `session assembly failed`) que le client SSE et le pont Matrix voient, et libère le tour.
 - **`lymaille`, modules d'hôte** : une fonction d'hôte sans argument faisait paniquer l'évaluation Rhai (accès non gardé au premier
   argument d'une fonction déclarée non pure, Rhai 1.27) ; l'enrobage est désormais pur et volatile, et clone ses arguments.
 - **Sous-agent de workflow** : à une itération par tour, tout appel d'outil autre que la soumission faisait échouer le run ; corrigé
