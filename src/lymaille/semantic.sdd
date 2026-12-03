@@ -13,7 +13,7 @@ Can modify:
   ./mod.rs — déclaration du module seulement.
 
 References:
-  /dsd/miryad-core/memoire-semantique.md ; /dsd/miryad-core/embedding.md — `DEC-14` ; /src/embedding/search.sdd — `validate`, `search_ids` ;
+  /dsd/miryad-core/memoire-semantique.md ; /dsd/miryad-core/embedding.md — `DEC-14` ; /src/embedding/search.sdd — `validate`, `vector_ids` ;
     /src/embedding/reconcile.sdd — `reconcile_scope` ; ./store/vector.sdd ; `lymaille::{SemanticSearch, SemanticSearchError, skill_embedding_text}`
 
 Exposes:
@@ -30,9 +30,10 @@ Must:
     1. réconcilier la portée (`DEC-14`, `OI-12`) : `reconcile_scope` sur la table des Memory, portée `[("subject", …), ("level", …), ("reference", …)]`
       de l'index, au plus `SCOPE_RECONCILE_MAX` lignes ; un reste en attente est tracé sans contenu ; une panne de cette étape n'empêche pas la
       recherche ;
-    2. `search_ids` sous la **même** condition, `limit` de lymaille borné par `MAX_SEARCH_LIMIT` ;
-    3. résultat `degraded` (fournisseur absent, en panne, hors délai) : `Err(SemanticSearchError::new(SEARCH_UNAVAILABLE))` — **aucun repli par
-      mot-clé** (`FR-6`) ;
+    2. `vector_ids` (/src/embedding/search.sdd, case S4a) sous la **même** portée (condition `subject`, `level`, `reference`), `limit` de lymaille
+      borné par `MAX_SEARCH_LIMIT` ;
+    3. `None` (fournisseur absent, en panne, hors délai) : `Err(SemanticSearchError::new(SEARCH_UNAVAILABLE))` — **aucun repli par mot-clé**
+      (`FR-6`) ;
     4. relire le `memory_id` des `vector_id` trouvés, sous la même condition, et rendre `(score, memory_id)` dans l'ordre des distances,
       `score = 1 − distance / 2` (croissant avec la proximité).
   `SkillIndex::search(query, limit)` : vectoriser la requête, puis les textes des skills de l'index **absents du cache** ; le cache est global au
@@ -52,7 +53,7 @@ Depends on:
   /src/embedding/search.sdd, /src/embedding/reconcile.sdd, ./store/vector.sdd, `lymaille`, `vynil_core`.
 
 Tasks:
-  [ ] Lot 7, case S4 : tests d'abord (`Scenario` « la recherche reste dans sa portée », « une Memory écrite est trouvée aussitôt », « un
+  [ ] Lot 7, case S4 (après /src/embedding/search.sdd S4a) : tests d'abord (`Scenario` « la recherche reste dans sa portée », « une Memory écrite est trouvée aussitôt », « un
     fournisseur en panne échoue sans repli » ; banc PostgreSQL, `banc_pg`), puis `MemoryIndex`.
   [ ] Lot 7, case S5 : tests d'abord (`Scenario` « les skills se cherchent par le sens », « le cache évite de revectoriser » ; fournisseur de test,
     sans base), puis `SkillIndex`. Après S4.
