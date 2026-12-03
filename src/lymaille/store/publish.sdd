@@ -75,10 +75,11 @@ Tasks:
     entités, qui lisent leurs `managed_*` par le `Model`.
     Arbitré 2026-11-23 (développeur principal) : la branche « ligne gérée disparue entre les deux lectures » de relire_toolset rend `Store` (échec fermé), là où les
     trois autres `relire_*` rendent `None` ; asymétrie conservée : une suppression concurrente est une anomalie, pas un chemin normal.
-  [ ] Lot correctif C4, case P3 (2026-12-03) : deux helpers de test de ./publish.rs ne passent que sous SQLite — la relecture d'une
+  [x] Lot correctif C4, case P3 (2026-12-03) : deux helpers de test de ./publish.rs ne passent que sous SQLite — la relecture d'une
     colonne JSON en `Option<String>` (PostgreSQL rend du `jsonb`/`json`) et le comptage lu sous le nom `"COUNT(*)"` (la colonne s'appelle
     `count` sous PostgreSQL). Réécrire de façon portable (JSON relu en `serde_json::Value`, comptage sous un alias explicite), tests seulement ;
     les tests de ./publish.rs passent sous SQLite et sous le banc PostgreSQL. Aucun changement de code de production.
+    Validé le 2026-12-03 (validator PASS : diff limité à `mod tests` ; JSON relu en `serde_json::Value`, comptage sous l'alias `n`, `lire_texte` (`CAST(… AS text)`, portable) pour `version` et `created_at` ; assertions `contains` et `Some("x.y.z")` inchangées ; mutation `version` « 0.0.0 » rouge sous PostgreSQL ; 93/0 sous SQLite et PostgreSQL. Réserve acceptée : la comparaison avant/après en `Value` ne voit plus sous SQLite une réécriture de pure mise en forme, couverte par `Unchanged`, `created_at` et la provenance).
 
 Done when:
   Les `Scenario` sont verts sous `lymaille` ; la spec est relue et approuvée avant ./publish.rs.

@@ -418,11 +418,16 @@ Tasks:
         dans ./src/lymaille/store/session_index.rs, à arbitrer.)
     Suivent avant la tâche R, specs à écrire : la recherche sémantique (second lot de la Solution), le lot « assemblage » (rendu du prompt système
     et compaction, DSD `miryad-core/lymaille` `OI-17`, `OI-18`).
-  [ ] Lot correctif C4 (2026-12-03, relevé à la clôture du lot 4 ; décision du développeur principal) — avant la tâche R, une case à la fois,
+  [x] Lot correctif C4 (2026-12-03, relevé à la clôture du lot 4 ; décision du développeur principal) — avant la tâche R, une case à la fois,
     dans cet ordre, mêmes règles de vérification, un commit par case : P1 [x] ./src/lymaille/store/session_index.sdd (défaut int4 sous
-    PostgreSQL) · P2 [ ] ./src/lymaille/store/toolset.sdd et ./src/lymaille/store/draft.sdd (helper `row_count` portable) · P3 [ ]
-    ./src/lymaille/store/publish.sdd (helpers portables) · P4 [ ] ./.github/workflows/workflows.sdd (`lymaille::store::` au job `banc-pg`).
+    PostgreSQL) · P2 [x] ./src/lymaille/store/toolset.sdd et ./src/lymaille/store/draft.sdd (helper `row_count` portable) · P3 [x]
+    ./src/lymaille/store/publish.sdd (helpers portables) · P4 [x] ./.github/workflows/workflows.sdd (`lymaille::store::` au job `banc-pg`).
     Clôture : batterie complète de ./tooling.sdd et `lymaille::store::` vert sous le banc PostgreSQL.
+      Validé le 2026-12-03 (validator, clôture du lot correctif C4, batterie complète de ./tooling.sdd : `cargo fmt --check` ; tests socle 192, défaut
+        631, vanyline 2173, complet 2232 passés, 0 échec ; clippy --all-targets -D warnings rc 0 sur les quatre profils ; `cargo hack --each-feature`
+        18 passes rc 0 ; quinze contrôles `cargo tree` conformes ; `specdd lint` 0/0 sur 214 specs ; banc PostgreSQL miryad-pgvector selon le job
+        `banc-pg` amendé : 11 filtres 74 passés + `lymaille::store::` 93 passés, total 167, 0 échec — les 19 échecs relevés à la clôture du lot 4
+        sont résorbés.)
   [ ] R — Release 0.5.0 (arbitré le 2026-11-23) : **dernière tâche**, après toutes les cases `[ ]` énumérées ici — `on_failure` (./src/workflow/definition.sdd, ./src/workflow/client.sdd, ./src/workflow/interpreter.sdd, ./src/workflow/mod.sdd, puis le cas de ./src/workflow/subworkflow.sdd), les Solutions neuves `dashboards` (lot 1, specs de `./src/dashboards/`, ./src/migration/mod.sdd, ./src/lib.sdd, ./tooling.sdd), `events` et `triggers` (lot 1, specs de `./src/events/`, `./src/triggers/`, `./src/workflow/periodic.sdd`, amendements de `./src/workflow/client.sdd`, `./src/workflow/mod.sdd`, `./src/users/user.sdd`, `./src/lymaille/identity.sdd`), `notifications`, `feeds` et `embedding` (lots suivants, DSD `miryad-core` `DEC-2`), le test de `auth` (./src/auth/mod.sdd), les verrous (./src/lymaille/chat/bridge.sdd, ./src/lymaille/identity.sdd), les scénarios d'omission (./src/lymaille/interactive/assemble.sdd), J2 (./src/matrix/client.sdd), les deux cases I8 (./src/lymaille/interactive/pg_relay.sdd, ./src/workflow/predicate.sdd). `CHANGELOG.md` (entrée 0.5.0 : ajouter `on_failure` en rupture — `StepDefinition` gagne un champ — ; L1 reportée après la 0.5.0, les relais `prometheus`/`loki`/`feeds` restent en Limites connues ; relire l'entrée 0.4.1 rétroactive) ; `Cargo.toml`/`Cargo.lock` à `0.5.0` ; batterie complète (vingt-quatre combinaisons) ; `specdd lint` ; `cargo clean`. **Pas de tag ni de push sans demande explicite du développeur principal.**
 
 Done when:
