@@ -37,7 +37,8 @@ Depends on:
   /src/embedding/target.sdd, /src/embedding/config.sdd, ./memory.sdd, `lymaille`.
 
 Tasks:
-  [ ] Lot 7, case S3 : tests d'abord (`Scenario` ci-dessous, SQLite avec une table de test portant `vector_id`, et le Scenario de bout en bout sous le banc), puis ./vector.rs.
+  [x] Lot 7, case S3 : tests d'abord (`Scenario` ci-dessous, SQLite avec une table de test portant `vector_id`, et le Scenario de bout en bout sous le banc), puis ./vector.rs.
+    Validé le 2026-12-03 (validator PASS : cible table, clé vector_id, source memory ; texte memory_embedding_text ; ligne illisible omise, tracée par vector_id seul ; double inscription refusée ; tests SQLite (texte, double inscription, ligne illisible) et test de bout en bout sous le banc `de_la_migration_a_la_cible_sous_postgresql` (vector_id automatique, décodage jsonb), rouge sous mutation).
 
 Done when:
   Les `Scenario` sont verts.

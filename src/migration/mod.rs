@@ -99,6 +99,14 @@ impl sea_orm_migration::MigratorTrait for Migrator {
             .into_iter()
             .chain(crate::feeds::vector_migrations())
             .collect();
+        // Amendement 2026-12-03 (lot 7, case S2) : toute fin de liste, après les entrées de
+        // vectorisation des flux, pour garder l'ordre central chronologique
+        // (`../lymaille/store/vector_migration.sdd`).
+        #[cfg(all(feature = "lymaille", feature = "embedding"))]
+        let migrations: Vec<Box<dyn sea_orm_migration::MigrationTrait>> = migrations
+            .into_iter()
+            .chain(crate::lymaille::store::vector_migrations())
+            .collect();
         migrations
     }
 
@@ -207,6 +215,8 @@ mod tests {
         stems.push("m20261129_000001_create_feeds");
         #[cfg(all(feature = "feeds", feature = "embedding"))]
         stems.push("m20261130_000001_add_feed_entry_embedding");
+        #[cfg(all(feature = "lymaille", feature = "embedding"))]
+        stems.push("m20261204_000001_add_lymaille_memory_embedding");
         stems
     }
 
@@ -449,7 +459,9 @@ mod tests {
         // case F3 du lot 2) ; sous `feeds` **et** `embedding`, c'est la migration de vectorisation
         // des entrées de flux, ajoutée après la sienne en toute fin de liste (amendement
         // 2026-11-29, case V3 du lot 3). C'est elle que `down(Some(1))` défait.
-        let expected_last = if cfg!(all(feature = "feeds", feature = "embedding")) {
+        let expected_last = if cfg!(all(feature = "lymaille", feature = "embedding")) {
+            "m20261204_000001_add_lymaille_memory_embedding"
+        } else if cfg!(all(feature = "feeds", feature = "embedding")) {
             "m20261130_000001_add_feed_entry_embedding"
         } else if cfg!(feature = "feeds") {
             "m20261129_000001_create_feeds"
@@ -588,7 +600,9 @@ mod tests {
                 .expect("has_table probe succeeds"),
             "les tables miryad_matrix_* existent après up"
         );
-        let expected_last: &str = if cfg!(all(feature = "feeds", feature = "embedding")) {
+        let expected_last: &str = if cfg!(all(feature = "lymaille", feature = "embedding")) {
+            "m20261204_000001_add_lymaille_memory_embedding"
+        } else if cfg!(all(feature = "feeds", feature = "embedding")) {
             // Sous `feeds` **et** `embedding`, la migration de vectorisation des entrées de flux
             // est ajoutée en toute fin de liste après celle des flux (amendement 2026-11-29, case
             // V3 du lot 3) : elle ferme le tracking.
@@ -704,12 +718,33 @@ mod tests {
                 "les tables d'`events` (impliquées par `notifications`) sont posées : {table}"
             );
         }
-        #[cfg(not(feature = "feeds"))]
+        #[cfg(all(not(feature = "feeds"), not(all(feature = "lymaille", feature = "embedding"))))]
         assert_eq!(
             dedicated_versions(&db).await.last().map(String::as_str),
             Some("m20261128_000001_create_notifications"),
             "la migration des notifications est la dernière entrée du tracking"
         );
+        // Sous `lymaille` et `embedding` sans `feeds`, la vectorisation des Memory ferme la liste
+        // après les notifications (amendement 2026-12-03, lot 7 case S2) : c'est elle qui est
+        // la dernière entrée du tracking après `up`.
+        #[cfg(all(
+            feature = "notifications",
+            feature = "lymaille",
+            feature = "embedding",
+            not(feature = "feeds")
+        ))]
+        assert_eq!(
+            dedicated_versions(&db).await.last().map(String::as_str),
+            Some("m20261204_000001_add_lymaille_memory_embedding"),
+            "sous notifications, lymaille et embedding sans feeds, la vectorisation des Memory \
+             ferme le tracking"
+        );
+        // Sous `lymaille` et `embedding`, la vectorisation des Memory ferme la liste : elle se
+        // défait en tête (amendement 2026-12-03, lot 7 case S2).
+        #[cfg(all(feature = "lymaille", feature = "embedding"))]
+        Migrator::down(&db, Some(1))
+            .await
+            .expect("down Some(1) défait d'abord la vectorisation des Memory, en tête sous lymaille");
         #[cfg(all(feature = "feeds", feature = "embedding"))]
         Migrator::down(&db, Some(1))
             .await
@@ -788,6 +823,12 @@ mod tests {
             Some("m20261129_000001_create_feeds"),
             "la migration des flux est la dernière entrée du tracking"
         );
+        // Sous `lymaille` et `embedding`, la vectorisation des Memory ferme la liste : elle se
+        // défait en tête (amendement 2026-12-03, lot 7 case S2).
+        #[cfg(all(feature = "lymaille", feature = "embedding"))]
+        Migrator::down(&db, Some(1))
+            .await
+            .expect("down Some(1) défait d'abord la vectorisation des Memory, en tête sous lymaille");
         #[cfg(feature = "embedding")]
         Migrator::down(&db, Some(1))
             .await
@@ -840,9 +881,16 @@ mod tests {
     fn feed_entry_embedding_closes_the_registration_under_both_features() {
         let files = Migrator::get_migration_files();
         let names: Vec<&str> = files.iter().map(sea_orm_migration::Migration::name).collect();
+        // Sous `lymaille` en plus (amendement 2026-12-03, lot 7 case S2), la vectorisation des
+        // Memory ferme la liste, en toute fin après celle des flux.
+        let attendu = if cfg!(feature = "lymaille") {
+            "m20261204_000001_add_lymaille_memory_embedding"
+        } else {
+            "m20261130_000001_add_feed_entry_embedding"
+        };
         assert_eq!(
             names.last().copied(),
-            Some("m20261130_000001_add_feed_entry_embedding"),
+            Some(attendu),
             "la migration de vectorisation est le dernier nom de @migrations"
         );
         assert!(
@@ -897,11 +945,20 @@ mod tests {
                 .expect("has_column probe succeeds"),
             "up est un no-op sur SQLite : aucune colonne d'embedding n'est posée"
         );
+        let ferme = if cfg!(feature = "lymaille") {
+            "m20261204_000001_add_lymaille_memory_embedding"
+        } else {
+            "m20261130_000001_add_feed_entry_embedding"
+        };
         assert_eq!(
             dedicated_versions(&db).await.last().map(String::as_str),
-            Some("m20261130_000001_add_feed_entry_embedding"),
+            Some(ferme),
             "l'entrée de vectorisation ferme le tracking"
         );
+        #[cfg(feature = "lymaille")]
+        Migrator::down(&db, Some(1))
+            .await
+            .expect("down Some(1) défait d'abord la vectorisation des Memory, en tête sous lymaille");
         Migrator::down(&db, Some(1))
             .await
             .expect("down Some(1) défait la migration de vectorisation en tête");
@@ -943,7 +1000,9 @@ mod tests {
                 .await
                 .expect("has_column probe succeeds")
         }
-        let expected_last = if cfg!(all(feature = "feeds", feature = "embedding")) {
+        let expected_last = if cfg!(all(feature = "lymaille", feature = "embedding")) {
+            "m20261204_000001_add_lymaille_memory_embedding"
+        } else if cfg!(all(feature = "feeds", feature = "embedding")) {
             // Sous `feeds` **et** `embedding`, la migration de vectorisation des entrées de flux
             // ferme le tracking, ajoutée en toute fin de liste après celle des flux (amendement
             // 2026-11-29, case V3 du lot 3).
@@ -973,6 +1032,11 @@ mod tests {
              liste qui ferme le tracking"
         );
         let queueued: Vec<(&str, Option<&str>)> = vec![
+            // Sous `lymaille` **et** `embedding`, la vectorisation des Memory ferme la liste
+            // (amendement 2026-12-03, lot 7 case S2) et se défait en tête. Sa sonde de table est
+            // `None` : hors PostgreSQL le `down` est un no-op.
+            #[cfg(all(feature = "lymaille", feature = "embedding"))]
+            ("m20261204_000001_add_lymaille_memory_embedding", None),
             // Sous `feeds` **et** `embedding`, la vectorisation ferme la liste et se défait en
             // tête (amendement 2026-11-29, case V3 du lot 3). Sa sonde de table est `None` :
             // hors PostgreSQL le `down` est un no-op (`../feeds/vector_migration.sdd` `Must`) —
@@ -1016,10 +1080,17 @@ mod tests {
                     "le pas retire la table {table} avant celles du module lymaille"
                 );
             } else {
+                // Cran de vectorisation : no-op hors PostgreSQL, il laisse en place la table
+                // qu'il vectorise (celle des Memory, ou celle des entrées de flux).
+                let vectorisee = if stem == "m20261204_000001_add_lymaille_memory_embedding" {
+                    "miryad_lymaille_memories"
+                } else {
+                    "miryad_feeds_entries"
+                };
                 assert!(
-                    has_table(manager, "miryad_feeds_entries").await,
+                    has_table(manager, vectorisee).await,
                     "le pas de vectorisation ne touche aucun schéma sur SQLite (no-op) et \
-                     laisse la table des entrées en place : {stem}"
+                     laisse {vectorisee} en place : {stem}"
                 );
             }
         }
@@ -1163,6 +1234,12 @@ mod tests {
             Some("m20261124_000001_create_dashboards"),
             "la migration du module dashboards est la dernière entrée du tracking"
         );
+        // Sous `lymaille` et `embedding`, la vectorisation des Memory ferme la liste : elle se
+        // défait en tête (amendement 2026-12-03, lot 7 case S2).
+        #[cfg(all(feature = "lymaille", feature = "embedding"))]
+        Migrator::down(&db, Some(1))
+            .await
+            .expect("down Some(1) défait d'abord la vectorisation des Memory, en tête sous lymaille");
         #[cfg(all(feature = "feeds", feature = "embedding"))]
         Migrator::down(&db, Some(1))
             .await

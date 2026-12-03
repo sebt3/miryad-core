@@ -219,6 +219,8 @@ mod tests {
         expected.push("m20261129_000001_create_feeds");
         #[cfg(all(feature = "feeds", feature = "embedding"))]
         expected.push("m20261130_000001_add_feed_entry_embedding");
+        #[cfg(all(feature = "lymaille", feature = "embedding"))]
+        expected.push("m20261204_000001_add_lymaille_memory_embedding");
 
         assert_eq!(
             names, expected,

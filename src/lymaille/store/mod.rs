@@ -47,6 +47,18 @@ pub mod session_index;
 pub mod toolset;
 pub mod write_journal;
 
+/// Migration de vectorisation des Memory (`./vector_migration.sdd`), compilée seulement sous
+/// `embedding` en plus de `lymaille`.
+#[cfg(feature = "embedding")]
+pub(crate) mod vector_migration;
+#[cfg(feature = "embedding")]
+pub(crate) use vector_migration::vector_migrations;
+/// Memory comme table vectorisée (`./vector.sdd`), compilée seulement sous `embedding`.
+#[cfg(feature = "embedding")]
+pub mod vector;
+#[cfg(feature = "embedding")]
+pub use vector::register_lymaille_memories;
+
 pub use audit::AuditWriter;
 pub use catalog::{SeaAgentStore, SeaProfileStore, SeaProviderStore};
 pub use draft::SeaDraftStore;
