@@ -179,7 +179,7 @@ neuves `dashboards`, `events`, `triggers` (lot 1, corrigées par les lots correc
 ### Limites connues
 
 - **Mémoire des sessions** : la recherche sémantique des Memory et des skills (second lot de `miryad-core/memoire-semantique`)
-  n'est pas livrée ; aucune surface d'administration ne lit ni ne purge la mémoire utilisateur d'un autre compte (DSD `OI-10`) ; une
+  n'est pas livrée ; aucune surface d'administration ne lit ni ne purge la mémoire utilisateur d'un autre compte, et les données d'un utilisateur qui disparaît (ses Memory) ne sont pas retirées — la crate ne supprime aucun compte (DSD `OI-10`, dette assumée) ; une
   session reprise pile entre les deux suppressions d'une purge garde sa ligne mais perd sa mémoire (`DEC-5`).
 - Les relais des features amont (`lymaille-prometheus`, `lymaille-loki`, `lymaille-embedder`, `lymaille-feeds`, `DEC-33`) sont **reportés** à une version suivante.
 - Les tests d'intégration Restate `#[ignore]` (conditions `when` et exports, #84/#85) n'ont jamais tourné contre un vrai `restate-server`.
