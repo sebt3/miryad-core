@@ -42,7 +42,6 @@ use ::lymaille::AgentRef;
 use ::lymaille::AgentStore as _;
 use ::lymaille::CancelHandle;
 use ::lymaille::Capabilities;
-use ::lymaille::ContextError;
 use ::lymaille::ContextLevel;
 use ::lymaille::ContextStore as _;
 use ::lymaille::DEFAULT_BATCH_MAX_TURNS;
@@ -63,7 +62,7 @@ use ::lymaille::ProfileStore as _;
 use ::lymaille::Provenance;
 use ::lymaille::Provider;
 use ::lymaille::ProviderStore as _;
-use ::lymaille::ReplayMode;
+use ::lymaille::ProviderSummarizer;
 use ::lymaille::ResolvedContext;
 use ::lymaille::ResolvedProfile;
 use ::lymaille::RestoredSession;
@@ -80,7 +79,6 @@ use ::lymaille::SessionState;
 use ::lymaille::SessionStore as _;
 use ::lymaille::SubagentOutcome;
 use ::lymaille::SubagentStatus;
-use ::lymaille::Summarizer;
 use ::lymaille::SystemClock;
 use ::lymaille::TodoList;
 use ::lymaille::Toolset;
@@ -209,7 +207,9 @@ impl InferenceFactory for RigInferenceFactory {
     }
 }
 
-/// Client objet rendu compatible avec le générique [`InferenceProvider`] de `lymaille`.
+/// Client objet rendu compatible avec le générique [`InferenceProvider`] de `lymaille`. Cloneable :
+/// le résumeur de compaction et le tour partagent le même fournisseur.
+#[derive(Clone)]
 struct DynProvider(Arc<dyn DynInference>);
 
 impl InferenceProvider for DynProvider {
@@ -218,24 +218,6 @@ impl InferenceProvider for DynProvider {
         request: InferenceRequest,
     ) -> impl Future<Output = Result<InferenceResponse, InferenceError>> + Send {
         self.0.complete_dyn(request)
-    }
-}
-
-/// Summarizer du lot 1 : `lymaille` 0.1.0 ne fournit aucun summarizer de production et le step
-/// n'en câble aucun. La compactation n'est jamais atteinte dans un run batch de ≤ 8 tours sous
-/// le budget du profil ; si elle l'était, l'échec est rapporté honnêtement comme échec de tour
-/// (jamais un résumé vide fabriqué).
-struct NoSummarizer;
-
-impl Summarizer for NoSummarizer {
-    fn summarize(
-        &self,
-        _transcript: &str,
-        _digest: Option<&::lymaille::Digest>,
-    ) -> impl Future<Output = Result<String, ContextError>> + Send {
-        std::future::ready(Err(ContextError::Summarizer(
-            "no summarizer is wired for workflow sub-agent runs".to_owned(),
-        )))
     }
 }
 
@@ -718,6 +700,33 @@ async fn mount_context_roles(
     Ok(mounted)
 }
 
+/// Prompt système du run (amendement du 2026-12-03, point (a), DSD `OI-17`) : le gabarit de la définition rendu
+/// avec le contexte résolu et la métadonnée de session (`session_meta`, sur le début de session connu), puis masqué
+/// par le `Redactor` du run. Un échec de rendu est un `StepError` non retryable au texte fixe
+/// `system prompt template invalid` ; le détail de `lymaille` (qui peut citer des lignes du gabarit) ne part qu'en
+/// trace serveur, avec l'identifiant de l'agent.
+fn prompt_du_step(
+    resolved: &Resolved,
+    contexte: &ResolvedContext,
+    skills: &SessionSkills,
+    started_at: ::lymaille::Timestamp,
+) -> Result<String, StepError> {
+    let agent = resolved.definition.id();
+    let meta = skills
+        .session_meta(agent, started_at)
+        .map_err(|error| StepError {
+            retryable: false,
+            ..from_lymaille(&error)
+        })?;
+    match ::lymaille::render_prompt(resolved.definition.prompt(), contexte, &meta) {
+        Ok(rendu) => Ok(mcp_redactor(resolved.api_key.as_ref()).redact(&rendu)),
+        Err(error) => {
+            tracing::warn!(agent = agent, error = %error, "system prompt template invalid");
+            Err(permanent("system prompt template invalid"))
+        }
+    }
+}
+
 /// Outil `skill` du run (amendement du 2026-12-01, (c)) : les skills présentés, le contexte résolu et
 /// le `Redactor` du run, qui connaît la clé d'API du provider. Un échec de montage est non retryable.
 fn skill_tool_du_step(
@@ -752,6 +761,8 @@ struct EngineParts {
     render_cap_chars: usize,
     /// Skills des seuls toolsets présentés, pour l'outil `skill` (étape 9, amendement (c)).
     skills: SessionSkills,
+    /// Contexte résolu du run : le gabarit du prompt système le lit (étape 9, amendement du 2026-12-03 (a)).
+    contexte: ResolvedContext,
     /// Avis des toolsets écartés à l'assemblage pour un skill réservé, qui ouvrent la tâche.
     avis: Vec<String>,
 }
@@ -825,7 +836,7 @@ fn assemble_and_engine(
     // Amendement du 2026-12-01, (c) : `session_context()` rend le contexte résolu, masqué par le
     // `Redactor` du run (clé d'API du provider).
     let builder = builder.with_registration(session_context_registration(
-        resolved_context,
+        resolved_context.clone(),
         Arc::new(mcp_redactor(api_key)),
     ));
     let engine = Arc::new(
@@ -843,6 +854,7 @@ fn assemble_and_engine(
         toolset_versions,
         render_cap_chars: limits.render_cap_chars(),
         skills,
+        contexte: resolved_context,
         avis,
     })
 }
@@ -894,14 +906,20 @@ struct RunnerParts<'a> {
     render_cap_chars: usize,
     /// Outil `skill` du run, enregistré après `rhai_pad` (amendement du 2026-12-01, (c)).
     skill: Arc<::lymaille::SkillTool>,
+    /// Prompt système rendu et masqué (`prompt_du_step`, amendement du 2026-12-03, (a)).
+    prompt: String,
 }
 
 /// Étape 9 : le `TurnRunner` du principal — le store de session est lié au `subject` du
 /// déclencheur, le `Redactor` connaît la clé d'API sans qu'elle n'en sorte. Le segment annonce
-/// `rhai_pad` puis `skill`, dans cet ordre fixe (amendement du 2026-12-01, (d)).
+/// `rhai_pad` puis `skill`, dans cet ordre fixe (amendement du 2026-12-01, (d)). La compaction
+/// passe par le fournisseur et le profil du step, rejeu du profil compris (amendement du 2026-12-03, (b)).
 fn build_runner(
     parts: RunnerParts<'_>,
-) -> Result<TurnRunner<DynProvider, DefaultStrategy<NoSummarizer>, SeaSessionStore>, StepError> {
+) -> Result<
+    TurnRunner<DynProvider, DefaultStrategy<ProviderSummarizer<DynProvider>>, SeaSessionStore>,
+    StepError,
+> {
     let mut redactor = ::lymaille::Redactor::new();
     if let Some(secret) = parts.resolved.api_key.as_deref() {
         // Enregistré auprès du Redactor de la session : masqué dans toute trace produite par
@@ -924,13 +942,18 @@ fn build_runner(
     .with_max_steps(MAX_INFERENCES_PER_TURN)
     .with_agent(parts.resolved.definition.id());
     let segment = SegmentContext::new(
-        parts.resolved.definition.prompt().to_owned(),
+        parts.prompt,
         vec![rhai_pad_definition(), skill_definition()],
         ModelSnapshot::new(parts.resolved.profile.model(), parts.resolved.profile.replay()),
     );
+    let provider = DynProvider(Arc::clone(&parts.resolved.client));
+    let strategy = DefaultStrategy::new(
+        ProviderSummarizer::new(provider.clone(), parts.resolved.profile.clone()),
+        parts.resolved.profile.replay(),
+    );
     let mut runner = TurnRunner::new(
-        DynProvider(Arc::clone(&parts.resolved.client)),
-        DefaultStrategy::new(NoSummarizer, ReplayMode::None),
+        provider,
+        strategy,
         parts.resolved.profile.clone(),
         segment,
         parts.pad,
@@ -1108,7 +1131,8 @@ impl MiryadWorkflowStep for SubagentStep {
         )
         .await?;
 
-        // ── 9. moteur du principal, outil `skill` construit sur l'état connu ──
+        // ── 9. moteur du principal, prompt rendu et outil `skill` construits sur l'état connu ──
+        let prompt = prompt_du_step(&resolved, &parts.contexte, &parts.skills, state.created_at())?;
         let skill = skill_tool_du_step(
             parts.skills,
             resolved.api_key.as_ref(),
@@ -1125,6 +1149,7 @@ impl MiryadWorkflowStep for SubagentStep {
             clock: &clock,
             render_cap_chars: parts.render_cap_chars,
             skill,
+            prompt,
         })?;
 
         // ── 10. plafond max_secs + run batch ──
@@ -3814,6 +3839,344 @@ mod tests {
                     if content.contains("restricted toolset not listed by the context: G_hors_liste")
             )),
             "l'avis ouvre le premier message de la tâche"
+        );
+    }
+
+    /// Contexte lié du step portant les paramètres donnés : le gabarit du prompt les lit.
+    async fn lier_contexte_avec_parametres(
+        db: &DatabaseConnection,
+        subject: &str,
+        params: &[(&str, serde_json::Value)],
+    ) {
+        let mut context = ToolsetContext::new(super::SUBAGENT_CONTEXT_TYPE.to_owned(), ContextLevel::Session)
+            .expect("contexte de test");
+        for (name, value) in params {
+            context = context
+                .with_parameter((*name).to_owned(), value.clone())
+                .expect("paramètre de test");
+        }
+        LymailleStores::new(db.clone(), subject)
+            .contexts()
+            .put_context(&context)
+            .await
+            .expect("le contexte lié est écrit par son propriétaire");
+    }
+
+    // ── Scenario: le sous-agent reçoit son prompt rendu ----------------------------------------
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn le_sous_agent_recoit_son_prompt_rendu() {
+        let db = test_db().await;
+        user(&db, "alice", false).await;
+        user(&db, "root", true).await;
+        wire_catalog(&db).await;
+        // `note` porte la clé du provider : sans masquage, elle sortirait dans le prompt.
+        put_catalog_agent(
+            &db,
+            &sub_agent(
+                "G_sub",
+                "Cluster {{context.params.cluster}}, session {{session.agent_id}}, note {{context.params.note}}.",
+            ),
+        )
+        .await;
+        lier_contexte_avec_parametres(
+            &db,
+            "alice",
+            &[("cluster", json!("prod-1")), ("note", json!("s3cret"))],
+        )
+        .await;
+        let provider = Arc::new(ScriptedProvider::new(vec![Ok(pad_call(SUBMIT_OK))]));
+        let step = step_with(db, Arc::new(ScriptFactory(Arc::clone(&provider))));
+
+        let output = step
+            .run(
+                &run_info("t-prompt-rendu", "s1", Some("alice")),
+                config("G_sub", "inspecter"),
+                HashMap::new(),
+            )
+            .await
+            .expect("le sous-agent soumet sa sortie");
+        assert_eq!(output, json!({ "verdict": "ok" }));
+
+        let requests = provider.requests();
+        let first = requests.first().expect("une requête d'inférence est partie");
+        let prompt = first.system_prompt();
+        assert!(
+            prompt.contains("Cluster prod-1"),
+            "le prompt est rendu : {prompt}"
+        );
+        assert!(
+            prompt.contains("session G_sub"),
+            "le prompt porte l'agent de la session : {prompt}"
+        );
+        assert!(!prompt.contains("{{"), "aucun gabarit ne subsiste : {prompt}");
+        assert!(
+            !prompt.contains("s3cret"),
+            "la clé du provider est masquée : {prompt}"
+        );
+    }
+
+    // ── Scenario: un gabarit invalide échoue le step sans tour ---------------------------------
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn un_gabarit_invalide_echoue_le_step_sans_tour() {
+        let db = test_db().await;
+        user(&db, "alice", false).await;
+        user(&db, "root", true).await;
+        wire_catalog(&db).await;
+        put_catalog_agent(
+            &db,
+            &sub_agent("G_sub", "PROMPT-GABARIT {{context.params.absent}}"),
+        )
+        .await;
+        let provider = Arc::new(ScriptedProvider::new(Vec::new()));
+        let step = step_with(db, Arc::new(ScriptFactory(Arc::clone(&provider))));
+
+        let error = step
+            .run(
+                &run_info("t-gabarit-invalide", "s1", Some("alice")),
+                config("G_sub", "inspecter"),
+                HashMap::new(),
+            )
+            .await
+            .expect_err("un gabarit invalide échoue le step");
+
+        assert!(
+            !error.retryable,
+            "l'échec de gabarit n'est pas retryable : {error}"
+        );
+        assert_eq!(error.message, "system prompt template invalid");
+        assert!(
+            provider.requests().is_empty(),
+            "aucune requête d'inférence n'est partie"
+        );
+    }
+
+    // ── Compaction du sous-agent : calquée sur `une_session_au_seuil_de_contexte_compacte_et_continue`
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn un_sous_agent_au_seuil_de_contexte_compacte_avec_son_profil() {
+        use ::lymaille::ReportedUsage;
+
+        let db = test_db().await;
+        user(&db, "alice", false).await;
+        user(&db, "root", true).await;
+        wire_catalog(&db).await;
+        // Budget réduit, comme le test de référence : 8 000 tokens de fenêtre, réponse max 100.
+        LymailleStores::new(db.clone(), "root")
+            .profiles()
+            .put_profile(
+                &ModelProfile::new(
+                    "qwen-petit".to_owned(),
+                    "local".to_owned(),
+                    "qwen-test".to_owned(),
+                )
+                .with_context_size(8_000)
+                .with_max_response(100),
+            )
+            .await
+            .expect("l'admin écrit le profil au budget réduit");
+        put_catalog_agent(
+            &db,
+            &AgentDefinition::new(
+                "G_petit".to_owned(),
+                AgentKind::Sub,
+                "tu rends un verdict".to_owned(),
+            )
+            .with_profile("qwen-petit".to_owned())
+            .with_output_schema(verdict_schema()),
+        )
+        .await;
+        // Le premier tour rapporte 4 500 tokens de prompt : le tour suivant passe le seuil.
+        let premier_tour = InferenceResponse::new(
+            Message::assistant("premier".to_owned(), None, Vec::new()),
+            Some(ReportedUsage::new(4_500, 10)),
+        );
+        let provider = Arc::new(ScriptedProvider::new(vec![
+            Ok(premier_tour),
+            Ok(final_text("Résumé du début de la conversation.")),
+            Ok(pad_call(SUBMIT_OK)),
+        ]));
+        let step = step_with(db, Arc::new(ScriptFactory(Arc::clone(&provider))));
+
+        let output = step
+            .run(
+                &run_info("t-compaction", "s1", Some("alice")),
+                config("G_petit", "premier tour"),
+                HashMap::new(),
+            )
+            .await
+            .expect("la compaction par le fournisseur de la session laisse le run aboutir");
+        assert_eq!(output, json!({ "verdict": "ok" }));
+
+        let requests = provider.requests();
+        assert_eq!(
+            requests.len(),
+            3,
+            "premier tour, requête de résumé, réponse du tour suivant"
+        );
+        assert_eq!(
+            requests[1].profile(),
+            requests[0].profile(),
+            "le résumé part avec le profil du step"
+        );
+        assert!(
+            requests[1].messages().iter().any(|message| matches!(
+                message,
+                Message::User { content, .. } if content.contains("premier tour")
+            )),
+            "la requête de résumé porte la transcription de la session"
+        );
+    }
+
+    // ── Rejeu : le prompt d'une reprise est celui du premier run (instant de début de session) ──
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn le_prompt_de_reprise_reste_celui_du_premier_run() {
+        let db = test_db().await;
+        user(&db, "alice", false).await;
+        user(&db, "root", true).await;
+        wire_catalog(&db).await;
+        put_catalog_agent(
+            &db,
+            &sub_agent("G_sub", "debut {{session.started_at}} agent {{session.agent_id}}"),
+        )
+        .await;
+        let run = run_info("t-prompt-stable", "s1", Some("alice"));
+
+        // Premier run interrompu (`max_turns` 1) : la session est sauvegardée à l'instant du début.
+        let first_provider = Arc::new(ScriptedProvider::new(vec![Ok(final_text("MARK-PREMIER"))]));
+        let first = step_with(db.clone(), Arc::new(ScriptFactory(Arc::clone(&first_provider))));
+        let _interrompu = first
+            .run(
+                &run,
+                json!({ "agent": "G_sub", "task": "inspecter", "max_turns": 1 }),
+                HashMap::new(),
+            )
+            .await
+            .expect_err("sans résultat soumis le premier run échoue");
+        // L'horloge du step n'est pas injectable : une vraie attente d'une seconde et demie garantit
+        // qu'un prompt rendu à l'instant courant changerait l'horodatage.
+        tokio::time::sleep(Duration::from_millis(1_500)).await;
+
+        // Rejeu sur la même session `wf-…` : la reprise doit rendre le même prompt.
+        let replay_provider = Arc::new(ScriptedProvider::new(vec![Ok(pad_call(SUBMIT_OK))]));
+        let replay = step_with(db.clone(), Arc::new(ScriptFactory(Arc::clone(&replay_provider))));
+        let output = replay
+            .run(&run, config("G_sub", "inspecter"), HashMap::new())
+            .await
+            .expect("le rejeu rend le résultat");
+        assert_eq!(output, json!({ "verdict": "ok" }));
+
+        let premier = first_provider.requests();
+        let reprise = replay_provider.requests();
+        let prompt_premier = premier
+            .first()
+            .expect("le premier run a envoyé une requête")
+            .system_prompt();
+        let prompt_reprise = reprise
+            .first()
+            .expect("le rejeu a envoyé une requête")
+            .system_prompt();
+        assert!(
+            !prompt_premier.contains("{{"),
+            "le prompt du premier run est rendu : {prompt_premier}"
+        );
+        assert_eq!(
+            prompt_reprise, prompt_premier,
+            "le prompt de la reprise est celui du premier run"
+        );
+
+        let saved = session_of(&db, "alice", &run)
+            .await
+            .expect("la session est persistée");
+        assert_eq!(
+            saved.segments().len(),
+            1,
+            "aucune frontière de reprise n'est ouverte : un seul segment"
+        );
+        assert!(
+            matches!(saved.segments()[0].boundary(), ::lymaille::BoundaryKind::Start),
+            "le seul segment commence au début de session"
+        );
+    }
+
+    // ── Rejeu du raisonnement dans le résumé du sous-agent (calque de assemble.rs) ─────────────
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn le_raisonnement_rejoue_entre_dans_le_resume_du_sous_agent() {
+        use ::lymaille::{Reasoning, ReplayMode, ReportedUsage};
+
+        let db = test_db().await;
+        user(&db, "alice", false).await;
+        user(&db, "root", true).await;
+        wire_catalog(&db).await;
+        LymailleStores::new(db.clone(), "root")
+            .profiles()
+            .put_profile(
+                &ModelProfile::new(
+                    "qwen-rejeu".to_owned(),
+                    "local".to_owned(),
+                    "qwen-test".to_owned(),
+                )
+                .with_context_size(8_000)
+                .with_max_response(100)
+                .with_replay(ReplayMode::AllTurns),
+            )
+            .await
+            .expect("l'admin écrit le profil au rejeu du raisonnement");
+        put_catalog_agent(
+            &db,
+            &AgentDefinition::new(
+                "G_rejeu".to_owned(),
+                AgentKind::Sub,
+                "tu rends un verdict".to_owned(),
+            )
+            .with_profile("qwen-rejeu".to_owned())
+            .with_output_schema(verdict_schema()),
+        )
+        .await;
+        let premier_tour = InferenceResponse::new(
+            Message::assistant(
+                "premier".to_owned(),
+                Some(Reasoning::new(
+                    "qwen-test".to_owned(),
+                    "raisonnement de test".to_owned(),
+                )),
+                Vec::new(),
+            ),
+            Some(ReportedUsage::new(4_500, 10)),
+        );
+        let provider = Arc::new(ScriptedProvider::new(vec![
+            Ok(premier_tour),
+            Ok(final_text("Résumé.")),
+            Ok(pad_call(SUBMIT_OK)),
+        ]));
+        let step = step_with(db, Arc::new(ScriptFactory(Arc::clone(&provider))));
+
+        let output = step
+            .run(
+                &run_info("t-rejeu-resume", "s1", Some("alice")),
+                config("G_rejeu", "premier tour"),
+                HashMap::new(),
+            )
+            .await
+            .expect("la compaction aboutit");
+        assert_eq!(output, json!({ "verdict": "ok" }));
+
+        let requests = provider.requests();
+        assert!(
+            requests.len() >= 2,
+            "une requête de résumé est partie : {}",
+            requests.len()
+        );
+        assert!(
+            requests[1].messages().iter().any(|message| matches!(
+                message,
+                Message::User { content, .. }
+                    if content.contains("reasoning: raisonnement de test")
+            )),
+            "le raisonnement rejoué figure dans la transcription du résumé"
         );
     }
 }
