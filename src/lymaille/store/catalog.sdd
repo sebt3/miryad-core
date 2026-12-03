@@ -16,6 +16,7 @@ References:
     `resolve_profile` à implémentation par défaut), `ProviderStore` (`get_provider`, `put_provider`)
 
 Must:
+  **Amendement du 2026-12-03 (lot 6, case A6, relevé à sa validation)** : `SeaAgentStore::put_agent` contrôle, après `validate()`, le prompt comme gabarit par `lymaille::check_template("system prompt", prompt)` ; un refus rend `AgentsError::InvalidDefinition("system prompt template invalid")`, texte fixe, sans ligne du gabarit, et rien n'est écrit — même règle que les hooks de ../definitions/agent.sdd et ../definitions/private_agent.sdd, par symétrie avec `check_toolset` de ./toolset.sdd.
   `pub struct SeaAgentStore` / `SeaProfileStore` / `SeaProviderStore` — `Clone`, créés par `LymailleStores`.
   `impl AgentStore for SeaAgentStore` :
     `get_agent(id)` : règle 3 de ./mod.sdd ; `classify(id)` = `Host` → `Ok(None)` sans aucune requête (DSD `DEC-27`, les contextes et agents
@@ -46,6 +47,7 @@ Exposes:
 Tasks:
   [x] Amendement DEC-27 (2026-11-03) : `IdKind::Host` dans les `match` de `get_agent` et `put_agent` (lecture `Ok(None)` sans requête, écriture refusée par `check_write`) ; test d'abord, puis ./catalog.rs. Après ../identity.rs.
   [x] Tests d'abord (SQLite mémoire), puis ./catalog.rs. Validé 2026-11-02 (validator PASS).
+  [ ] Lot 6, case A6 (portée avec ../definitions/agent.sdd) : test d'abord (`Scenario` « put_agent refuse un prompt au gabarit invalide »), puis le contrôle dans ./catalog.rs ; les tests d'autres fichiers qui posaient un prompt invalide par `put_agent` l'écrivent désormais en base par une insertion brute de test.
 
 Done when:
   Les `Scenario` sont verts sous `lymaille` ; la spec est relue et approuvée avant ./catalog.rs.
@@ -79,3 +81,8 @@ Scenario: un identifiant hôte n'atteint aucune table
   Given un store lié à un administrateur
   When il lit l'agent `H_sbx` puis tente d'écrire un agent `H_sbx`
   Then la lecture rend `Ok(None)` sans requête ; l'écriture est une erreur `Store` dont le texte contient le code du refus `Forbidden`
+
+Scenario: put_agent refuse un prompt au gabarit invalide
+  Given une définition d'agent dont le prompt contient `Bonjour {{#if cluster}} sans fin`, au catalogue puis en privé
+  When `put_agent` est appelé
+  Then l'erreur est `InvalidDefinition("system prompt template invalid")`, sans ligne du gabarit, et rien n'est écrit

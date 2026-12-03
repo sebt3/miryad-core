@@ -443,7 +443,7 @@ Tasks:
     puis compaction) · A4 [x] ./src/workflow/subagent_step.sdd (les deux, sous-agent) · A5 [ ] `CHANGELOG.md` (corrections : prompt rendu,
     compaction opérante ; rupture éventuelle : une définition dont le gabarit cite une variable absente ne s'ouvre plus). Ajoutées le 2026-12-03
     après la validation d'A2 : A6 [ ] ./src/lymaille/definitions/agent.sdd et ./src/lymaille/definitions/private_agent.sdd (gabarit contrôlé à
-    l'écriture) · A7 [ ] ./src/lymaille/interactive/manager.sdd (échec d'assemblage publié en `TurnEnded` `Failed`). Clôture : batterie de lot.
+    l'écriture ; étendue à ./src/lymaille/store/catalog.sdd, `put_agent`, à la validation) · A7 [ ] ./src/lymaille/interactive/manager.sdd (échec d'assemblage publié en `TurnEnded` `Failed`). Clôture : batterie de lot.
   [ ] Lot 7, `memoire-semantique`, recherche (second lot, DSD arbitré le 2026-12-03 : `DEC-3` précisé, `OI-11` soldé, `OI-12`) — avant la tâche R,
     une case à la fois, un commit par case, banc PostgreSQL pour les cases qui le demandent : S1 [ ] ./src/embedding/reconcile.sdd
     (`reconcile_scope`) · S2 [ ] ./src/lymaille/store/vector_migration.sdd · S3 [ ] ./src/lymaille/store/vector.sdd · S4 [ ], S5 [ ]
