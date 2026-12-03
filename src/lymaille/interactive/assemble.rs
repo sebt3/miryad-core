@@ -746,7 +746,7 @@ async fn gather_capabilities(
         let dependencies: Vec<String> = toolset.dependencies().iter().cloned().collect();
         check_grants(caller, &dependencies, &reserved)?;
     }
-    let mut capabilities = build_capabilities(deps, caller)?;
+    let mut capabilities = build_capabilities(deps, caller, session)?;
     let mut registry_names: Vec<&str> = capabilities.modules().map(|(name, _)| name).collect();
     // Amendement du 2026-12-01 (a) : les noms des modules de Memory sont pris avant tout montage.
     registry_names.extend(MEMORY_MODULE_NAMES);
@@ -785,7 +785,11 @@ async fn gather_capabilities(
 /// (`mount_host_modules(…, All)` — l'enrobage d'autorité de `../host_module.rs` revalide la
 /// politique à chaque appel). Aucune de ces capacités n'est présentée au LLM : `assemble` ne les
 /// donne en dépendance qu'aux toolsets qui les déclarent.
-fn build_capabilities(deps: &AssembleDeps, caller: &CallerPrincipal) -> Result<Capabilities, LymailleError> {
+fn build_capabilities(
+    deps: &AssembleDeps,
+    caller: &CallerPrincipal,
+    session: &SessionId,
+) -> Result<Capabilities, LymailleError> {
     let resources = resources_module(
         Arc::clone(&deps.readers),
         deps.db.clone(),
@@ -798,7 +802,7 @@ fn build_capabilities(deps: &AssembleDeps, caller: &CallerPrincipal) -> Result<C
     for (name, module) in mount_host_modules(
         &deps.host_modules,
         deps.db.clone(),
-        &HostCall::new(caller.subject.as_str()),
+        &HostCall::new(caller.subject.as_str()).with_session(deps.hub.host_session(session)),
         HostSelect::All,
     ) {
         let Some(next) = capabilities.with_module(name, Arc::new(module)) else {
@@ -1042,7 +1046,7 @@ fn from_session(error: SessionError) -> LymailleError {
 mod tests {
     use super::*;
     use crate::lymaille::definitions::mcp_server;
-    use crate::lymaille::host_module::{HostAccess, HostCall, HostFunction, HostModule};
+    use crate::lymaille::host_module::{HostAccess, HostCall, HostCallError, HostFunction, HostModule};
     use crate::lymaille::identity::Identity;
     use crate::lymaille::interactive::event::SessionEventKind;
     use crate::lymaille::mcp_mount::{DynMcpAuth, DynMcpConnector, McpConnectorFactory};
@@ -2284,6 +2288,136 @@ mod tests {
             0,
             "aucun connecteur n'est monté pour le rôle en collision, et le module d'hôte n'est pas écrasé"
         );
+    }
+
+    /// Module d'hôte `ui` de la fixture de `une_fonction_dhote_dune_session_publie_dans_son_flux`
+    /// (DSD `scripts-hote#FR-8`, `DEC-7`) : `navigate(to)` publie `ui.navigate` dans la session du
+    /// contexte d'appel, et refuse sans session.
+    struct Ui;
+
+    impl HostModule for Ui {
+        fn name(&self) -> &'static str {
+            "ui"
+        }
+        fn access(&self) -> HostAccess {
+            HostAccess::Authenticated
+        }
+        fn functions(&self, call: &HostCall) -> Vec<HostFunction> {
+            let session = call.session().cloned();
+            vec![HostFunction {
+                name: "navigate",
+                params: 1,
+                call: Arc::new(move |args: &mut [rhai::Dynamic]| {
+                    let Some(session) = &session else {
+                        return Err(HostCallError::new("no session"));
+                    };
+                    let to = args
+                        .first()
+                        .and_then(|to| to.clone().into_string().ok())
+                        .unwrap_or_default();
+                    session.emit("ui.navigate", json!({ "to": to }))?;
+                    Ok(rhai::Dynamic::UNIT)
+                }),
+            }]
+        }
+    }
+
+    /// Appel de `rhai_pad` d'un script (argument `script`, `rhai_pad_definition`).
+    fn appel_rhai_pad(id: &str, script: &str) -> InferenceResponse {
+        InferenceResponse::new(
+            ::lymaille::Message::assistant(
+                String::new(),
+                None,
+                vec![ToolCall::new(
+                    id.to_owned(),
+                    "rhai_pad",
+                    json!({ "script": script }),
+                )],
+            ),
+            None,
+        )
+    }
+
+    /// Scenario « une fonction d'hôte d'une session publie dans son flux SSE » (DSD
+    /// `scripts-hote#FR-8`, `AC-7`, amendement du 2026-12-03 de `assemble.sdd`) : un tour de la
+    /// première session appelle `ui::navigate` par `rhai_pad` ; seul l'abonné de cette session
+    /// reçoit le `host` `ui.navigate`, la seconde session d'`alice` ne reçoit rien.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn une_fonction_dhote_dune_session_publie_dans_son_flux() {
+        let db = db_test().await;
+        wire_catalog(&db).await;
+        let alice = compte(&db, "alice", false).await;
+        put_agent(&db, &alice, &agent("dev", AgentKind::Work)).await;
+        let mut registry = HostModules::new();
+        registry.register(Arc::new(Ui)).expect("`ui` s'enregistre");
+        // Un module brut n'est jamais présenté au LLM : l'appel passe par un toolset qui le dépend.
+        put_active_toolset(
+            &db,
+            &toolset_depends(
+                "G_ui",
+                "import \"ui\" as m;\nfn navigate(to) { m::navigate(to) }",
+                &["ui"],
+            ),
+            None,
+        )
+        .await;
+        inserer_contexte(&db, alice.user_id, "moncontexte", &["G_ui"], &[]).await;
+        let provider = Arc::new(ScriptedProvider::new(vec![
+            Ok(appel_rhai_pad("c1", "G_ui::navigate(\"/projets\")")),
+            Ok(final_text("fin")),
+        ]));
+        let mut deps = deps_with(db.clone(), Arc::clone(&provider), SpyFactory::new());
+        deps.host_modules = Arc::new(registry);
+        let premiere = SessionId::new("s-ui-1").expect("identifiant de session de test");
+        let seconde = SessionId::new("s-ui-2").expect("identifiant de session de test");
+        inserer_session(&deps, &alice, &premiere, "moncontexte", SessionKind::Work).await;
+        inserer_session(&deps, &alice, &seconde, "moncontexte", SessionKind::Work).await;
+        let mut sur_premiere = deps.hub.subscribe("alice", &premiere);
+        let mut sur_seconde = deps.hub.subscribe("alice", &seconde);
+        let mut assembled = assemble_session(&deps, &alice, SessionKind::Work, "dev", &premiere, None, None)
+            .await
+            .expect("l'assemblage de la première session réussit");
+        let _seconde = assemble_session(&deps, &alice, SessionKind::Work, "dev", &seconde, None, None)
+            .await
+            .expect("l'assemblage de la seconde session réussit");
+        let _tour = assembled
+            .run_turn("ouvre les projets")
+            .await
+            .expect("le tour se joue");
+
+        let evenement = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let event = sur_premiere
+                    .recv()
+                    .await
+                    .expect("le hub diffuse à la première session");
+                if matches!(&event.kind, SessionEventKind::Host { .. }) {
+                    return event;
+                }
+            }
+        })
+        .await
+        .expect("un `host` arrive sur le flux de la première session");
+        assert!(
+            matches!(&evenement.kind,
+                SessionEventKind::Host { kind, payload }
+                    if kind == "ui.navigate" && *payload == json!({ "to": "/projets" })),
+            "le `host` porte ui.navigate avec le payload du module : {:?}",
+            evenement.kind
+        );
+        let fuite = tokio::time::timeout(Duration::from_millis(300), async {
+            loop {
+                let event = sur_seconde
+                    .recv()
+                    .await
+                    .expect("le hub diffuse à la seconde session");
+                if matches!(&event.kind, SessionEventKind::Host { .. }) {
+                    return event;
+                }
+            }
+        })
+        .await;
+        assert!(fuite.is_err(), "la seconde session ne reçoit aucun `host`");
     }
 
     /// Scenario « la mémoire utilisateur passe d'une session Config à une session de travail »

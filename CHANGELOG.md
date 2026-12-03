@@ -54,9 +54,15 @@ neuves `dashboards`, `events`, `triggers` (lot 1, corrigées par les lots correc
 - **`PurgeReport`** gagne le champ `session_memories` : un littéral hors de la crate ne compile plus.
 - **Sous-agent de workflow** : un tour de batch dispose de huit itérations au lieu d'une, et s'arrête dès que le résultat est conclu
   (`lymaille` 0.5.2) — le sous-agent peut lire un skill, son contexte ou sa mémoire avant de soumettre.
+- **`lymaille`, modules d'hôte** : `HostModule::functions(&self, subject: &str)` devient `functions(&self, call: &HostCall)` et
+  `mount_host_modules(…, subject, …)` prend `call: &HostCall` ; un module lit `call.subject()` comme il lisait `subject`.
 
 ### Ajouts
 
+- **`lymaille`, contexte d'appel des modules d'hôte** (DSD `miryad-core/scripts-hote` `FR-8`, `DEC-7`) : `HostCall` (`subject`, session
+  facultative, extensible) et `HostSession`, émetteur lié à **sa** session, construit par `EventHub::host_session` ; `emit(kind, payload)`
+  publie un événement `host` (rendu en SSE sous le type `host`) dans la seule session qui appelle — jamais dans une autre. Toute session du
+  gestionnaire (web ou pont Matrix) fournit la session ; les scripts (`ScriptRunner`, widgets) n'en fournissent jamais.
 - **`lymaille`, mémoire des sessions** : les sessions interactives et les sous-agents de workflow montent `memory_session` (Memory
   de la session) et `memory_user` (Memory de l'utilisateur, portée par son `subject`), avec les droits de la table de `lymaille` selon la
   nature de session — écriture utilisateur en `Config` seulement, lecture partout ; montage commun (`natives`) aux deux chemins.
@@ -136,6 +142,8 @@ neuves `dashboards`, `events`, `triggers` (lot 1, corrigées par les lots correc
 
 ### Corrections
 
+- **`lymaille`, modules d'hôte** : une fonction d'hôte sans argument faisait paniquer l'évaluation Rhai (accès non gardé au premier
+  argument d'une fonction déclarée non pure, Rhai 1.27) ; l'enrobage est désormais pur et volatile, et clone ses arguments.
 - **Sous-agent de workflow** : à une itération par tour, tout appel d'outil autre que la soumission faisait échouer le run ; corrigé
   avec `lymaille` 0.5.2 (huit itérations, arrêt à la conclusion, sans requête de clôture).
 - **`lymaille`** : une session reprise envoyait le prompt et les définitions d'outils de sa création (`lymaille` 0.4) ; elle reçoit les

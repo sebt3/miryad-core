@@ -428,11 +428,16 @@ Tasks:
         18 passes rc 0 ; quinze contrôles `cargo tree` conformes ; `specdd lint` 0/0 sur 214 specs ; banc PostgreSQL miryad-pgvector selon le job
         `banc-pg` amendé : 11 filtres 74 passés + `lymaille::store::` 93 passés, total 167, 0 échec — les 19 échecs relevés à la clôture du lot 4
         sont résorbés.)
-  [ ] Lot 5, contexte de session des modules d'hôte (DSD `miryad-core/scripts-hote` `FR-8`, `DEC-7`, arbitré le 2026-12-03 ; besoin de l'application
+  [x] Lot 5, contexte de session des modules d'hôte (DSD `miryad-core/scripts-hote` `FR-8`, `DEC-7`, arbitré le 2026-12-03 ; besoin de l'application
     `vanyline`) — avant le lot « assemblage » et la tâche R, une case à la fois, un commit par case : H1 [x] ./src/lymaille/host_module.sdd
-    (`HostCall`, `HostSession`, rupture de `HostModule::functions`, adaptation mécanique des appelants) · H2 [ ] ./src/lymaille/interactive/assemble.sdd
-    (session fournie au montage, flux SSE) · H3 [ ] `CHANGELOG.md` : rupture de `HostModule::functions` et de `mount_host_modules`, `HostCall`,
+    (`HostCall`, `HostSession`, rupture de `HostModule::functions`, adaptation mécanique des appelants) · H2 [x] ./src/lymaille/interactive/assemble.sdd
+    (session fournie au montage, flux SSE) · H3 [x] `CHANGELOG.md` : rupture de `HostModule::functions` et de `mount_host_modules`, `HostCall`,
     `HostSession`, `EventHub::host_session`. Clôture : batterie de lot.
+      H3 validé le 2026-12-03 (validator : entrée 0.5.0 conforme au code de H1 et H2 ; correction de l'arité 0 conforme).
+      Validé le 2026-12-03 (validator, clôture du lot 5, batterie complète de ./tooling.sdd : `cargo fmt --check` ; tests socle 192, défaut 631,
+        vanyline 2181, complet 2240 passés, 0 échec ; clippy --all-targets -D warnings rc 0 sur les quatre profils ; `cargo hack --each-feature`
+        18 passes rc 0 ; quinze contrôles `cargo tree` conformes ; `specdd lint` 0/0 sur 214 specs ; banc PostgreSQL miryad-pgvector selon le
+        job `banc-pg` : 11 filtres 75 passés + `lymaille::store::` 93 passés, total 168, 0 échec.)
   [ ] R — Release 0.5.0 (arbitré le 2026-11-23) : **dernière tâche**, après toutes les cases `[ ]` énumérées ici — `on_failure` (./src/workflow/definition.sdd, ./src/workflow/client.sdd, ./src/workflow/interpreter.sdd, ./src/workflow/mod.sdd, puis le cas de ./src/workflow/subworkflow.sdd), les Solutions neuves `dashboards` (lot 1, specs de `./src/dashboards/`, ./src/migration/mod.sdd, ./src/lib.sdd, ./tooling.sdd), `events` et `triggers` (lot 1, specs de `./src/events/`, `./src/triggers/`, `./src/workflow/periodic.sdd`, amendements de `./src/workflow/client.sdd`, `./src/workflow/mod.sdd`, `./src/users/user.sdd`, `./src/lymaille/identity.sdd`), `notifications`, `feeds` et `embedding` (lots suivants, DSD `miryad-core` `DEC-2`), le test de `auth` (./src/auth/mod.sdd), les verrous (./src/lymaille/chat/bridge.sdd, ./src/lymaille/identity.sdd), les scénarios d'omission (./src/lymaille/interactive/assemble.sdd), J2 (./src/matrix/client.sdd), les deux cases I8 (./src/lymaille/interactive/pg_relay.sdd, ./src/workflow/predicate.sdd). `CHANGELOG.md` (entrée 0.5.0 : ajouter `on_failure` en rupture — `StepDefinition` gagne un champ — ; L1 reportée après la 0.5.0, les relais `prometheus`/`loki`/`feeds` restent en Limites connues ; relire l'entrée 0.4.1 rétroactive) ; `Cargo.toml`/`Cargo.lock` à `0.5.0` ; batterie complète (vingt-quatre combinaisons) ; `specdd lint` ; `cargo clean`. **Pas de tag ni de push sans demande explicite du développeur principal.**
 
 Done when:

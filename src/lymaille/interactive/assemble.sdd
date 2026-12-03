@@ -92,8 +92,9 @@ Tasks:
     Ratifié 2026-11-11 : les lignes `host_modules: Arc::new(HostModules::new())` ajoutées aux littéraux `#[cfg(test)]` de ./manager.rs, ../http/sse.rs, ../http/routes.rs et ../chat/bridge.rs (hors `Owns`, aucune assertion touchée) sont acceptées.
   [x] Amendement du 2026-11-11 (consolidation de `ADMIN_ONLY_MODULES`) : retirer la déclaration locale de ./assemble.rs, importer `identity::ADMIN_ONLY_MODULES` ; `assemble_with` garde sa liste en paramètre ; tests verts.
     Validé 2026-11-11 (batterie ciblée `lymaille` et `workflow,lymaille` verte).
-  [ ] Lot 5, case H2 (contexte d'hôte, DSD `scripts-hote#FR-8`, `AC-7`) : test d'abord (`Scenario` « une fonction d'hôte d'une session
+  [x] Lot 5, case H2 (contexte d'hôte, DSD `scripts-hote#FR-8`, `AC-7`) : test d'abord (`Scenario` « une fonction d'hôte d'une session
     publie dans son flux SSE »), puis la session fournie au montage des modules d'hôte dans ./assemble.rs. Après ../host_module.sdd (H1).
+    Validé le 2026-12-03 (validator PASS : étape 5 montée avec HostCall::new(caller.subject).with_session(deps.hub.host_session(session)), session = paramètre de assemble_session, suivi jusqu'à manager.rs au tour et à la reprise (open n'assemble pas ; build_capabilities avant restore, indépendant de l'état) ; subject = appelant vérifié par readable ; pont Matrix : collecte ne garde que TurnEnded, host ignoré sans erreur ; test une_fonction_dhote_dune_session_publie_dans_son_flux (par un toolset qui dépend de `ui`, DEC-32) asserte le host ui.navigate sur la première session et l'absence sur la seconde ; mutation session fixe rouge ; batterie complète verte.)
 
   [x] Amendement du 2026-11-11 (étape 4 ter, arbitrage du développeur principal : « oui, tâche 1 ») : test d'abord (`Scenario` « un rôle du nom d'un module d'hôte monté est refusé »), puis ./assemble.rs ; ne passe à `[x]` qu'avec le `validator` en vert.
     Validé 2026-11-12 (validator PASS : `taken` = modules de base + intersection définition ∩ registre (exactement ce que l'étape 5 monte, parité avec ./script_runner.rs vérifiée), garde avant tout montage, collision fatale même pour un rôle optionnel ; test `un_role_du_nom_dun_module_hote_monte_est_refuse` (rouge d'abord prouvé), batteries ciblées `lymaille` et `workflow,lymaille` vertes, clippy `-D warnings` et `fmt` verts ; le `[?]` ligne 69 n'est pas aggravé).
@@ -290,5 +291,6 @@ Scenario: une session reprise répond à skill
 
 Scenario: une fonction d'hôte d'une session publie dans son flux SSE
   Given un registre d'hôte portant un module `ui` dont `navigate(to)` émet `ui.navigate` sur sa session, et deux sessions `Work` d'`alice` abonnées au hub
-  When un tour de la première session exécute `ui::navigate("/projets")` par `rhai_pad`
+  When un tour de la première session exécute, par `rhai_pad`, la fonction d'un toolset qui dépend de `ui` et relaie `navigate` (un module brut n'est
+    jamais présenté au LLM, DSD `miryad-core/lymaille#DEC-32`)
   Then l'abonné de la première session reçoit l'événement `host` `ui.navigate` avec `{"to": "/projets"}` (ou la forme que le module construit), la seconde rien
