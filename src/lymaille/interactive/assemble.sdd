@@ -26,7 +26,9 @@ Must:
       `session_meta` vient de `SessionSkills::session_meta(identifiant de l'agent, state.created_at())` (../natives.sdd) et le `redactor` est
       celui de la session (clé du fournisseur, jeton). Rendu à chaque assemblage, ouverture et reprise ; déterministe pour une session donnée.
       Un échec du rendu (variable absente, gabarit illisible) fait échouer l'assemblage par `LymailleError::InvalidDefinition("system prompt
-      template invalid: <message de lymaille>")` — le message nomme le gabarit, jamais son contenu ni une valeur du contexte.
+      template invalid")`, texte **fixe** : le message de `lymaille` (qui, pour une erreur de syntaxe de Handlebars, cite jusqu'à sept lignes du
+      gabarit — relevé à la case A2, 2026-12-03) part seulement dans un `tracing::warn!` côté serveur, avec l'identifiant de l'agent ; jamais une
+      valeur du contexte.
     (b) compaction : la stratégie est `DefaultStrategy::new(ProviderSummarizer::new(fournisseur de la session, profil de la session),
       profil.replay())` ; `NoSummarizer` disparaît. Le fournisseur est celui des tours (`DynProvider`, rendu `Clone`).
   **Amendement du 2026-12-03 (DSD `scripts-hote#DEC-7`)** — étape 5 : les modules d'hôte sont montés avec `HostCall::new(subject).with_session(deps.hub.host_session(session))` : toute session assemblée ici (web ou pont Matrix) donne aux fonctions d'hôte l'émetteur de **sa** session.
@@ -316,7 +318,8 @@ Scenario: le prompt système est rendu et masqué
 Scenario: une variable absente du gabarit refuse l'ouverture
   Given un agent dont le prompt cite `{{context.params.inconnu}}`
   When la session est assemblée
-  Then l'erreur est `InvalidDefinition` commençant par `system prompt template invalid`, qui ne cite pas le gabarit, et aucun tour n'est joué
+  Then l'erreur est exactement `InvalidDefinition("system prompt template invalid")`, et aucun tour n'est joué ; un gabarit à la syntaxe invalide
+    (`{{#if}}` non fermé) donne la même erreur, sans aucune ligne du gabarit
 
 Scenario: une reprise sans changement n'ouvre aucun segment
   Given une session au prompt rendu, jouée puis reprise deux fois sans changement de définition ni de contexte

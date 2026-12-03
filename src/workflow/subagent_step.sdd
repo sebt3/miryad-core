@@ -33,7 +33,7 @@ References:
     `ScratchpadEngine::builder`, `RigConfig`/`RigProvider`, `CancelHandle`, `SessionState` — API à relire en source (`[?]`)
 
 Must:
-  **Amendement du 2026-12-03 (lot 6 « assemblage », DSD `lymaille` `OI-17`, `OI-18`)** : mêmes points (a) et (b) que ../lymaille/interactive/assemble.sdd — prompt rendu avec `SessionSkills::session_meta(identifiant de l'agent, state.created_at())` puis masqué par le redactor du step (clé du fournisseur), échec de rendu en `StepError` non retryable à message fixe nommant le gabarit ; compaction par `ProviderSummarizer` sur le fournisseur et le profil du step, rejeu du profil ; `NoSummarizer` disparaît.
+  **Amendement du 2026-12-03 (lot 6 « assemblage », DSD `lymaille` `OI-17`, `OI-18`)** : mêmes points (a) et (b) que ../lymaille/interactive/assemble.sdd — prompt rendu avec `SessionSkills::session_meta(identifiant de l'agent, state.created_at())` puis masqué par le redactor du step (clé du fournisseur), échec de rendu en `StepError` non retryable au texte fixe `system prompt template invalid` (le détail de `lymaille`, qui peut citer des lignes du gabarit, part seulement dans un `tracing::warn!`) ; compaction par `ProviderSummarizer` sur le fournisseur et le profil du step, rejeu du profil ; `NoSummarizer` disparaît.
   `SubagentStep` — struct `pub`. `pub struct SubagentDeps { pub db: DatabaseConnection, pub secrets: Arc<dyn SecretResolver>, pub readers:
     Arc<ResourceReaders>, pub host: Option<SharedHost> }` (les dépendances que l'application fournit ; `host` : amendement DEC-27, `None` par défaut). `pub fn new(deps: SubagentDeps) -> Self`.
     `pub fn with_max_secs_ceiling(self, ceiling: u64) -> Result<Self, LymailleError>` (amendement DEC-29) : `ceiling` dans `1..=LONG_CEILING_MAX_SECS`, sinon
@@ -354,4 +354,4 @@ Scenario: le sous-agent reçoit son prompt rendu
 Scenario: un gabarit invalide échoue le step sans tour
   Given un agent sous-agent dont le prompt cite une variable absente
   When le step est exécuté
-  Then `StepError { retryable: false }` dont le message commence par `system prompt template invalid`, sans requête d'inférence
+  Then `StepError { retryable: false }` au message exact `system prompt template invalid`, sans requête d'inférence ni ligne du gabarit
