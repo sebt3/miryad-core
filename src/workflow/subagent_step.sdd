@@ -95,7 +95,14 @@ Must:
       enregistré par `with_native_tool`. Le `redactor` connaît la clé d'API du provider. Un échec est une `StepError` non retryable ;
     (d) depuis `lymaille` 0.5.0 (`sebt3/lymaille#24`), un toolset portant un skill `rhai-pad` tombe à l'assemblage (`failures()`) et rejoint les avis
       qui ouvrent la tâche comme tout toolset omis, avec la raison `a skill name is reserved`. Les définitions d'outils du segment sont dans l'ordre
-      fixe `rhai_pad` puis `skill` (`sebt3/lymaille#23` : un contexte qui change ouvre un segment `Restore`).
+      fixe `rhai_pad` puis `skill` (`sebt3/lymaille#23` : un contexte qui change ouvre un segment `Restore`). Seul l'échec d'assemblage dont la raison
+      est `a skill name is reserved` devient un avis ; tout autre échec d'assemblage reste une `StepError` non retryable (arbitrage du 2026-11-23,
+      inchangé) ;
+    (e) **amendement du 2026-12-02 (`lymaille` 0.5.2, `agent-sessions/delegation#FR-15`)** : le budget d'itérations d'un tour (`with_max_steps`)
+      passe de `1` à `DEFAULT_BATCH_MAX_TURNS` (8) — à `1`, lymaille termine le tour en échec dès la deuxième itération, de sorte que le
+      sous-agent ne pouvait faire qu'un appel d'outil, la soumission ; `run_batch` de `lymaille` 0.5.2 termine le tour dès que le collecteur est
+      conclu, sans requête de clôture : le `Scenario` « un rejeu reprend la session sauvegardée » (une seule requête) reste vrai. La documentation de
+      la constante est réécrite en conséquence ; `/Cargo.toml` passe à `lymaille = "0.5.2"` (version minimale, `Cargo.lock` mis à jour).
 
 Must not:
   Utiliser un principal par défaut, ou le `subject` d'une autre source que `RunInfo::trigger` ; relire le `trigger` depuis `config` ou `inputs`.
@@ -193,8 +200,10 @@ Tasks:
     « un rôle MCP au nom d'un module de mémoire échoue le step »), puis les points (a) et (b) de l'amendement du 2026-12-01 dans
     ./subagent_step.rs ; les tests existants restent verts. Après ../lymaille/natives.sdd (M1).
     Validé le 2026-12-02 (validator PASS après un FAIL corrigé : fmt OK ; test --all-features 2224/0 ; clippy --all-features --all-targets, clippy workflow,lymaille, clippy workflow seul et vanyline (test 2165/0 + clippy --all-targets) à zéro warning ; Scenario 1 asserté en entier (lecture utilisateur, création et relecture d'une Memory de session présente au store sous la session du run, écriture utilisateur refusée par `function not found`) ; test de non-régression `todo` ; mutations détectées : portée utilisateur constante, session de Memory fixe, nature `Config`, `register_modules` privé de `memory_user`, de `memory_session` puis de `todo` (7/7 rouges) ; droits et portées identiques à l'ancien câblage : subject du déclencheur, session du sous-agent, `memory_user` en lecture seule).
-  [ ] Lot 4, case M7 : outil `skill` et `session_context()` — tests d'abord (`Scenario` « un sous-agent lit un skill et son contexte »), puis les
-    points (c) et (d) dans ./subagent_step.rs. Après ../lymaille/natives.sdd (M2) et M6.
+  [x] Lot 4, case M7 : outil `skill` et `session_context()` — tests d'abord (`Scenario` « un sous-agent lit un skill et son contexte »), puis les
+    points (c), (d) et (e) dans ./subagent_step.rs (et `/Cargo.toml`, `/Cargo.lock` pour la version minimale de `lymaille`). Après
+    ../lymaille/natives.sdd (M2), M6 et la publication de `lymaille` 0.5.2.
+    Validé le 2026-12-03 (validator PASS après un FAIL corrigé : fmt OK ; test --all-features 2228/0 ; clippy --all-features --all-targets, clippy workflow,lymaille, défaut (test 631/0 + clippy --all-targets) et vanyline (test 2169/0 + clippy --all-targets) à zéro warning ; Scenario « un sous-agent lit un skill et son contexte » asserté en entier (rhai_pad puis skill sur chaque requête, corps de deploy sans la clé, session_context() répond sans la clé, avis « a skill name is reserved » en tête de tâche) ; redactor de l'outil skill testé hors masquage du tour ; échec d'assemblage hors skill réservé fatal sans inférence ; started_at stable au rejeu ; rejeu à une requête prouvé par l'arrêt à la conclusion (lymaille 0.5.1 + 8 itérations : 2 requêtes, rouge) ; mutations détectées : MAX_INFERENCES_PER_TURN = 1, redactor par défaut de l'outil skill et de session_context, ordre inversé, started_at à l'instant courant, tout échec d'assemblage en avis (6/6 rouges) ; Cargo.lock : lymaille 0.5.1 → 0.5.2, arête oauth2 → base64 0.22.1 par re-résolution, sans paquet entrant ni sortant, gardée ; contrôles cargo tree inchangés ; le test started_at attend 1,5 s réelles faute d'horloge injectable dans le step).
   [x] Lot 4, case M0c (portée par ../lymaille/interactive/assemble.sdd) : `context_roles` de ./subagent_step.rs cesse de lire la forme sérialisée
     (`ToolsetContext::role_references()`, `lymaille` 0.5.0).
     Validé le 2026-12-02 (validator PASS : fmt OK ; test --all-features 2147/0 ; clippy --all-features --all-targets, clippy lymaille seule et vanyline (test 2097/0 + clippy --all-targets) à zéro warning ; mutations `take(1)` sur `toolset_context_roles` (2 rouges) et `Vec::new()` sur `context_roles` (9 rouges) détectées ; comportement identique à l'ancienne lecture JSON (même tri, aucun filtrage possible)).

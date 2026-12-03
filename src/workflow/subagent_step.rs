@@ -95,6 +95,8 @@ use ::lymaille::result_module;
 use ::lymaille::rhai_pad_definition;
 use ::lymaille::run_batch;
 use ::lymaille::select_toolsets;
+use ::lymaille::session_context_registration;
+use ::lymaille::skill_definition;
 use ::lymaille::todo_module;
 
 use sea_orm::DatabaseConnection;
@@ -104,7 +106,9 @@ use crate::lymaille::host::SharedHost;
 use crate::lymaille::identity::{ADMIN_ONLY_MODULES, CallerPrincipal, Identity, check_grants};
 use crate::lymaille::install_crypto_provider;
 use crate::lymaille::mcp_mount::{McpConnectorFactory, MountDeps, RmcpConnectorFactory, mount_role};
-use crate::lymaille::natives::{MEMORY_MODULE_NAMES, MemoryEnv, memory_modules, register_modules};
+use crate::lymaille::natives::{
+    MEMORY_MODULE_NAMES, MemoryEnv, SessionSkills, memory_modules, register_modules,
+};
 use crate::lymaille::resource_module::{ResourceRegistry, resources_module};
 use crate::lymaille::secret::SecretResolver;
 use crate::lymaille::store::LymailleStores;
@@ -129,13 +133,13 @@ pub const DEFAULT_MAX_SECS: u64 = 480;
 /// laisse silencieusement sans effet les contextes déjà liés en base.
 pub const SUBAGENT_CONTEXT_TYPE: &str = "workflow_subagent";
 
-/// Requêtes d'inférence par tour de batch : `1`. Un tour est alors « une requête, un appel d'outil
-/// éventuel » ; le résultat de l'outil ouvre le tour suivant du batch (message de rappel de
-/// `lymaille`), jamais une seconde requête du même tour. C'est la valeur que verrouille le
-/// `Scenario` « un rejeu reprend la session sauvegardée » : la reprise n'adresse qu'une seule
-/// requête au provider. Un run complet dispose de `max_turns` requêtes (défaut
-/// `DEFAULT_BATCH_MAX_TURNS`).
-const MAX_INFERENCES_PER_TURN: u32 = 1;
+/// Itérations d'inférence permises à un tour de batch (`with_max_steps`) : `DEFAULT_BATCH_MAX_TURNS`.
+/// Un tour enchaîne plusieurs requêtes : chaque appel d'outil (`skill`, `session_context()` dans
+/// `rhai_pad`, soumission) est suivi d'une nouvelle requête du même tour. Ce budget ne borne donc que
+/// ces itérations ; `lymaille` 0.5.2 (`run_batch`, `run_turn_until`) termine le tour dès que le
+/// collecteur est conclu, sans requête de clôture. Avec `1`, le tour échouait dès le premier appel
+/// d'outil (amendement du 2026-12-02, (e)). Le nombre de tours d'un run reste borné par `max_turns`.
+const MAX_INFERENCES_PER_TURN: u32 = DEFAULT_BATCH_MAX_TURNS;
 
 /// Nom de session déterministe d'un step : `"wf-"` suivi des 32 premiers hexadécimaux de
 /// `sha256(run_key + "\0" + step_id)` — 35 caractères. Un rejeu (la fermeture du `ctx.run`
@@ -650,9 +654,9 @@ fn mount_failure(error: &LymailleError) -> StepError {
     }
 }
 
-/// `Redactor` des clients MCP du run : la clé d'API résolue du provider y entre à la construction
-/// et n'en sort jamais, pour qu'une sortie d'outil qui l'écho soit masquée (`./subagent_step.sdd`,
-/// amendement 2026-11-07). Copie locale de `configured_redactor` d'`interactive/assemble.rs` (privée
+/// `Redactor` du run hors moteur : celui des clients MCP (amendement 2026-11-07) et celui de l'outil
+/// `skill` (amendement 2026-12-01, (c)). La clé d'API résolue du provider y entre à la construction
+/// et n'en sort jamais, pour qu'une sortie d'outil qui l'écho soit masquée. Copie locale de `configured_redactor` d'`interactive/assemble.rs` (privée
 /// là-bas) : une valeur trop courte est ignorée, jamais fatale.
 fn mcp_redactor(api_key: Option<&Zeroizing<String>>) -> ::lymaille::Redactor {
     let mut redactor = ::lymaille::Redactor::default();
@@ -714,6 +718,28 @@ async fn mount_context_roles(
     Ok(mounted)
 }
 
+/// Outil `skill` du run (amendement du 2026-12-01, (c)) : les skills présentés, le contexte résolu et
+/// le `Redactor` du run, qui connaît la clé d'API du provider. Un échec de montage est non retryable.
+fn skill_tool_du_step(
+    skills: SessionSkills,
+    api_key: Option<&Zeroizing<String>>,
+    agent: &str,
+    started_at: ::lymaille::Timestamp,
+    limits: &ScratchpadLimits,
+) -> Result<Arc<::lymaille::SkillTool>, StepError> {
+    skills
+        .into_tool(agent, started_at, limits, mcp_redactor(api_key))
+        .map_err(|error| StepError {
+            retryable: false,
+            ..from_lymaille(&error)
+        })
+}
+
+/// Motif de l'échec d'assemblage qui écarte un toolset dont un skill porte le nom réservé `rhai-pad`
+/// (`lymaille` 0.5.0). Cet échec n'est pas fatal : le toolset rejoint les avis (amendement du
+/// 2026-12-01, (d)).
+const SKILL_NAME_RESERVED: &str = "a skill name is reserved";
+
 /// Moteur du run, collecteur de ses résultats soumission et contexte assemblé (étapes 7 et 9).
 struct EngineParts {
     /// Moteur du pad, où le module `result` du collecteur est branché.
@@ -724,6 +750,10 @@ struct EngineParts {
     toolset_versions: BTreeMap<String, String>,
     /// Plafond de rendu du pad, entrée du budget de tour.
     render_cap_chars: usize,
+    /// Skills des seuls toolsets présentés, pour l'outil `skill` (étape 9, amendement (c)).
+    skills: SessionSkills,
+    /// Avis des toolsets écartés à l'assemblage pour un skill réservé, qui ouvrent la tâche.
+    avis: Vec<String>,
 }
 
 /// Fin de l'étape 7 et début de l'étape 9 (amendement DEC-32) : contrôle des dépendances (un nom
@@ -740,6 +770,7 @@ fn assemble_and_engine(
     capabilities: &Capabilities,
     context: Option<&ToolsetContext>,
     schema: &Value,
+    api_key: Option<&Zeroizing<String>>,
 ) -> Result<EngineParts, StepError> {
     // Un nom de dépendance absent du registre → échec non retryable nommant le module, avant
     // l'assemblage (`Must` étape 7, amendement DEC-32) — jamais le repli « toolset monté à
@@ -761,9 +792,20 @@ fn assemble_and_engine(
             .map_err(from_toolsets)?,
     };
     let assembled = assemble(toolsets, capabilities, &resolved_context, &limits);
-    if let Some(first_failure) = assembled.failures().first() {
-        return Err(permanent(format!("toolset assembly failed: {first_failure}")));
+    // Un toolset au skill réservé `rhai-pad` tombe seul : il rejoint les avis qui ouvrent la tâche
+    // (amendement du 2026-12-01, (d)). Tout autre échec d'assemblage reste fatal en batch
+    // (arbitrage du 2026-11-23).
+    let mut avis = Vec::new();
+    for failure in assembled.failures() {
+        if matches!(failure, ::lymaille::ToolsetsError::InvalidToolset { reason, .. } if *reason == SKILL_NAME_RESERVED)
+        {
+            avis.push(format!("toolset omitted: {failure}"));
+        } else {
+            return Err(permanent(format!("toolset assembly failed: {failure}")));
+        }
     }
+    // Les skills des seuls toolsets présentés, lus avant que la présentation ne parte au moteur.
+    let skills = SessionSkills::collect(toolsets, assembled.presentation(), resolved_context.clone());
     let collector = Arc::new(
         ResultCollector::new(definition.id(), schema, DEFAULT_CORRECTIONS)
             .map_err(|error| permanent(format!("agent run failed: {error}")))?,
@@ -780,6 +822,12 @@ fn assemble_and_engine(
         ScratchpadEngine::builder(limits, assembled.into_presentation()),
         native_registrations(host, &collector)?,
     );
+    // Amendement du 2026-12-01, (c) : `session_context()` rend le contexte résolu, masqué par le
+    // `Redactor` du run (clé d'API du provider).
+    let builder = builder.with_registration(session_context_registration(
+        resolved_context,
+        Arc::new(mcp_redactor(api_key)),
+    ));
     let engine = Arc::new(
         builder
             .build()
@@ -794,6 +842,8 @@ fn assemble_and_engine(
         collector,
         toolset_versions,
         render_cap_chars: limits.render_cap_chars(),
+        skills,
+        avis,
     })
 }
 
@@ -842,10 +892,13 @@ struct RunnerParts<'a> {
     sink: &'a Arc<dyn EventSink>,
     clock: &'a Arc<dyn ::lymaille::Clock>,
     render_cap_chars: usize,
+    /// Outil `skill` du run, enregistré après `rhai_pad` (amendement du 2026-12-01, (c)).
+    skill: Arc<::lymaille::SkillTool>,
 }
 
 /// Étape 9 : le `TurnRunner` du principal — le store de session est lié au `subject` du
-/// déclencheur, le `Redactor` connaît la clé d'API sans qu'elle n'en sorte.
+/// déclencheur, le `Redactor` connaît la clé d'API sans qu'elle n'en sorte. Le segment annonce
+/// `rhai_pad` puis `skill`, dans cet ordre fixe (amendement du 2026-12-01, (d)).
 fn build_runner(
     parts: RunnerParts<'_>,
 ) -> Result<TurnRunner<DynProvider, DefaultStrategy<NoSummarizer>, SeaSessionStore>, StepError> {
@@ -872,10 +925,10 @@ fn build_runner(
     .with_agent(parts.resolved.definition.id());
     let segment = SegmentContext::new(
         parts.resolved.definition.prompt().to_owned(),
-        vec![rhai_pad_definition()],
+        vec![rhai_pad_definition(), skill_definition()],
         ModelSnapshot::new(parts.resolved.profile.model(), parts.resolved.profile.replay()),
     );
-    Ok(TurnRunner::new(
+    let mut runner = TurnRunner::new(
         DynProvider(Arc::clone(&parts.resolved.client)),
         DefaultStrategy::new(NoSummarizer, ReplayMode::None),
         parts.resolved.profile.clone(),
@@ -884,7 +937,12 @@ fn build_runner(
         parts.session_store,
         parts.state,
         turn_config,
-    ))
+    );
+    runner.with_native_tool(parts.skill).map_err(|error| StepError {
+        retryable: false,
+        ..from_session(error)
+    })?;
+    Ok(runner)
 }
 
 /// Le moteur du run et les avis de sélection qui ouvrent la tâche (étape 7).
@@ -969,18 +1027,18 @@ async fn prepare_run(
         };
         capabilities = next;
     }
-    let parts = assemble_and_engine(
+    let mut parts = assemble_and_engine(
         host,
         &resolved.definition,
         &toolsets,
         &capabilities,
         context.as_ref(),
         schema,
+        resolved.api_key.as_ref(),
     )?;
-    Ok(PreparedRun {
-        parts,
-        avis: restriction_avis,
-    })
+    let mut avis = restriction_avis;
+    avis.append(&mut parts.avis);
+    Ok(PreparedRun { parts, avis })
 }
 
 #[async_trait::async_trait]
@@ -1050,7 +1108,14 @@ impl MiryadWorkflowStep for SubagentStep {
         )
         .await?;
 
-        // ── 9. moteur du principal ──
+        // ── 9. moteur du principal, outil `skill` construit sur l'état connu ──
+        let skill = skill_tool_du_step(
+            parts.skills,
+            resolved.api_key.as_ref(),
+            resolved.definition.id(),
+            state.created_at(),
+            &ScratchpadLimits::new(),
+        )?;
         let mut runner = build_runner(RunnerParts {
             resolved: &resolved,
             session_store,
@@ -1059,6 +1124,7 @@ impl MiryadWorkflowStep for SubagentStep {
             sink: &sink,
             clock: &clock,
             render_cap_chars: parts.render_cap_chars,
+            skill,
         })?;
 
         // ── 10. plafond max_secs + run batch ──
@@ -3053,6 +3119,286 @@ mod tests {
             .await
             .expect("la lecture du store réussit");
         assert!(intrus.is_none(), "aucune Memory utilisateur n'est écrite");
+    }
+
+    // ── Lot 4, case M7 : outil `skill` et `session_context()` (amendement du 2026-12-01, (c) et (d)) ────
+
+    /// Skill de test, de nom `name` et de corps `body`.
+    fn skill_de_test(name: &str, body: &str) -> ::lymaille::Skill {
+        ::lymaille::Skill::new(name.to_owned(), format!("le skill {name}"), body.to_owned())
+            .expect("le skill de fixture se construit")
+    }
+
+    /// Toolset de test portant un skill, par `with_skill`.
+    fn toolset_avec_skill(name: &str, skill: ::lymaille::Skill) -> Toolset {
+        toolset_depends(name, "fn ping() { 1 }", &[])
+            .with_skill(skill)
+            .expect("le skill de fixture est accepté")
+    }
+
+    /// Toolset de test portant un skill inséré tel quel, par désérialisation : `with_skill` refuse
+    /// le nom réservé `rhai-pad`, la règle ne tombe qu'à l'assemblage (`lymaille` 0.5.0).
+    fn toolset_avec_skill_brut(name: &str, skill: &::lymaille::Skill) -> Toolset {
+        let mut valeur = serde_json::to_value(toolset_depends(name, "fn ping() { 1 }", &[]))
+            .expect("le toolset de fixture se sérialise");
+        valeur["skills"] =
+            json!({ skill.name(): serde_json::to_value(skill).expect("le skill se sérialise") });
+        serde_json::from_value(valeur).expect("le toolset fautif se désérialise")
+    }
+
+    /// Réponse du modèle qui appelle l'outil `skill` avec `arguments`.
+    fn appel_skill(id: &str, arguments: serde_json::Value) -> InferenceResponse {
+        InferenceResponse::new(
+            Message::assistant(String::new(), None, vec![ToolCall::new(id, "skill", arguments)]),
+            None,
+        )
+    }
+
+    /// Noms des outils annoncés dans une requête, dans l'ordre reçu.
+    fn noms_d_outils(requete: &InferenceRequest) -> Vec<String> {
+        requete
+            .tools()
+            .iter()
+            .filter_map(|outil| outil.get("name").and_then(serde_json::Value::as_str))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// Contenus des résultats d'outil que le modèle a reçus dans une requête.
+    fn resultats_d_outil(requete: &InferenceRequest) -> Vec<String> {
+        requete
+            .messages()
+            .iter()
+            .filter_map(|message| match message {
+                Message::ToolResult { content, .. } => Some(content.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Scenario « un sous-agent lit un skill et son contexte » (amendement du 2026-12-01, (c) et (d)) :
+    /// les requêtes annoncent `rhai_pad` puis `skill` ; le corps rendu de `deploy` arrive sans la clé
+    /// du provider ; `session_context()` répond le contexte ; la tâche s'ouvre sur l'avis du toolset
+    /// au skill réservé, écarté à l'assemblage.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn un_sous_agent_lit_un_skill_et_son_contexte() {
+        let db = test_db().await;
+        user(&db, "alice", false).await;
+        user(&db, "root", true).await;
+        wire_catalog(&db).await;
+        put_catalog_agent(&db, &sub_agent("G_sub", "tu rends un verdict")).await;
+        put_active_toolset(
+            &db,
+            &toolset_avec_skill(
+                "G_deploy",
+                skill_de_test("deploy", "Déploiement, la clé est s3cret."),
+            ),
+        )
+        .await;
+        // Le toolset fautif est enregistré avant la règle : il tombe à l'assemblage, sans faire
+        // échouer le step.
+        put_active_toolset(
+            &db,
+            &toolset_avec_skill_brut("G_fautif", &skill_de_test("rhai-pad", "corps-faux")),
+        )
+        .await;
+        let contexte = ToolsetContext::new(SUBAGENT_CONTEXT_TYPE.to_owned(), ContextLevel::Session)
+            .expect("contexte de test")
+            .with_toolset("G_deploy".to_owned())
+            .expect("listing toolset de test")
+            .with_toolset("G_fautif".to_owned())
+            .expect("listing toolset de test")
+            .with_parameter("cluster".to_owned(), json!("prod-1"))
+            .expect("paramètre de test")
+            .with_parameter("cle".to_owned(), json!("s3cret"))
+            .expect("paramètre de test");
+        LymailleStores::new(db.clone(), "alice")
+            .contexts()
+            .put_context(&contexte)
+            .await
+            .expect("le contexte lié est écrit par son propriétaire");
+        let provider = Arc::new(ScriptedProvider::new(vec![
+            Ok(appel_skill("c1", json!({"name": "deploy"}))),
+            Ok(pad_call(
+                r"result::submit(#{ verdict: session_context().to_string() })",
+            )),
+        ]));
+        let step = step_with(db.clone(), Arc::new(ScriptFactory(Arc::clone(&provider))));
+        let run = run_info("t-skill", "s1", Some("alice"));
+
+        let output = step
+            .run(&run, config("G_sub", "lis le skill deploy"), HashMap::new())
+            .await
+            .expect("le sous-agent lit son skill et son contexte, puis soumet sa sortie");
+
+        let verdict = output
+            .get("verdict")
+            .and_then(serde_json::Value::as_str)
+            .expect("la sortie porte le verdict texte");
+        assert!(
+            verdict.contains("prod-1"),
+            "session_context() répond le contexte : {verdict}"
+        );
+        assert!(
+            !verdict.contains("s3cret"),
+            "la clé du provider n'entre pas dans session_context() : {verdict}"
+        );
+
+        let requetes = provider.requests();
+        assert!(
+            !requetes.is_empty(),
+            "au moins une requête est adressée au provider"
+        );
+        for (rang, requete) in requetes.iter().enumerate() {
+            assert_eq!(
+                noms_d_outils(requete),
+                ["rhai_pad", "skill"],
+                "la requête {rang} annonce rhai_pad puis skill"
+            );
+        }
+        let premiere = requetes.first().expect("au moins une requête");
+        let avis_ouvre_la_tache = premiere.messages().iter().any(|message| {
+            matches!(
+                message,
+                Message::User { content, .. }
+                    if content.contains("toolset omitted") && content.contains("a skill name is reserved")
+            )
+        });
+        assert!(
+            avis_ouvre_la_tache,
+            "la tâche s'ouvre sur l'avis du toolset écarté (a skill name is reserved)"
+        );
+        let resultats = resultats_d_outil(requetes.get(1).expect("une requête après le skill"));
+        assert_eq!(
+            resultats.len(),
+            1,
+            "un résultat d'outil après skill : {resultats:?}"
+        );
+        assert!(
+            resultats[0].contains("Déploiement") && !resultats[0].contains("s3cret"),
+            "le corps rendu de deploy arrive sans la clé du provider : {}",
+            resultats[0]
+        );
+    }
+
+    /// Point (c) du Must : le redactor de l'outil `skill` est celui du run, clé du provider comprise.
+    /// Le texte est lu sur l'outil du montage de production (`skill_tool_du_step`), sans passer par le
+    /// masquage du tour, qui réécrit déjà tout résultat avant le modèle.
+    #[test]
+    fn l_outil_skill_du_step_masque_la_cle_du_provider() {
+        let contexte = empty_context()
+            .expect("le contexte vide se construit")
+            .resolve(std::iter::empty::<(String, String, serde_json::Value)>())
+            .expect("le contexte vide se résout");
+        let toolsets = vec![toolset_avec_skill(
+            "G_secret",
+            skill_de_test("secret", "la clé est s3cret"),
+        )];
+        let limits = ScratchpadLimits::new();
+        let assembled = assemble(&toolsets, &Capabilities::compiled(), &contexte, &limits);
+        let skills = SessionSkills::collect(&toolsets, assembled.presentation(), contexte);
+        let cle = Zeroizing::new("s3cret".to_owned());
+        let outil = skill_tool_du_step(
+            skills,
+            Some(&cle),
+            "G_sub",
+            ::lymaille::Timestamp::from_millis(1_796_119_200_000),
+            &limits,
+        )
+        .expect("l'outil skill se monte");
+        let texte = outil.call(Some("secret"), None).expect("le skill se rend");
+        assert!(texte.contains("la clé est"), "le skill est bien rendu : {texte}");
+        assert!(
+            !texte.contains("s3cret"),
+            "le redactor de l'outil masque la clé du provider : {texte}"
+        );
+    }
+
+    /// Branche fatale du point (d) : un toolset dont le module ne compile pas fait échouer le step
+    /// avant tout tour. Seul le motif `a skill name is reserved` devient un avis.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn un_toolset_en_echec_d_assemblage_fait_echouer_le_step_sans_inference() {
+        let db = test_db().await;
+        user(&db, "alice", false).await;
+        user(&db, "root", true).await;
+        wire_catalog(&db).await;
+        put_catalog_agent(&db, &sub_agent("G_sub", "tu rends un verdict")).await;
+        put_active_toolset(&db, &toolset_depends("G_casse", "fn oops( {", &[])).await;
+        lier_contexte_avec_toolsets(&db, "alice", &["G_casse"], &[]).await;
+        let provider = Arc::new(ScriptedProvider::new(vec![Ok(pad_call(SUBMIT_OK))]));
+        let step = step_with(db.clone(), Arc::new(ScriptFactory(Arc::clone(&provider))));
+        let run = run_info("t-casse", "s1", Some("alice"));
+
+        let erreur = step
+            .run(&run, config("G_sub", "lis"), HashMap::new())
+            .await
+            .expect_err("un toolset au module non compilable fait échouer le step");
+
+        assert!(!erreur.retryable, "échec non retryable : {}", erreur.message);
+        assert!(
+            erreur.message.starts_with("toolset assembly failed"),
+            "le message nomme l'échec d'assemblage : {}",
+            erreur.message
+        );
+        assert!(
+            provider.requests().is_empty(),
+            "aucune requête d'inférence avant l'échec"
+        );
+    }
+
+    /// `started_at` du skill est l'instant de création de la session (amendement du 2026-12-01, (c)) :
+    /// un rejeu relit le même début, l'horloge ayant avancé. L'horloge du step n'est pas injectable
+    /// (`run` prend `SystemClock`) : le test attend une seconde entière entre les deux exécutions.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn le_debut_de_session_du_skill_est_stable_au_rejeu() {
+        let db = test_db().await;
+        user(&db, "alice", false).await;
+        user(&db, "root", true).await;
+        wire_catalog(&db).await;
+        put_catalog_agent(&db, &sub_agent("G_sub", "tu rends un verdict")).await;
+        put_active_toolset(
+            &db,
+            &toolset_avec_skill("G_t", skill_de_test("quand", "debut={{session.started_at}}")),
+        )
+        .await;
+        lier_contexte_avec_toolsets(&db, "alice", &["G_t"], &[]).await;
+        let run = run_info("t-quand", "s1", Some("alice"));
+        let mut debuts = Vec::new();
+        for _ in 0..2 {
+            // Chaque exécution réémet l'appel sous un identifiant neuf : un rejeu qui reprend le même
+            // identifiant recevrait le résultat déjà journalisé, sans rendre à nouveau le skill.
+            let identifiant = format!("c{}", debuts.len() + 1);
+            let provider = Arc::new(ScriptedProvider::new(vec![
+                Ok(appel_skill(&identifiant, json!({"name": "quand"}))),
+                Ok(final_text("fin")),
+            ]));
+            let step = step_with(db.clone(), Arc::new(ScriptFactory(Arc::clone(&provider))));
+            let _issue = step
+                .run(
+                    &run,
+                    json!({ "agent": "G_sub", "task": "lis", "max_turns": 1 }),
+                    HashMap::new(),
+                )
+                .await;
+            let requetes = provider.requests();
+            let resultats = match requetes.get(1) {
+                Some(requete) => resultats_d_outil(requete),
+                None => Vec::new(),
+            };
+            // La requête porte tout l'historique restauré : le résultat de cette exécution est le dernier.
+            let texte = resultats
+                .into_iter()
+                .rev()
+                .find(|texte| texte.contains("debut="))
+                .expect("le skill rend le début de session");
+            debuts.push(texte);
+            tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        }
+        assert_eq!(debuts.len(), 2, "deux exécutions du step");
+        assert_eq!(
+            debuts[0], debuts[1],
+            "le rejeu relit le même début de session, l'horloge ayant avancé"
+        );
     }
 
     // ── Non-régression (M6) : le module todo, enregistré par le montage commun, répond ───────────────────
