@@ -134,6 +134,7 @@ Must:
   **Amendement 2026-11-27 (`feeds`)** : sous `#[cfg(feature = "feeds")]`, @migrations ajoute `crate::feeds::migrations()` (`../feeds/migration.sdd` : `m20261129_000001_create_feeds`) en **toute fin de liste**, après les entrées
     `events`, `triggers` et, le cas échéant, `notifications`. Même table de suivi ; `down` la défait en tête. Aucune exception de modification en place.
   **Amendement 2026-11-29 (`embedding` et `feeds`)** : sous `#[cfg(all(feature = "feeds", feature = "embedding"))]`, @migrations ajoute `crate::feeds::vector_migrations()` (`../feeds/vector_migration.sdd` : `m20261130_000001_add_feed_entry_embedding`) en **toute fin de liste**. L'une des deux features seule n'ajoute rien de plus.
+  **Amendement 2026-12-03 (`lymaille` et `embedding`, lot 7 case S2)** : sous `#[cfg(all(feature = "lymaille", feature = "embedding"))]`, @migrations ajoute `crate::lymaille::store::vector_migrations()` (`../lymaille/store/vector_migration.sdd`, `m20261204_000001_add_lymaille_memory_embedding`) en **toute fin** de liste, après celle des entrées de flux ; les tests d'ordre qui attendent la dernière entrée suivent.
 
 Must not:
   Réordonner, retirer ou renommer un enregistrement de @migrations ou son fichier fille :

@@ -11,15 +11,19 @@ Owns:
   ./vector_migration.rs
 
 Can modify:
-  ../migration.rs — l'entrée de la liste des migrations du module, sous `#[cfg(feature = "embedding")]`, en fin de liste ; ../mod.rs — déclaration
-    du module seulement.
+  /src/migration/mod.rs — la chaîne `crate::lymaille::store::vector_migrations()` en **toute fin** de la liste centrale, sous
+    `#[cfg(all(feature = "lymaille", feature = "embedding"))]`, et les tests d'ordre d'enregistrement de la liste centrale qui attendent la
+    dernière entrée (précédent `feeds`, case V3 ; `AGENTS.md` : aligner un test d'ordre n'est pas modifier une migration) ; ./mod.rs — déclaration
+    du module et ré-export de `vector_migrations` seulement.
 
 References:
   /dsd/miryad-core/memoire-semantique.md — `DEC-3` ; /src/embedding/migration.sdd — `add_embedding_columns`, `drop_embedding_columns` ;
     /src/feeds/vector_migration.sdd (précédent) ; ../migration.sdd
 
 Must:
-  Exactement une migration, `m20261204_000001_add_lymaille_memory_embedding`, ajoutée **en fin** de la liste des migrations du module `lymaille`.
+  Exactement une migration, `m20261204_000001_add_lymaille_memory_embedding`, exposée par `pub(crate) fn vector_migrations() -> Vec<Box<dyn MigrationTrait>>`
+    et chaînée en **toute fin** de la liste centrale (/src/migration/mod.sdd) — jamais dans la liste du module `lymaille`, qui précède
+    chronologiquement les autres modules (relevé à la case S2, 2026-12-03 : sinon l'ordre central n'est plus chronologique).
   Base **non PostgreSQL** : `up` et `down` ne font rien et réussissent (la recherche exige PostgreSQL ; SQLite reste applicable).
   PostgreSQL, `up`, dans cet ordre :
     1. `ALTER TABLE miryad_lymaille_memories ALTER COLUMN memory TYPE jsonb USING memory::jsonb` — `json` n'a pas d'opérateur d'égalité, que le
