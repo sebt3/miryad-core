@@ -809,6 +809,9 @@ async fn run_writer(
                 inner.relay_cursor(&item.session, sequence);
             }
         }
+        // Fin de diffusion du lot (`hub.sdd`, Must « journal batch delivered », case Q5) : seule condition
+        // observable de fin de diffusion pour les tests. Le nombre seul, jamais le contenu.
+        tracing::debug!(events = batch.len(), "lymaille hub: journal batch delivered");
     }
 }
 
@@ -958,7 +961,8 @@ pub(crate) mod tests {
     /// Attend que le marqueur d'audit `text` ait été consommé par la tâche d'écriture (file
     /// FIFO, même motif que `../store/audit.rs`).
     async fn drained(db: &DatabaseConnection, marker: &str) {
-        for _ in 0..400 {
+        let fin = tokio::time::Instant::now() + ECHEANCE;
+        loop {
             let mut select = Query::select();
             select
                 .column(Alias::new("id"))
@@ -967,17 +971,46 @@ pub(crate) mod tests {
             if db.query_one(&select).await.expect("sonde de drainage").is_some() {
                 return;
             }
+            assert!(
+                tokio::time::Instant::now() < fin,
+                "la tâche d'audit n'a pas drainé le marqueur {marker:?} dans l'échéance de {ECHEANCE:?}"
+            );
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
-        panic!("la tâche d'audit n'a pas drainé le marqueur dans le délai");
     }
 
-    /// `recv` borné : sous horloge en pause automatique, un abonné qui ne reçoit rien échoue
-    /// vite au lieu de pendre — l'échec rouge est un timeout, pas une attente éternelle.
+    /// Échéance d'une attente positive (`hub.sdd`, case Q5, famille 1) : un événement, un curseur ou un drainage
+    /// attendus. Assez large pour la charge de PostgreSQL ; l'échec à l'échéance est bruyant.
+    const ECHEANCE: Duration = Duration::from_secs(10);
+
+    /// Attend qu'au moins `count` traces du crate contiennent `motif` (famille 2 : condition observable de la
+    /// production, sous `ECHEANCE`). Chaque message de curseur reçu par une réplique produit une trace : compter
+    /// ces traces dit combien de curseurs ont été traités.
+    async fn attendre_traces(captured: &CapturedTraces, motif: &str, count: usize) {
+        let fin = tokio::time::Instant::now() + ECHEANCE;
+        loop {
+            let trouvees = captured
+                .lines()
+                .iter()
+                .filter(|line| line.contains(motif))
+                .count();
+            if trouvees >= count {
+                return;
+            }
+            assert!(
+                tokio::time::Instant::now() < fin,
+                "{count} trace(s) « {motif} » attendue(s) dans l'échéance de {ECHEANCE:?} : {trouvees} vue(s)"
+            );
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    }
+
+    /// `recv` borné par l'échéance de famille 1 : sous horloge en pause automatique, un abonné qui ne reçoit rien
+    /// échoue au bout de l'échéance virtuelle, et sous horloge réelle à l'échéance réelle.
     async fn recv_of(subscriber: &mut Subscription) -> Result<SessionEvent, SubscriptionError> {
-        tokio::time::timeout(Duration::from_millis(500), subscriber.recv())
+        tokio::time::timeout(ECHEANCE, subscriber.recv())
             .await
-            .expect("un événement ou une rupture dans le délai")
+            .expect("un événement ou une rupture dans l'échéance")
     }
 
     /// Scenario « deux abonnés reçoivent la même suite » : les trois événements, dans l'ordre,
@@ -1299,15 +1332,19 @@ pub(crate) mod tests {
         })
     }
 
-    /// Attend (500 ms max) que `want` soit vrai — la livraison du relais est asynchrone.
+    /// Attend, sous l'échéance de famille 1 (`ECHEANCE`), que `want` soit vrai — la livraison du relais est asynchrone.
     async fn wait_until(want: impl Fn() -> bool) {
-        for _ in 0..200 {
+        let fin = tokio::time::Instant::now() + ECHEANCE;
+        loop {
             if want() {
                 return;
             }
+            assert!(
+                tokio::time::Instant::now() < fin,
+                "le relais n'a pas livré dans l'échéance de {ECHEANCE:?}"
+            );
             tokio::time::sleep(Duration::from_millis(2)).await;
         }
-        panic!("le delai d'attente du relais est depasse");
     }
 
     /// Scenario « un événement émis sur une réplique arrive aux abonnés de l'autre » : `A` et
@@ -1553,9 +1590,9 @@ pub(crate) mod tests {
     async fn recv_cursor_of(
         subscriber: &mut Subscription,
     ) -> Result<(Option<u64>, SessionEvent), SubscriptionError> {
-        tokio::time::timeout(Duration::from_millis(2_000), subscriber.recv_cursor())
+        tokio::time::timeout(ECHEANCE, subscriber.recv_cursor())
             .await
-            .expect("un événement ou une rupture dans le délai")
+            .expect("un événement ou une rupture dans l'échéance")
     }
 
     /// Le `SessionEvent` typé correspondant à un `text_delta` de fixture.
@@ -1894,10 +1931,11 @@ pub(crate) mod tests {
     /// correctif du 2026-11-16) : `A` émet cinq événements avant qu'un abonné de `s1` existe sur
     /// `B` ; `B` ne doit rien lire pour eux. Le sixième arrive seul, avec le curseur `Some(6)`.
     /// Horloge réelle (pas de `start_paused`) : la base de test est connectée, comme dans les
-    /// autres tests du journal ; les attentes sont des `sleep` bornés.
+    /// autres tests du journal ; les attentes sont des conditions observables (traces), sous l'échéance `ECHEANCE`.
     #[tokio::test]
     async fn une_replique_neuve_ne_rejoue_pas_lhistorique() {
         let db = crate::lymaille::store::test_support::test_db().await;
+        let (_guard, captured) = capture_traces();
         let bus = Bus::new();
         let hub_a = EventHub::new(None, 256)
             .with_log(SeaEventLog::new(db.clone()), journal_config())
@@ -1909,8 +1947,9 @@ pub(crate) mod tests {
         for turn in 1..=5 {
             hub_a.emit(text_delta("s1", turn, "avant"));
         }
-        // Les Cursor 1 à 5 traversent le relais sans abonné sur B : aucune lecture attendue.
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        // Les Cursor 1 à 5 traversent le relais sans abonné sur B : aucune lecture attendue. B a traité
+        // chacun d'eux (une trace « sans abonné » par curseur) avant qu'un abonné n'existe.
+        attendre_traces(&captured, "without a local subscriber", 5).await;
         let mut on_b = hub_b.subscribe("alice", &session("s1"));
         hub_a.emit(text_delta("s1", 6, "six"));
         let (cursor, _) = recv_cursor_of(&mut on_b)
@@ -1921,7 +1960,8 @@ pub(crate) mod tests {
             Some(6),
             "le premier événement reçu est le sixième, avec son curseur"
         );
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        // Les six curseurs ont été traités par B : la fenêtre de silence qui suit est une fenêtre de silence.
+        attendre_traces(&captured, "relay cursor", 6).await;
         let quiet = tokio::time::timeout(Duration::from_millis(100), on_b.recv()).await;
         assert!(quiet.is_err(), "aucun des événements 1 à 5 ne suit");
     }
@@ -1931,10 +1971,11 @@ pub(crate) mod tests {
     /// (ignorés par `B`, sans abonné) ; le nouvel abonné simple de `s1` ne doit pas repartir du
     /// curseur périmé 5 — il reçoit **uniquement** l'événement 11 avec `Some(11)`. Horloge réelle
     /// (pas de `start_paused`) : la base de test est connectée, comme dans les autres tests du
-    /// journal ; les attentes sont des `sleep` bornés.
+    /// journal ; les attentes sont des conditions observables (traces), sous l'échéance `ECHEANCE`.
     #[tokio::test]
     async fn le_depart_du_dernier_abonne_remet_la_reprise_a_zero() {
         let db = crate::lymaille::store::test_support::test_db().await;
+        let (_guard, captured) = capture_traces();
         let bus = Bus::new();
         let hub_a = EventHub::new(None, 256)
             .with_log(SeaEventLog::new(db.clone()), journal_config())
@@ -1958,8 +1999,9 @@ pub(crate) mod tests {
             hub_a.emit(text_delta("s1", turn, "silence"));
         }
         // Les Cursor 6 à 10 traversent le relais sans abonné sur B : rien ne doit être retenu
-        // pour la reprise, y compris le dernier curseur diffusé.
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        // pour la reprise, y compris le dernier curseur diffusé. B les a tous traités (une trace
+        // « sans abonné » par curseur) avant qu'un nouvel abonné n'existe.
+        attendre_traces(&captured, "without a local subscriber", 5).await;
         let mut fresh = hub_b.subscribe("alice", &session("s1"));
         hub_a.emit(text_delta("s1", 11, "onze"));
         let (cursor, _) = recv_cursor_of(&mut fresh)
@@ -1970,7 +2012,8 @@ pub(crate) mod tests {
             Some(11),
             "le premier événement du nouvel abonné est le onzième, avec son curseur"
         );
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        // Les onze curseurs ont été traités par B (1 à 5 et 11 avec abonné, 6 à 10 sans) : fenêtre de silence.
+        attendre_traces(&captured, "relay cursor", 11).await;
         let quiet = tokio::time::timeout(Duration::from_millis(100), fresh.recv()).await;
         assert!(
             quiet.is_err(),
@@ -1978,21 +2021,133 @@ pub(crate) mod tests {
         );
     }
 
-    /// Attend que le journal porte au moins `count` lignes de `session_id` : la tâche d'écriture a
-    /// alors commité le lot, et le `sleep` court laisse la diffusion qui suit l'`append` se faire.
-    async fn journal_settled(log: &SeaEventLog, session_id: &str, count: usize) {
-        for _ in 0..200 {
+    /// Témoin permanent (`hub.sdd`, Q5 amendement a) : un lot traité SANS capture (thread sans répartiteur de test)
+    /// traverse d'abord le point de trace « journal batch delivered ». Sans le répartiteur permanent, `tracing-core`
+    /// fige alors l'intérêt de ce point pour tout le processus : la capture installée ensuite ne verrait plus le lot
+    /// du test, et `journal_settled` échouerait à l'échéance. Le témoin est vert avec le répartiteur permanent.
+    ///
+    /// Limite : la capture est installée AVANT le fil secondaire (un `Dispatch` neuf recalcule l'intérêt de tous les
+    /// points déjà enregistrés, `tracing-core` `callsite.rs:484-487`, ce qui effacerait le gel). Le témoin ne
+    /// discrimine donc que lancé seul, dans un processus neuf, avec un filtre exact ; en suite complète, un test
+    /// antérieur a souvent déjà enregistré puis dégelé le point de trace, et le témoin reste vert même sans répartiteur.
+    #[tokio::test]
+    async fn le_point_de_trace_reste_visible_apres_un_lot_sans_capture() {
+        let (_guard, captured) = capture_traces();
+        std::thread::spawn(|| {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("le runtime du témoin se construit");
+            runtime.block_on(async {
+                let (hub, log) = journal_hub().await;
+                hub.register(&session("s1"), "alice");
+                hub.emit(text_delta("s1", 1, "sans capture"));
+                let fin = tokio::time::Instant::now() + ECHEANCE;
+                while log
+                    .read_after(&session("s1"), None, 10)
+                    .await
+                    .expect("le témoin relit le journal")
+                    .events
+                    .is_empty()
+                {
+                    assert!(
+                        tokio::time::Instant::now() < fin,
+                        "le témoin n'a pas été journalisé"
+                    );
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                // Préparation du témoin : la diffusion suit l'écriture de quelques instants ; aucune condition
+                // observable ne la signale sans capture.
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            });
+        })
+        .join()
+        .expect("le témoin se termine");
+
+        let (hub, log) = journal_hub().await;
+        hub.register(&session("s1"), "alice");
+        hub.emit(text_delta("s1", 1, "avec capture"));
+        journal_settled(&log, "s1", 1, &captured).await;
+    }
+
+    /// Q5, `journal_settled` : une seule trace de lot ne suffit pas, la somme des `events=` doit atteindre le
+    /// compte. Deux lots, un de un événement puis un de deux, s'additionnent. Les traces sont émises directement
+    /// (le lot réel n'arrive pas en deux temps assez contrôlables pour être provoqué de façon déterministe).
+    #[tokio::test]
+    async fn attendre_lots_additionne_les_lots_traces() {
+        let (_guard, captured) = capture_traces();
+        tracing::debug!(events = 1_usize, "lymaille hub: journal batch delivered");
+        let court = attendre_lots(&captured, 3, Duration::from_millis(300)).await;
+        assert!(
+            court.is_err(),
+            "un lot de 1 ne suffit pas à atteindre 3 événements : {court:?}"
+        );
+        tracing::debug!(events = 2_usize, "lymaille hub: journal batch delivered");
+        attendre_lots(&captured, 3, ECHEANCE)
+            .await
+            .expect("les lots de 1 et de 2 atteignent 3 événements");
+    }
+
+    /// Attend que le journal porte au moins `count` lignes de `session_id` **et** que la tâche d'écriture ait
+    /// diffusé des lots dont la somme des `events` atteint `count` (traces « journal batch delivered »,
+    /// `hub.sdd` Must, case Q5) : la diffusion qui suit
+    /// l'`append` est alors terminée, sans sommeil supposé suffisant. Sous l'échéance de famille 1.
+    async fn journal_settled(log: &SeaEventLog, session_id: &str, count: usize, captured: &CapturedTraces) {
+        let fin = tokio::time::Instant::now() + ECHEANCE;
+        loop {
             let page = log
                 .read_after(&session(session_id), None, 1_000)
                 .await
                 .expect("le journal se relit");
             if page.events.len() >= count {
-                tokio::time::sleep(Duration::from_millis(50)).await;
-                return;
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < fin,
+                "le journal n'a pas reçu les {count} événements dans l'échéance de {ECHEANCE:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        attendre_lots(captured, count, ECHEANCE)
+            .await
+            .expect("les lots de ces événements sont diffusés");
+    }
+
+    /// Nombre d'événements diffusés par les lots tracés : somme du champ `events=` des traces « journal batch
+    /// delivered » (`hub.sdd`, Must, case Q5). Une trace par lot, portant le nombre seul.
+    fn evenements_diffuses(captured: &CapturedTraces) -> usize {
+        captured
+            .lines()
+            .iter()
+            .filter(|line| line.contains("journal batch delivered"))
+            .filter_map(|line| line.split("events=").nth(1))
+            .filter_map(|reste| {
+                let chiffres: String = reste.chars().take_while(char::is_ascii_digit).collect();
+                chiffres.parse::<usize>().ok()
+            })
+            .sum()
+    }
+
+    /// Attend que les lots tracés diffusent au moins `count` événements au total, sous `echeance` : une trace par lot
+    /// ne suffit pas, il faut que la somme de leurs `events=` atteigne `count`.
+    async fn attendre_lots(
+        captured: &CapturedTraces,
+        count: usize,
+        echeance: Duration,
+    ) -> Result<(), String> {
+        let fin = tokio::time::Instant::now() + echeance;
+        loop {
+            let diffuses = evenements_diffuses(captured);
+            if diffuses >= count {
+                return Ok(());
+            }
+            if tokio::time::Instant::now() >= fin {
+                return Err(format!(
+                    "{count} événement(s) attendu(s) dans les lots diffusés, {diffuses} vu(s) dans l'échéance de {echeance:?}"
+                ));
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
-        panic!("le journal n'a pas reçu les événements dans le délai");
     }
 
     /// `Scenario` « une session émettrice sans abonné ne laisse aucun curseur » (issue #81, lot 3,
@@ -2002,11 +2157,12 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn une_session_emettrice_sans_abonne_ne_laisse_aucun_curseur() {
         let (hub, log) = journal_hub().await;
+        let (_guard, captured) = capture_traces();
         hub.register(&session("s1"), "alice");
         for turn in 1..=3 {
             hub.emit(text_delta("s1", turn, "sans abonné"));
         }
-        journal_settled(&log, "s1", 3).await;
+        journal_settled(&log, "s1", 3, &captured).await;
         assert_eq!(
             hub.inner.last_cursor("s1"),
             None,
@@ -2038,19 +2194,21 @@ pub(crate) mod tests {
             .with_log(SeaEventLog::new(db.clone()), journal_config())
             .with_relay(bus.relay(256));
         let log = SeaEventLog::new(db);
+        let (_guard, captured) = capture_traces();
         hub_a.register(&session("s1"), "alice");
         hub_b.register(&session("s1"), "alice");
         for turn in 1..=3 {
             hub_b.emit(text_delta("s1", turn, "b sans abonné"));
         }
-        journal_settled(&log, "s1", 3).await;
+        journal_settled(&log, "s1", 3, &captured).await;
+        // A reçoit les trois curseurs de B sans abonné local : trois traces de sa propre réplique.
+        attendre_traces(&captured, "without a local subscriber", 3).await;
         let mut on_b = hub_b.subscribe("alice", &session("s1"));
         assert_eq!(
             hub_b.inner.last_cursor("s1"),
             None,
             "B n'a retenu aucun curseur pour ce qu'il a émis sans abonné"
         );
-        let (_guard, captured) = capture_traces();
         hub_a.emit(text_delta("s1", 4, "a"));
         let (cursor, _) = recv_cursor_of(&mut on_b)
             .await
@@ -2078,7 +2236,6 @@ pub(crate) mod tests {
             "la lecture déclenchée par Cursor(4) part de seq − 1 = 3 : {:?}",
             reads()
         );
-        tokio::time::sleep(Duration::from_millis(300)).await;
         let quiet = tokio::time::timeout(Duration::from_millis(100), on_b.recv()).await;
         assert!(
             quiet.is_err(),
@@ -2158,7 +2315,7 @@ pub(crate) mod tests {
         drop(garde);
         // 5. Témoin de la course, puis service et déduplication.
         for want in 1..=2 {
-            let frame = tokio::time::timeout(Duration::from_millis(2_000), watcher.receiver.recv())
+            let frame = tokio::time::timeout(ECHEANCE, watcher.receiver.recv())
                 .await
                 .unwrap_or_else(|_| panic!("la {want}-ième trame du curseur 1 est parvenue au canal-témoin"))
                 .expect("le canal n'est pas fermé");
@@ -2271,8 +2428,18 @@ pub(crate) mod tests {
         }
     }
 
+    /// Répartiteur permanent du processus de test (`hub.sdd`, Q5 amendement a) : `tracing-core` fige pour tout le
+    /// processus l'intérêt d'un point de trace tant qu'un seul répartiteur a jamais vécu. Ce `Dispatch` est
+    /// enregistré auprès de `tracing-core` (`Dispatch::new`) et gardé vivant dans un `OnceLock` ; il ne devient pas
+    /// le défaut global (aucun `set_global_default`, qui entrerait en conflit avec les autres tests du crate).
+    fn garder_repartiteur_permanent() {
+        static PERMANENT: std::sync::OnceLock<tracing::Dispatch> = std::sync::OnceLock::new();
+        PERMANENT.get_or_init(|| tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default()));
+    }
+
     pub(crate) fn capture_traces() -> (tracing::subscriber::DefaultGuard, CapturedTraces) {
         use tracing_subscriber::layer::SubscriberExt as _;
+        garder_repartiteur_permanent();
         let captured = CapturedTraces::default();
         let subscriber =
             tracing_subscriber::registry::Registry::default().with(CaptureLayer(Arc::clone(&captured.0)));
@@ -2318,7 +2485,7 @@ pub(crate) mod tests {
             .await
             .expect("l'abonné local reçoit les événements déversés par la file pleine");
         assert_eq!(cursor, None, "file pleine : l'événement part sans curseur");
-        let lagged = tokio::time::timeout(Duration::from_millis(500), on_b.recv())
+        let lagged = tokio::time::timeout(ECHEANCE, on_b.recv())
             .await
             .expect("l'abonné de l'autre hub est averti")
             .expect_err("un Missed devient Lagged(1)");
@@ -2366,7 +2533,7 @@ pub(crate) mod tests {
             .await
             .expect("l'abonné reçoit malgré la panne du journal");
         assert_eq!(cursor, None, "panne d'écriture : le lot part sans curseur");
-        let lagged = tokio::time::timeout(Duration::from_millis(500), on_b.recv())
+        let lagged = tokio::time::timeout(ECHEANCE, on_b.recv())
             .await
             .expect("l'abonné de l'autre hub est averti")
             .expect_err("un Missed devient Lagged(1)");
