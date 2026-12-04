@@ -2093,8 +2093,12 @@ pub(crate) mod tests {
     /// ignorée par `recv_cursor` (`Must not` de ./hub.sdd : servir un événement dont le curseur
     /// est ≤ au dernier déjà servi à ce même abonné).
     ///
+    /// Test de banc PostgreSQL (`hub.sdd`, case Q2, `DEC-4` : PostgreSQL seul moteur de test) : un
+    /// schéma neuf, un pool à UNE connexion (`test_db_pg_une_connexion`), refus explicite de toute
+    /// autre base.
+    ///
     /// La course est jouée de façon déterministe, même recette que
-    /// `reprise_apres_un_curseur_sans_trou_ni_doublon` (sémaphore FIFO du pool SQLite à une
+    /// `reprise_apres_un_curseur_sans_trou_ni_doublon` (sémaphore FIFO du pool PostgreSQL à une
     /// connexion) :
     /// 1. le test retient l'unique connexion du pool ;
     /// 2. l'émission locale de `B` est mise en file : la tâche d'écriture s'aligne sur le pool,
@@ -2112,10 +2116,15 @@ pub(crate) mod tests {
     /// Ensuite : `recv_cursor` sert le curseur 1 une fois, puis silence — la trame dupliquée est
     /// consumée par le filtre de déduplication.
     #[tokio::test]
+    #[ignore = "exige PostgreSQL (MIRYAD_TEST_PG_URL)"]
     async fn cursor_recu_pendant_une_diffusion_locale_ne_double_pas() {
         use sea_orm::TransactionTrait as _;
 
-        let db = crate::lymaille::store::test_support::test_db().await;
+        let db = crate::lymaille::store::test_support::test_db_pg_une_connexion().await;
+        assert!(
+            db.get_database_backend() == sea_orm::DbBackend::Postgres,
+            "exige PostgreSQL (MIRYAD_TEST_PG_URL)"
+        );
         let bus = Bus::new();
         let hub_b = EventHub::new(None, 256)
             .with_log(SeaEventLog::new(db.clone()), journal_config())

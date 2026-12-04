@@ -251,8 +251,20 @@ pub(crate) mod test_support {
                     .await
                     .expect("base SQLite mémoire de test : connexion impossible")
             }
-            Some(url) => pg_schema_db(url).await,
+            Some(url) => pg_schema_db(url, false).await,
         };
+        crate::migration::Migrator::up(&db, None)
+            .await
+            .expect("migrations de l'hôte appliquées sur la base de test");
+        db
+    }
+
+    /// Base PostgreSQL neuve, migrée, dont le pool n'a qu'**une** connexion (`hub.sdd`, case Q2, `DEC-4`) :
+    /// le sémaphore FIFO d'un pool à une connexion sert de recette déterministe. Pas de repli : sans
+    /// `MIRYAD_TEST_PG_URL`, le test échoue en nommant la variable.
+    pub(crate) async fn test_db_pg_une_connexion() -> DatabaseConnection {
+        let url = pg_url().expect("exige PostgreSQL (MIRYAD_TEST_PG_URL)");
+        let db = pg_schema_db(url, true).await;
         crate::migration::Migrator::up(&db, None)
             .await
             .expect("migrations de l'hôte appliquées sur la base de test");
@@ -263,7 +275,7 @@ pub(crate) mod test_support {
     /// `search_path` est ce schéma **puis `public`** (case V1, `/src/feeds/vector_migration.sdd` :
     /// sans `public`, le type `vector` de l'extension `pgvector` du banc est introuvable). La
     /// base de test est jetable : les schémas créés restent.
-    async fn pg_schema_db(url: String) -> DatabaseConnection {
+    async fn pg_schema_db(url: String, une_connexion: bool) -> DatabaseConnection {
         let scrub = |what: &str, err: sea_orm::DbErr| -> String {
             format!(
                 "PostgreSQL de test : {what} : {}",
@@ -282,6 +294,9 @@ pub(crate) mod test_support {
             .unwrap_or_else(|err| panic!("{}", scrub("fermeture de l'amorçage impossible", err)));
         let mut opts = ConnectOptions::new(url.clone());
         opts.set_schema_search_path(format!("{schema},public"));
+        if une_connexion {
+            opts.max_connections(1).min_connections(1);
+        }
         Database::connect(opts)
             .await
             .unwrap_or_else(|err| panic!("{}", scrub("pool sur le schéma de test impossible", err)))
