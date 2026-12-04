@@ -13,10 +13,14 @@ Owns:
 
 Can modify:
   ./lib.rs — la seule déclaration `#[cfg(all(test, feature = "db"))] pub(crate) mod test_pg;`.
-  Les dix sites qui créent aujourd'hui un schéma `t_<16 hex>`, et seulement les lignes qui le nomment et le créent, remplacées par un appel à
-    `fresh_schema` : ./dashboards/migration.rs, ./dashboards/resolve.rs, ./triggers/migration.rs, ./feeds/poll.rs,
-    ./feeds/subscriptions.rs, ./matrix/store/test_support.rs, ./lymaille/store/mod.rs, ./embedding/migration.rs, ./events/migration.rs,
-    ./embedding/test_support.rs — tous dans du code `cfg(test)`.
+  Neuf sites qui créent aujourd'hui un schéma `t_<16 hex>`, et seulement les lignes qui le nomment et le créent, remplacées par un appel à
+    `fresh_schema`, plus leurs commentaires de doc qui décrivent ce nommage (« `t_<16 hex>` », « les schémas créés restent ») :
+    ./dashboards/migration.rs, ./dashboards/resolve.rs, ./triggers/migration.rs, ./feeds/poll.rs, ./feeds/subscriptions.rs,
+    ./lymaille/store/mod.rs, ./embedding/migration.rs, ./events/migration.rs, ./embedding/test_support.rs — tous dans du code `cfg(test)`.
+  **Amendement du 2026-12-04 (validation de Q4 en échec, arbitrage du développeur principal)** : ./matrix/store/test_support.rs **n'appelle
+    pas** `crate::test_pg` — le garde-fou d'extractibilité de ./matrix/store/mod.sdd interdit tout `crate::` hors du store Matrix
+    (`tests/matrix_store_isolation.rs`). Il garde son propre nommage, au **format horodaté** ci-dessous (ligne de nommage et commentaire de
+    doc seulement), pour que la purge commune le reconnaisse et le nettoie.
 
 References:
   /dsd/miryad-core.md — `DEC-4` (PostgreSQL seul moteur), `OI-2` ; ./embedding/test_support.sdd (`pg_db`) ; ./lymaille/store/mod.sdd
@@ -24,12 +28,13 @@ References:
 
 Must:
   `pub(crate) async fn fresh_schema(boot: &DatabaseConnection) -> Result<String, DbErr>` : purge les schémas périmés (une fois par
-    processus, ci-dessous), puis crée et rend un schéma neuf nommé `t_<secondes Unix, 10 chiffres décimaux>_<8 hex aléatoires>`. Le
+    processus, ci-dessous), puis crée et rend un schéma neuf nommé `t_<secondes Unix, 10 chiffres décimaux>_<8 hex minuscules aléatoires>`. Le
     `search_path` reste posé par l'appelant, comme aujourd'hui.
   Purge, **une seule fois par processus de test** (premier appel ; un `OnceCell` asynchrone, les appels concurrents l'attendent) :
     `DROP SCHEMA … CASCADE` de chaque schéma dont le nom suit le format ci-dessus et dont l'horodatage a **plus d'une heure**, un schéma
     par requête. Les schémas d'une exécution en cours, plus récents, ne sont jamais touchés.
-  Un schéma au format historique `t_<16 hex>` (sans horodatage) est purgé aussi : plus aucun site ne le crée.
+  Un schéma au format historique `t_<16 hex minuscules>` (sans horodatage) est purgé aussi : plus aucun site ne le crée. La reconnaissance
+    des deux formats n'accepte que les chiffres et `a`-`f` minuscules.
   Une purge en échec (droit refusé, schéma disparu entre-temps, verrou) n'échoue pas le test : elle est tracée en `tracing::warn!` sans
     l'URL du banc, et la création du schéma neuf a lieu quand même.
   Aucun nom de schéma hors de ces deux formats n'est jamais supprimé (en particulier `public`).
@@ -46,10 +51,14 @@ Depends on:
 
 Tasks:
   [ ] Lot 7, case Q4 (après la recréation du banc du 2026-12-04, avant ../.github/workflows/workflows.sdd Q3) : tests d'abord, sous le
-    banc (`Scenario` ci-dessous), puis ./test_pg.rs, la déclaration et les dix sites. Preuve : après deux passages de
+    banc (`Scenario` ci-dessous), puis ./test_pg.rs, la déclaration, les neuf sites et le nommage local de Matrix ; `cargo test` complet
+    (tests d'intégration compris, dont `tests/matrix_store_isolation.rs`) vert sur les quatre profils. Preuve : après deux passages de
     `--include-ignored lymaille::` séparés de plus d'une heure (ou avec un seuil injecté par le test), le nombre de schémas `t_%` du banc ne
     croît plus au-delà d'un passage ; mutations « seuil ignoré » (un schéma récent purgé) et « format ignoré » (`public` ou un schéma
-    étranger purgé) rouges.
+    étranger purgé) rouges ; amendement du 2026-12-04, rouges aussi : « purge à chaque appel » (le test compte les purges elles-mêmes, pas
+    un compteur interne au `OnceCell`), « un échec de purge fait échouer `fresh_schema` » (l'échec est provoqué à l'intérieur de
+    `fresh_schema`, par une purge injectable), « `CASCADE` retiré » (le schéma périmé de la fixture contient une table), « majuscules
+    acceptées ».
 
 Done when:
   Les `Scenario` sont verts sous le banc ; les dix sites passent par `fresh_schema` ; le banc et les suites `--include-ignored` qui créent
