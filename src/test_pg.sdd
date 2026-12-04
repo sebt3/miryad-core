@@ -1,0 +1,72 @@
+Spec: test_pg — schémas jetables du banc PostgreSQL, nommés et purgés
+
+Platform: Rust/miryad-core/lib — `#[cfg(all(test, feature = "db"))]` ; aucun effet hors des tests
+
+Purpose:
+  Empêcher l'accumulation des schémas de test sur le banc PostgreSQL local. Chaque test de banc crée un schéma `t_<16 hex>` migré et ne
+    le supprime jamais : le 2026-12-04, le banc `miryad-pgvector` en portait 1,3 million de fichiers (12 Go) et a été tué par l'OOM, puis
+    recréé. La CI n'est pas concernée (service jetable par job). Arbitrage du développeur principal du 2026-12-04 : purge à l'amorçage,
+    case Q4 du lot 7. Un seul point de création des schémas, au lieu des dix copies actuelles. Fichier neuf.
+
+Owns:
+  ./test_pg.rs
+
+Can modify:
+  ./lib.rs — la seule déclaration `#[cfg(all(test, feature = "db"))] pub(crate) mod test_pg;`.
+  Les dix sites qui créent aujourd'hui un schéma `t_<16 hex>`, et seulement les lignes qui le nomment et le créent, remplacées par un appel à
+    `fresh_schema` : ./dashboards/migration.rs, ./dashboards/resolve.rs, ./triggers/migration.rs, ./feeds/poll.rs,
+    ./feeds/subscriptions.rs, ./matrix/store/test_support.rs, ./lymaille/store/mod.rs, ./embedding/migration.rs, ./events/migration.rs,
+    ./embedding/test_support.rs — tous dans du code `cfg(test)`.
+
+References:
+  /dsd/miryad-core.md — `DEC-4` (PostgreSQL seul moteur), `OI-2` ; ./embedding/test_support.sdd (`pg_db`) ; ./lymaille/store/mod.sdd
+    (`test_support::test_db`)
+
+Must:
+  `pub(crate) async fn fresh_schema(boot: &DatabaseConnection) -> Result<String, DbErr>` : purge les schémas périmés (une fois par
+    processus, ci-dessous), puis crée et rend un schéma neuf nommé `t_<secondes Unix, 10 chiffres décimaux>_<8 hex aléatoires>`. Le
+    `search_path` reste posé par l'appelant, comme aujourd'hui.
+  Purge, **une seule fois par processus de test** (premier appel ; un `OnceCell` asynchrone, les appels concurrents l'attendent) :
+    `DROP SCHEMA … CASCADE` de chaque schéma dont le nom suit le format ci-dessus et dont l'horodatage a **plus d'une heure**, un schéma
+    par requête. Les schémas d'une exécution en cours, plus récents, ne sont jamais touchés.
+  Un schéma au format historique `t_<16 hex>` (sans horodatage) est purgé aussi : plus aucun site ne le crée.
+  Une purge en échec (droit refusé, schéma disparu entre-temps, verrou) n'échoue pas le test : elle est tracée en `tracing::warn!` sans
+    l'URL du banc, et la création du schéma neuf a lieu quand même.
+  Aucun nom de schéma hors de ces deux formats n'est jamais supprimé (en particulier `public`).
+
+Must not:
+  Afficher l'URL du banc ; supprimer un schéma récent ; exister hors de `cfg(test)` ; modifier autre chose que la création du schéma dans
+    les dix sites.
+
+Raises:
+  `DbErr` à la création du schéma neuf (la purge n'en lève pas).
+
+Depends on:
+  @sea_orm, @tokio.
+
+Tasks:
+  [ ] Lot 7, case Q4 (après la recréation du banc du 2026-12-04, avant ../.github/workflows/workflows.sdd Q3) : tests d'abord, sous le
+    banc (`Scenario` ci-dessous), puis ./test_pg.rs, la déclaration et les dix sites. Preuve : après deux passages de
+    `--include-ignored lymaille::` séparés de plus d'une heure (ou avec un seuil injecté par le test), le nombre de schémas `t_%` du banc ne
+    croît plus au-delà d'un passage ; mutations « seuil ignoré » (un schéma récent purgé) et « format ignoré » (`public` ou un schéma
+    étranger purgé) rouges.
+
+Done when:
+  Les `Scenario` sont verts sous le banc ; les dix sites passent par `fresh_schema` ; le banc et les suites `--include-ignored` qui créent
+    des schémas restent verts.
+
+Scenario: un schéma périmé est purgé, un schéma récent est épargné
+  Given sur le banc un schéma au format horodaté vieux de deux heures, un autre de deux minutes, un schéma historique `t_<16 hex>` et un
+    schéma `autre_schema`
+  When la purge s'exécute
+  Then le vieux et l'historique ont disparu, le récent et `autre_schema` existent toujours
+
+Scenario: la purge n'a lieu qu'une fois par processus
+  Given deux appels successifs à `fresh_schema` dans le même processus
+  When le second s'exécute
+  Then aucune nouvelle purge n'est tentée, et les deux schémas rendus sont distincts et existent
+
+Scenario: une purge en échec n'empêche pas le test
+  Given une purge qui échoue (un schéma périmé qu'un autre processus vient de supprimer)
+  When `fresh_schema` est appelé
+  Then le schéma neuf est créé et rendu, et l'échec est tracé sans l'URL
