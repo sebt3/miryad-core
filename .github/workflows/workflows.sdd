@@ -230,7 +230,7 @@ Tasks:
     vérifiée localement contre le banc avant le commit.
     Validé le 2026-12-03 (validator PASS : course `cargo test --all-features --lib lymaille::store::` sans `--ignored`, après la boucle, comptée dans le total, échec bloquant ; YAML valide ; rejeu du job contre le banc miryad-pgvector : 11 filtres 74 passés + course 93 passés, total 167, rc 0 ; aucun test Restate/podman/Matrix sélectionné. Retouche du développeur principal à la clôture : nom de l'étape mis à jour, filtre `--ignored` `lymaille::store::events::` élargi à `lymaille::store::` (2 tests ignorés, verts sur le banc).)
 
-  [ ] Lot 7, case Q3 (après ../../src/lymaille/store/draft_migration.sdd Q1 et ../../src/lymaille/interactive/hub.sdd Q2) : l'amendement
+  [ ] Lot 7, case Q3 (après ../../src/lymaille/store/draft_migration.sdd Q1, ../../src/lymaille/interactive/hub.sdd Q2 et Q5, et ../../src/test_pg.sdd Q4) : l'amendement
     du 2026-12-04 dans ./ci.yml ; inventaire `--ignored --list` joint au rapport ; rejeu local du job contre le banc, vert, avant le commit.
 
 Done when:

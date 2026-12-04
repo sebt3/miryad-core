@@ -130,6 +130,21 @@ Tasks:
     PostgreSQL ne sert pas ses attentes dans l'ordre FIFO, STOP et rapport — pas de repli sur SQLite.
     Validé le 2026-12-04 (validator, Claude Sonnet) : test de banc `#[ignore]` sur schéma neuf, pool PostgreSQL à une connexion (`test_db_pg_une_connexion` dans `test_support` de /src/lymaille/store/mod.rs, confiné au `cfg(test)`, écart d'autorité hors `Owns` ratifié par le développeur principal le 2026-12-04) ; refus sans `MIRYAD_TEST_PG_URL` (deux gardes) ; FIFO confirmé dans sqlx-core 0.9.1 (`tokio::sync::Semaphore`, équitable) ; 10/10 seul, 3/3 en parallèle des tests du hub, 3/3 sur le banc recréé ; mutations `<=` → `<` rouge, pool non limité rouge 5/5 par le témoin ; production intacte ; batterie de case verte (fmt, 4 profils test+clippy, clippy lib `lymaille`, specdd lint, banc `workflow::` 288/0) ; banc `lymaille::` 636/1, échec hors Q2 (`une_replique_neuve_ne_rejoue_pas_lhistorique`, délai fixe sensible à la charge, 5/5 seul), traité par la case Q5.
 
+  [ ] Lot 7, case Q5 (2026-12-04, arbitrage du développeur principal : avant ../../../.github/workflows/workflows.sdd Q3, qui met tout
+    `lymaille::` dans le job `banc-pg`) : les tests de ./hub.rs ne doivent plus échouer sous la charge de PostgreSQL. Constat du 2026-12-04 sur
+    le banc : `une_replique_neuve_ne_rejoue_pas_lhistorique` et `un_evenement_emis_sur_une_replique_arrive_aux_abonnes_de_autre` échouent
+    en suite complète (un différent à chaque passage), 5/5 verts seuls. Trois familles d'attente, trois règles :
+    1. **Attente positive** (un événement, un curseur ou un drain attendus) : échéance d'au moins 10 s (une constante du module de tests),
+      échec bruyant à l'échéance. Une attente large ne coûte rien quand le test passe.
+    2. **Sommeil préparatoire qui suppose un état** (« les curseurs 1 à 5 ont traversé le relais », `sleep(300 ms)` avant un abonnement) :
+      remplacé par l'attente de la condition observable correspondante (curseur retenu par la réplique, trame reçue par un témoin,
+      ligne journalisée), sous la même échéance. S'il n'existe aucune condition observable sans toucher la production : STOP et rapport —
+      ni sommeil allongé, ni accesseur ajouté à la production sans spec.
+    3. **Fenêtre de silence** (`timeout` court sur un `recv` qui doit rester muet) : inchangée — elle ne peut pas échouer à tort sous la
+      charge ; les sommeils d'alignement 40/20 ms des courses déterministes restent aussi (convention actée le 2026-11-18).
+    Le comportement vérifié par chaque test ne change pas ; production intacte. Preuve : inventaire des attentes de ./hub.rs classées par
+    famille, joint au rapport ; trois passages complets `--include-ignored lymaille::` sous le banc sans échec, après la case
+    ../../test_pg.sdd Q4 ; les mutations historiques des tests touchés (celles de leurs lignes « Validé ») restent rouges.
 Done when:
   Les `Scenario` sont verts sous `lymaille` ; la spec est relue et approuvée avant ./hub.rs.
 
