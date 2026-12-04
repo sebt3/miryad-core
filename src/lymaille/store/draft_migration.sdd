@@ -44,10 +44,11 @@ Depends on:
   @sea_orm_migration.
 
 Tasks:
-  [ ] Lot 7, case Q1 : tests d'abord (`Scenario` ci-dessous ; PostgreSQL par le banc), puis ./draft_migration.rs et l'entrée de liste. Preuve
+  [x] Lot 7, case Q1 : tests d'abord (`Scenario` ci-dessous ; PostgreSQL par le banc), puis ./draft_migration.rs et l'entrée de liste. Preuve
     supplémentaire : les trois tests d'activation rouges sous le banc avant la case (`activation::tests::le_catalogue_exige_un_admin`,
     `activation::tests::le_proprietaire_active_son_brouillon`, `http::routes::tests::activer_son_brouillon`) passent au vert sans toucher
     ../interactive/activation.rs ; mutation « une seule des deux tables » rouge.
+    Validé le 2026-12-04 (validator, Claude Sonnet, après une première validation FAIL sur les tests) : Scenarios verts sur SQLite et sous le banc PostgreSQL — le test PostgreSQL refuse une autre base, active un toolset privé et un du catalogue, vérifie active, draft NULL et la relecture par SeaToolsetStore::get_active ; down testé ; trois tests d'activation au vert sans toucher activation.rs ; mutations une seule table (privée, catalogue), down vers jsonb, chaînage avant la vectorisation, up inerte, to_jsonb(draft::text) toutes rouges ; tests d'ordre exacts sous neuf profils dont lymaille,dashboards et lymaille,notifications (gardes not(lymaille), /src/migration/mod.sdd amendé) ; batterie de case verte. Le Scenario SQLite reste tant que le no-op hors PostgreSQL existe (DSD DEC-4, migration progressive).
 
 Done when:
   Les `Scenario` sont verts sur SQLite et sous le banc PostgreSQL ; `--include-ignored lymaille::` sous le banc n'a plus d'échec d'activation.

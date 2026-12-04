@@ -456,7 +456,7 @@ Tasks:
     (`reconcile_scope`) · S2 [x] ./src/lymaille/store/vector_migration.sdd · S3 [x] ./src/lymaille/store/vector.sdd · S4a [x] ./src/embedding/search.sdd (voie vectorielle
     seule, ajoutée le 2026-12-03 à la case S4) · S4 [x], S5 [x]
     ./src/lymaille/semantic.sdd · S6 [x] ./src/lymaille/natives.sdd · S7 [x] ./src/lymaille/interactive/assemble.sdd (avec le sous-agent) ·
-    correctifs PostgreSQL antérieurs au lot, trouvés par la validation de S6 (arbitrage du 2026-12-04 : dans le lot 7, CI élargie) : Q1 [ ]
+    correctifs PostgreSQL antérieurs au lot, trouvés par la validation de S6 (arbitrage du 2026-12-04 : dans le lot 7, CI élargie) : Q1 [x]
     ./src/lymaille/store/draft_migration.sdd (`draft` des toolsets en `jsonb`) · Q2 [ ] ./src/lymaille/interactive/hub.sdd (test du hub sur sa
     propre base SQLite) · Q3 [ ] ./.github/workflows/workflows.sdd (banc `lymaille::` entier) ·
     S9 [ ] `CHANGELOG.md` (recherche sémantique des Memory et des skills, migration, champ `embedding` des dépendances d'assemblage ; limite :

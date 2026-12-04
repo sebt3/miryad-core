@@ -47,6 +47,9 @@ pub mod session_index;
 pub mod toolset;
 pub mod write_journal;
 
+/// Migration des brouillons de toolsets en `jsonb` sous PostgreSQL (`./draft_migration.sdd`).
+pub(crate) mod draft_migration;
+pub(crate) use draft_migration::draft_migrations;
 /// Migration de vectorisation des Memory (`./vector_migration.sdd`), compilée seulement sous
 /// `embedding` en plus de `lymaille`.
 #[cfg(feature = "embedding")]

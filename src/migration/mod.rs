@@ -107,6 +107,13 @@ impl sea_orm_migration::MigratorTrait for Migrator {
             .into_iter()
             .chain(crate::lymaille::store::vector_migrations())
             .collect();
+        // Amendement 2026-12-04 (lot 7, case Q1) : toute fin de liste, après la vectorisation des Memory
+        // (`../lymaille/store/draft_migration.sdd`).
+        #[cfg(feature = "lymaille")]
+        let migrations: Vec<Box<dyn sea_orm_migration::MigrationTrait>> = migrations
+            .into_iter()
+            .chain(crate::lymaille::store::draft_migrations())
+            .collect();
         migrations
     }
 
@@ -217,6 +224,8 @@ mod tests {
         stems.push("m20261130_000001_add_feed_entry_embedding");
         #[cfg(all(feature = "lymaille", feature = "embedding"))]
         stems.push("m20261204_000001_add_lymaille_memory_embedding");
+        #[cfg(feature = "lymaille")]
+        stems.push("m20261205_000001_lymaille_toolset_draft_jsonb");
         stems
     }
 
@@ -459,8 +468,8 @@ mod tests {
         // case F3 du lot 2) ; sous `feeds` **et** `embedding`, c'est la migration de vectorisation
         // des entrées de flux, ajoutée après la sienne en toute fin de liste (amendement
         // 2026-11-29, case V3 du lot 3). C'est elle que `down(Some(1))` défait.
-        let expected_last = if cfg!(all(feature = "lymaille", feature = "embedding")) {
-            "m20261204_000001_add_lymaille_memory_embedding"
+        let expected_last = if cfg!(feature = "lymaille") {
+            "m20261205_000001_lymaille_toolset_draft_jsonb"
         } else if cfg!(all(feature = "feeds", feature = "embedding")) {
             "m20261130_000001_add_feed_entry_embedding"
         } else if cfg!(feature = "feeds") {
@@ -473,8 +482,6 @@ mod tests {
             "m20261124_000002_create_events"
         } else if cfg!(feature = "dashboards") {
             "m20261124_000001_create_dashboards"
-        } else if cfg!(feature = "lymaille") {
-            "m20261122_000001_lymaille_toolset_provenance"
         } else if cfg!(feature = "matrix") {
             "m20261006_000001_create_matrix_store"
         } else {
@@ -600,8 +607,8 @@ mod tests {
                 .expect("has_table probe succeeds"),
             "les tables miryad_matrix_* existent après up"
         );
-        let expected_last: &str = if cfg!(all(feature = "lymaille", feature = "embedding")) {
-            "m20261204_000001_add_lymaille_memory_embedding"
+        let expected_last: &str = if cfg!(feature = "lymaille") {
+            "m20261205_000001_lymaille_toolset_draft_jsonb"
         } else if cfg!(all(feature = "feeds", feature = "embedding")) {
             // Sous `feeds` **et** `embedding`, la migration de vectorisation des entrées de flux
             // est ajoutée en toute fin de liste après celle des flux (amendement 2026-11-29, case
@@ -629,11 +636,6 @@ mod tests {
             // La migration du module dashboards est ajoutée après toutes les autres en fin de
             // liste (amendement 2026-11-24) : elle devient la dernière entrée du tracking.
             "m20261124_000001_create_dashboards"
-        } else if cfg!(feature = "lymaille") {
-            // La dernière entrée du module est la provenance des toolsets (migration lymaille
-            // 0.4.0 du 2026-11-22), ajoutée après le journal en fin de liste — même alignement que
-            // `down_one_step_undoes_the_last_applied_entry` (précédent : alignements #73).
-            "m20261122_000001_lymaille_toolset_provenance"
         } else {
             "m20261006_000001_create_matrix_store"
         };
@@ -718,27 +720,27 @@ mod tests {
                 "les tables d'`events` (impliquées par `notifications`) sont posées : {table}"
             );
         }
-        #[cfg(all(not(feature = "feeds"), not(all(feature = "lymaille", feature = "embedding"))))]
+        #[cfg(all(not(feature = "feeds"), not(feature = "lymaille")))]
         assert_eq!(
             dedicated_versions(&db).await.last().map(String::as_str),
             Some("m20261128_000001_create_notifications"),
             "la migration des notifications est la dernière entrée du tracking"
         );
-        // Sous `lymaille` et `embedding` sans `feeds`, la vectorisation des Memory ferme la liste
-        // après les notifications (amendement 2026-12-03, lot 7 case S2) : c'est elle qui est
-        // la dernière entrée du tracking après `up`.
-        #[cfg(all(
-            feature = "notifications",
-            feature = "lymaille",
-            feature = "embedding",
-            not(feature = "feeds")
-        ))]
+        // Sous `lymaille` sans `feeds`, la migration des brouillons (amendement 2026-12-04, lot 7 case
+        // Q1) ferme la liste après les notifications : c'est elle qui est la dernière entrée du
+        // tracking après `up`.
+        #[cfg(all(feature = "notifications", feature = "lymaille", not(feature = "feeds")))]
         assert_eq!(
             dedicated_versions(&db).await.last().map(String::as_str),
-            Some("m20261204_000001_add_lymaille_memory_embedding"),
-            "sous notifications, lymaille et embedding sans feeds, la vectorisation des Memory \
-             ferme le tracking"
+            Some("m20261205_000001_lymaille_toolset_draft_jsonb"),
+            "sous notifications et lymaille sans feeds, la migration des brouillons ferme le tracking"
         );
+        // Sous `lymaille`, la migration des brouillons jsonb ferme la liste (amendement 2026-12-04,
+        // lot 7 case Q1) : elle se défait en tête, no-op hors PostgreSQL.
+        #[cfg(feature = "lymaille")]
+        Migrator::down(&db, Some(1))
+            .await
+            .expect("down Some(1) défait d'abord la migration des brouillons jsonb, en tête sous lymaille");
         // Sous `lymaille` et `embedding`, la vectorisation des Memory ferme la liste : elle se
         // défait en tête (amendement 2026-12-03, lot 7 case S2).
         #[cfg(all(feature = "lymaille", feature = "embedding"))]
@@ -814,15 +816,29 @@ mod tests {
         #[cfg(not(feature = "embedding"))]
         assert_eq!(
             files.last().map(sea_orm_migration::Migration::name),
-            Some("m20261129_000001_create_feeds"),
-            "la migration des flux est le dernier nom de @migrations"
+            Some(if cfg!(feature = "lymaille") {
+                "m20261205_000001_lymaille_toolset_draft_jsonb"
+            } else {
+                "m20261129_000001_create_feeds"
+            }),
+            "le dernier nom de @migrations est celui des flux, ou celui des brouillons sous lymaille"
         );
         #[cfg(not(feature = "embedding"))]
         assert_eq!(
             dedicated_versions(&db).await.last().map(String::as_str),
-            Some("m20261129_000001_create_feeds"),
-            "la migration des flux est la dernière entrée du tracking"
+            Some(if cfg!(feature = "lymaille") {
+                "m20261205_000001_lymaille_toolset_draft_jsonb"
+            } else {
+                "m20261129_000001_create_feeds"
+            }),
+            "la dernière entrée du tracking est la migration des flux, ou celle des brouillons sous lymaille"
         );
+        // Sous `lymaille`, la migration des brouillons jsonb ferme la liste (amendement 2026-12-04,
+        // lot 7 case Q1) : elle se défait en tête, no-op hors PostgreSQL.
+        #[cfg(feature = "lymaille")]
+        Migrator::down(&db, Some(1))
+            .await
+            .expect("down Some(1) défait d'abord la migration des brouillons jsonb, en tête sous lymaille");
         // Sous `lymaille` et `embedding`, la vectorisation des Memory ferme la liste : elle se
         // défait en tête (amendement 2026-12-03, lot 7 case S2).
         #[cfg(all(feature = "lymaille", feature = "embedding"))]
@@ -884,7 +900,7 @@ mod tests {
         // Sous `lymaille` en plus (amendement 2026-12-03, lot 7 case S2), la vectorisation des
         // Memory ferme la liste, en toute fin après celle des flux.
         let attendu = if cfg!(feature = "lymaille") {
-            "m20261204_000001_add_lymaille_memory_embedding"
+            "m20261205_000001_lymaille_toolset_draft_jsonb"
         } else {
             "m20261130_000001_add_feed_entry_embedding"
         };
@@ -946,7 +962,7 @@ mod tests {
             "up est un no-op sur SQLite : aucune colonne d'embedding n'est posée"
         );
         let ferme = if cfg!(feature = "lymaille") {
-            "m20261204_000001_add_lymaille_memory_embedding"
+            "m20261205_000001_lymaille_toolset_draft_jsonb"
         } else {
             "m20261130_000001_add_feed_entry_embedding"
         };
@@ -958,7 +974,11 @@ mod tests {
         #[cfg(feature = "lymaille")]
         Migrator::down(&db, Some(1))
             .await
-            .expect("down Some(1) défait d'abord la vectorisation des Memory, en tête sous lymaille");
+            .expect("down Some(1) défait d'abord la migration des brouillons jsonb, en tête sous lymaille");
+        #[cfg(feature = "lymaille")]
+        Migrator::down(&db, Some(1))
+            .await
+            .expect("down Some(1) défait ensuite la vectorisation des Memory, sous lymaille");
         Migrator::down(&db, Some(1))
             .await
             .expect("down Some(1) défait la migration de vectorisation en tête");
@@ -1000,8 +1020,8 @@ mod tests {
                 .await
                 .expect("has_column probe succeeds")
         }
-        let expected_last = if cfg!(all(feature = "lymaille", feature = "embedding")) {
-            "m20261204_000001_add_lymaille_memory_embedding"
+        let expected_last = if cfg!(feature = "lymaille") {
+            "m20261205_000001_lymaille_toolset_draft_jsonb"
         } else if cfg!(all(feature = "feeds", feature = "embedding")) {
             // Sous `feeds` **et** `embedding`, la migration de vectorisation des entrées de flux
             // ferme le tracking, ajoutée en toute fin de liste après celle des flux (amendement
@@ -1032,6 +1052,10 @@ mod tests {
              liste qui ferme le tracking"
         );
         let queueued: Vec<(&str, Option<&str>)> = vec![
+            // Sous `lymaille`, la migration des brouillons jsonb ferme la liste (amendement 2026-12-04,
+            // lot 7 case Q1) et se défait en tête. Sa sonde de table est `None` : no-op hors PostgreSQL.
+            #[cfg(feature = "lymaille")]
+            ("m20261205_000001_lymaille_toolset_draft_jsonb", None),
             // Sous `lymaille` **et** `embedding`, la vectorisation des Memory ferme la liste
             // (amendement 2026-12-03, lot 7 case S2) et se défait en tête. Sa sonde de table est
             // `None` : hors PostgreSQL le `down` est un no-op.
@@ -1082,10 +1106,10 @@ mod tests {
             } else {
                 // Cran de vectorisation : no-op hors PostgreSQL, il laisse en place la table
                 // qu'il vectorise (celle des Memory, ou celle des entrées de flux).
-                let vectorisee = if stem == "m20261204_000001_add_lymaille_memory_embedding" {
-                    "miryad_lymaille_memories"
-                } else {
-                    "miryad_feeds_entries"
+                let vectorisee = match stem {
+                    "m20261204_000001_add_lymaille_memory_embedding" => "miryad_lymaille_memories",
+                    "m20261205_000001_lymaille_toolset_draft_jsonb" => "miryad_lymaille_toolsets",
+                    _ => "miryad_feeds_entries",
                 };
                 assert!(
                     has_table(manager, vectorisee).await,
@@ -1141,10 +1165,17 @@ mod tests {
         #[cfg(not(any(feature = "dashboards", feature = "events", feature = "triggers")))]
         assert_eq!(
             dedicated_versions(&db).await.last().map(String::as_str),
-            Some("m20261122_000001_lymaille_toolset_provenance"),
-            "la cinquième migration du module (provenance des toolsets, migration lymaille 0.4.0 \
-             du 2026-11-22) est la dernière entrée du tracking"
+            Some("m20261205_000001_lymaille_toolset_draft_jsonb"),
+            "la migration des brouillons jsonb (amendement 2026-12-04, lot 7 case Q1) est la dernière \
+             entrée du tracking, au-dessus de la provenance des toolsets"
         );
+        // Sous `lymaille`, la migration des brouillons se défait en tête (no-op hors PostgreSQL) : la
+        // provenance des toolsets, migration lymaille 0.4.0 du 2026-11-22, redevient la dernière entrée.
+        // Sous `dashboards`, `events` ou `triggers`, `undo_module_tails` la défait en tête de sa file.
+        #[cfg(not(any(feature = "dashboards", feature = "events", feature = "triggers")))]
+        Migrator::down(&db, Some(1))
+            .await
+            .expect("down Some(1) défait d'abord la migration des brouillons jsonb");
         #[cfg(all(
             feature = "lymaille",
             any(feature = "dashboards", feature = "events", feature = "triggers")
@@ -1228,12 +1259,18 @@ mod tests {
                 .expect("has_table probe succeeds"),
             "la table miryad_dashboards existe après up"
         );
-        #[cfg(not(feature = "events"))]
+        #[cfg(all(not(feature = "events"), not(feature = "lymaille")))]
         assert_eq!(
             dedicated_versions(&db).await.last().map(String::as_str),
             Some("m20261124_000001_create_dashboards"),
             "la migration du module dashboards est la dernière entrée du tracking"
         );
+        // Sous `lymaille`, la migration des brouillons jsonb ferme la liste (amendement 2026-12-04,
+        // lot 7 case Q1) : elle se défait en tête, no-op hors PostgreSQL.
+        #[cfg(feature = "lymaille")]
+        Migrator::down(&db, Some(1))
+            .await
+            .expect("down Some(1) défait d'abord la migration des brouillons jsonb, en tête sous lymaille");
         // Sous `lymaille` et `embedding`, la vectorisation des Memory ferme la liste : elle se
         // défait en tête (amendement 2026-12-03, lot 7 case S2).
         #[cfg(all(feature = "lymaille", feature = "embedding"))]
