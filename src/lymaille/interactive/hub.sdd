@@ -55,6 +55,9 @@ Must:
 
   Limite connue (arbitré par Sébastien le 2026-11-16, préexistante à #81, suivie par l'issue #91) : Course `slot()`/evict : un `subscribe` dont le clone du canal précède une purge peut s'ancrer sur un canal déjà retiré de la carte ; l'abonné ne reçoit alors rien tant qu'il ne se réabonne pas. Non reproduite, non aggravée par la purge de `cursor_since` ; pas de case de code tant qu'elle n'est pas reproduite.
 
+  **Amendement du 2026-12-04 (lot 7, case Q5)** : après la diffusion d'un lot de la tâche d'écriture (journalisé ou non), une trace
+    `tracing::debug!` « lymaille hub: journal batch delivered », portant le nombre d'événements du lot et jamais leur contenu — seule
+    condition observable de fin de diffusion pour les tests, sur le modèle des traces `debug` du relais.
 Must not:
   Bloquer ou paniquer dans `emit` ; retenir des événements sans abonné ; mélanger les événements de deux sessions ; enrichir un événement ; interpréter le `payload` d'un événement `Host`.
   (amendement #81) Relayer un message reçu du relais ; attendre le relais ou le journal dans `emit` ; relayer ou journaliser l'audit, un secret ou un jeton ; diffuser dans le désordre (hors file du journal pleine, limite arbitrée le 2026-11-16 : voir Tasks) à une même session ; servir un événement dont le curseur est ≤ au dernier déjà servi à ce même abonné.
@@ -145,6 +148,18 @@ Tasks:
     Le comportement vérifié par chaque test ne change pas ; production intacte. Preuve : inventaire des attentes de ./hub.rs classées par
     famille, joint au rapport ; trois passages complets `--include-ignored lymaille::` sous le banc sans échec, après la case
     ../../test_pg.sdd Q4 ; les mutations historiques des tests touchés (celles de leurs lignes « Validé ») restent rouges.
+    **Amendement du 2026-12-04 (validation de Q5 en échec, arbitrage du développeur principal)** :
+    a. **Fuite de traces entre tests** : `tracing-core` fige pour tout le processus l'intérêt d'un point de trace sur le répartiteur du
+      premier thread qui le traverse quand un seul répartiteur vit ; un test passé par un point de trace avant d'installer sa capture le
+      rend muet pour la suite (`un_curseur_arrive…` échoue déjà 5/5 en paire avec `un_abonne_tardif…`, HEAD compris). Un helper de capture
+      commun aux tests de ./hub.rs enregistre une fois pour toutes un second répartiteur permanent, de sorte que l'intérêt reste combiné ;
+      tous les tests de ./hub.rs qui capturent des traces passent par lui. Preuve : la paire ci-dessus 20/20, et chaque test converti en
+      paire avec `un_abonne_tardif…` 20/20.
+    b. **`journal_settled`** (oublié de l'inventaire) : nombre fixe d'essais remplacé par l'échéance de la famille 1 ; son `sleep(50 ms)`
+      remplacé par l'attente de la trace « journal batch delivered » (Must ci-dessus, seule modification de production de la case).
+    c. L'attente « relay cursor » qui ne fait rien après la relecture de `un_abonne_tardif…` est retirée ; les commentaires périmés
+      (`wait_until` « 500 ms max ») sont corrigés. Les bornes `elapsed < 5 s` (des `emit` synchrones, marge ≥ 30×) restent.
+    d. Les passages locaux sous le banc se font avec `--test-threads=8` (le banc local est limité à 768 Mi).
 Done when:
   Les `Scenario` sont verts sous `lymaille` ; la spec est relue et approuvée avant ./hub.rs.
 

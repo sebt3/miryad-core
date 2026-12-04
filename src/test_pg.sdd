@@ -36,7 +36,7 @@ Must:
     processus, ci-dessous), puis crée et rend un schéma neuf nommé `t_<secondes Unix, 10 chiffres décimaux>_<8 hex minuscules aléatoires>`. Le
     `search_path` reste posé par l'appelant, comme aujourd'hui.
   Purge, **une seule fois par processus de test** (premier appel ; un `OnceCell` asynchrone, les appels concurrents l'attendent) :
-    `DROP SCHEMA … CASCADE` de chaque schéma dont le nom suit le format ci-dessus et dont l'horodatage a **plus d'une heure**, un schéma
+    `DROP SCHEMA … CASCADE` de chaque schéma dont le nom suit le format ci-dessus et dont l'horodatage a **plus de quinze minutes** (amendement du 2026-12-04 : une heure laissait plus de 1 000 schémas récents saturer le banc ; un passage complet dure une à deux minutes), un schéma
     par requête. Les schémas d'une exécution en cours, plus récents, ne sont jamais touchés.
   Un schéma au format historique `t_<16 hex minuscules>` (sans horodatage) est purgé aussi : plus aucun site ne le crée. La reconnaissance
     des deux formats n'accepte que les chiffres et `a`-`f` minuscules.
@@ -74,6 +74,9 @@ Tasks:
     test pur ou par un faux listage, **jamais** contre le banc.
 
     Validé le 2026-12-04 (validator, Claude Sonnet, quatre passes — deux FAIL sur les tests, un FAIL sur le garde-fou d'extractibilité de Matrix, corrigés par deux amendements) : formats horodaté et historique en hex minuscule ; purge unique par processus (`OnceCell`, purges réellement comptées) ; seuil strict d'une heure ; `DROP SCHEMA … CASCADE` ; défense en profondeur (listage `LIKE 't\_%'`, exclusions en dur `public`/`information_schema`/`pg_*` avant le format, via `perime_avec` injectable) prouvée par tests purs, mutations rouges sans banc ; purge injectable (`fresh_schema_avec`) ; traces d'échec capturées, en `WARN`, sans l'URL réelle (retrait, fuite, `info!` rouges ; la dernière rejouée par la session principale) ; Matrix et trois tests d'intégration au format local horodaté ; batterie verte (fmt, clippy quatre profils, `cargo hack` 18, `cargo test` complet bibliothèque et intégration, `specdd lint`). Incident pendant la validation : une mutation « format ignoré » jouée contre le banc a supprimé `public` et `vector`, restaurés par le validator ; aucune mutation de filtre n'a plus été jouée contre le banc.
+  [ ] Lot 7, case Q4b (2026-12-04, arbitrage du développeur principal après un second OOM du banc) : seuil de péremption ramené à quinze
+    minutes (`STALE_AFTER_SECS = 900`) ; tests de seuil alignés (exactement quinze minutes : épargné ; une seconde de plus : périmé) ;
+    mutation « seuil d'une heure » rouge, en test pur, jamais contre le banc.
 Done when:
   Les `Scenario` sont verts sous le banc ; les dix sites passent par `fresh_schema` ; le banc et les suites `--include-ignored` qui créent
     des schémas restent verts.
