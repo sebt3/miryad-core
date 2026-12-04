@@ -74,9 +74,10 @@ Tasks:
     test pur ou par un faux listage, **jamais** contre le banc.
 
     Validé le 2026-12-04 (validator, Claude Sonnet, quatre passes — deux FAIL sur les tests, un FAIL sur le garde-fou d'extractibilité de Matrix, corrigés par deux amendements) : formats horodaté et historique en hex minuscule ; purge unique par processus (`OnceCell`, purges réellement comptées) ; seuil strict d'une heure ; `DROP SCHEMA … CASCADE` ; défense en profondeur (listage `LIKE 't\_%'`, exclusions en dur `public`/`information_schema`/`pg_*` avant le format, via `perime_avec` injectable) prouvée par tests purs, mutations rouges sans banc ; purge injectable (`fresh_schema_avec`) ; traces d'échec capturées, en `WARN`, sans l'URL réelle (retrait, fuite, `info!` rouges ; la dernière rejouée par la session principale) ; Matrix et trois tests d'intégration au format local horodaté ; batterie verte (fmt, clippy quatre profils, `cargo hack` 18, `cargo test` complet bibliothèque et intégration, `specdd lint`). Incident pendant la validation : une mutation « format ignoré » jouée contre le banc a supprimé `public` et `vector`, restaurés par le validator ; aucune mutation de filtre n'a plus été jouée contre le banc.
-  [ ] Lot 7, case Q4b (2026-12-04, arbitrage du développeur principal après un second OOM du banc) : seuil de péremption ramené à quinze
+  [x] Lot 7, case Q4b (2026-12-04, arbitrage du développeur principal après un second OOM du banc) : seuil de péremption ramené à quinze
     minutes (`STALE_AFTER_SECS = 900`) ; tests de seuil alignés (exactement quinze minutes : épargné ; une seconde de plus : périmé) ;
     mutation « seuil d'une heure » rouge, en test pur, jamais contre le banc.
+    Validé le 2026-12-04 (validator, Claude Sonnet) : seuil de péremption à 900 s, borne stricte (900 épargné, 901 périmé), constante épinglée par le test ; cinq commentaires de doc seuls modifiés hors `test_pg.rs` ; mutation « seuil d'une heure » rouge en test pur sans banc ; fmt, clippy quatre profils et `specdd lint` verts ; `cargo test` vert en socle et défaut (l'échec vanyline/complet relevait de Q5, en cours).
 Done when:
   Les `Scenario` sont verts sous le banc ; les dix sites passent par `fresh_schema` ; le banc et les suites `--include-ignored` qui créent
     des schémas restent verts.

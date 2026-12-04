@@ -38,7 +38,7 @@ const PG_URL_VAR: &str = "MIRYAD_TEST_PG_URL";
 /// La virgule est sans espace : `sea-orm` 2.0.4 découpe sur la virgule et cite chaque nom tel
 /// quel (`SET search_path = "<schéma>","public"`, source `src/driver/sqlx_postgres.rs:98-115`).
 ///
-/// Les schémas sont purgés après une heure (`crate::test_pg`) : la base de test est jetable. Aucun message d'échec ne contient
+/// Les schémas sont purgés après quinze minutes (`crate::test_pg`) : la base de test est jetable. Aucun message d'échec ne contient
 /// l'URL — l'`DbErr` d'origine est épuré, pas affiché tel quel.
 ///
 /// # Panics

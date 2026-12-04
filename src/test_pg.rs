@@ -11,9 +11,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, DbErr, Statement};
 use tokio::sync::OnceCell;
 
-/// Âge (secondes) au-delà duquel un schéma horodaté est périmé. Le seuil d'une heure protège les schémas
-/// d'une exécution de test en cours.
-pub(crate) const STALE_AFTER_SECS: u64 = 3_600;
+/// Âge (secondes) au-delà duquel un schéma horodaté est périmé : quinze minutes. Le seuil protège les schémas
+/// d'une exécution de test en cours, bien au-delà de sa durée.
+pub(crate) const STALE_AFTER_SECS: u64 = 900;
 
 /// Longueur d'un nom historique : `t_` puis 16 hex minuscules.
 const HISTORIQUE_LEN: usize = 2 + 16;
@@ -369,14 +369,15 @@ mod tests {
     }
 
     #[test]
-    fn le_seuil_dune_heure_est_strict() {
+    fn le_seuil_de_quinze_minutes_est_strict() {
+        assert_eq!(STALE_AFTER_SECS, 900, "le seuil est de quinze minutes");
         assert!(
             !perime(&horodate_a(STALE_AFTER_SECS), MAINTENANT),
-            "exactement une heure : épargné"
+            "exactement quinze minutes : épargné"
         );
         assert!(
             perime(&horodate_a(STALE_AFTER_SECS + 1), MAINTENANT),
-            "une heure et une seconde : périmé"
+            "quinze minutes et une seconde : périmé"
         );
         assert!(!perime(&horodate_a(120), MAINTENANT), "deux minutes : épargné");
         assert!(!perime(&horodate_a(0), MAINTENANT), "maintenant : épargné");

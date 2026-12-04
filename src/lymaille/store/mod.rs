@@ -274,7 +274,7 @@ pub(crate) mod test_support {
     /// Crée un schéma `t_<10 chiffres>_<8 hex>` via une connexion d'amorçage, puis rend un pool dont le
     /// `search_path` est ce schéma **puis `public`** (case V1, `/src/feeds/vector_migration.sdd` :
     /// sans `public`, le type `vector` de l'extension `pgvector` du banc est introuvable). La
-    /// base de test est jetable : les schémas sont purgés après une heure (`crate::test_pg`).
+    /// base de test est jetable : les schémas sont purgés après quinze minutes (`crate::test_pg`).
     async fn pg_schema_db(url: String, une_connexion: bool) -> DatabaseConnection {
         let scrub = |what: &str, err: sea_orm::DbErr| -> String {
             format!(

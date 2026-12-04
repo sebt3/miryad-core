@@ -41,7 +41,7 @@ pub(crate) async fn test_db() -> DatabaseConnection {
 }
 
 /// Crée un schéma `t_<10 chiffres>_<8 hex>` (horodaté, purgé par la purge commune des schémas de
-/// test après une heure) via une connexion d'amorçage, puis rend un pool dont le `search_path` est
+/// test après quinze minutes) via une connexion d'amorçage, puis rend un pool dont le `search_path` est
 /// ce schéma **puis `public`**. Le nommage est local : le store Matrix n'importe rien hors de
 /// `crate::matrix::store` (garde-fou d'extractibilité).
 async fn pg_schema_db(url: String) -> DatabaseConnection {

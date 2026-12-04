@@ -171,7 +171,7 @@ mod tests {
     }
 
     /// Base neuve d'un test : un schéma `t_<10 chiffres>_<8 hex>` créé via une connexion d'amorçage,
-    /// puis un pool dont le `search_path` est ce schéma. Les schémas sont purgés après une heure (`crate::test_pg`) : la
+    /// puis un pool dont le `search_path` est ce schéma. Les schémas sont purgés après quinze minutes (`crate::test_pg`) : la
     /// base de test est jetable.
     async fn pg_schema_db() -> DatabaseConnection {
         let url = pg_url().expect("MIRYAD_TEST_PG_URL posée pour ce test");
