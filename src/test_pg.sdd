@@ -58,7 +58,7 @@ Raises:
   `DbErr` à la création du schéma neuf (la purge n'en lève pas).
 
 Depends on:
-  @sea_orm, @tokio.
+  @sea_orm, @tokio, @rand (nom aléatoire ; présent sous `db`).
 
 Tasks:
   [ ] Lot 7, case Q4 (après la recréation du banc du 2026-12-04, avant ../.github/workflows/workflows.sdd Q3) : tests d'abord, sous le
