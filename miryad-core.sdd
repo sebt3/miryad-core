@@ -453,8 +453,8 @@ Tasks:
         `OI-17`, `OI-18` soldés.)
   [ ] Lot 7, `memoire-semantique`, recherche (second lot, DSD arbitré le 2026-12-03 : `DEC-3` précisé, `OI-11` soldé, `OI-12`) — avant la tâche R,
     une case à la fois, un commit par case, banc PostgreSQL pour les cases qui le demandent : S1 [x] ./src/embedding/reconcile.sdd
-    (`reconcile_scope`) · S2 [x] ./src/lymaille/store/vector_migration.sdd · S3 [x] ./src/lymaille/store/vector.sdd · S4a [ ] ./src/embedding/search.sdd (voie vectorielle
-    seule, ajoutée le 2026-12-03 à la case S4) · S4 [ ], S5 [ ]
+    (`reconcile_scope`) · S2 [x] ./src/lymaille/store/vector_migration.sdd · S3 [x] ./src/lymaille/store/vector.sdd · S4a [x] ./src/embedding/search.sdd (voie vectorielle
+    seule, ajoutée le 2026-12-03 à la case S4) · S4 [x], S5 [ ]
     ./src/lymaille/semantic.sdd · S6 [ ] ./src/lymaille/natives.sdd · S7 [ ] ./src/lymaille/interactive/assemble.sdd (avec le sous-agent) ·
     S9 [ ] `CHANGELOG.md` (recherche sémantique des Memory et des skills, migration, champ `embedding` des dépendances d'assemblage ; limite :
     les données d'un utilisateur qui disparaît ne sont pas retirées, `OI-10`, dette assumée le 2026-12-03 — pas de case S8). Clôture : batterie de lot et banc.

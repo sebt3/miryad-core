@@ -53,8 +53,9 @@ Depends on:
   /src/embedding/search.sdd, /src/embedding/reconcile.sdd, ./store/vector.sdd, `lymaille`, `vynil_core`.
 
 Tasks:
-  [ ] Lot 7, case S4 (après /src/embedding/search.sdd S4a) : tests d'abord (`Scenario` « la recherche reste dans sa portée », « une Memory écrite est trouvée aussitôt », « un
+  [x] Lot 7, case S4 (après /src/embedding/search.sdd S4a) : tests d'abord (`Scenario` « la recherche reste dans sa portée », « une Memory écrite est trouvée aussitôt », « un
     fournisseur en panne échoue sans repli » ; banc PostgreSQL, `banc_pg`), puis `MemoryIndex`.
+    Validé le 2026-12-04 (validator, Claude Sonnet) : portée identique pour la réconciliation, la recherche et la relecture ; score 1 − d/2 ; None → SEARCH_UNAVAILABLE ; aucune trace porteuse de contenu ; block_on vérifié depuis un runtime multi_thread ; mutations portée, réconciliation, None→vide et score rouges ; relecture sans portée équivalente (vector_id UNIQUE) ; test ajouté « une panne de réconciliation n'empêche pas la recherche » (Must), mutation correspondante rouge ; banc lymaille::semantic 4/4 ; batterie de case verte.
   [ ] Lot 7, case S5 : tests d'abord (`Scenario` « les skills se cherchent par le sens », « le cache évite de revectoriser » ; fournisseur de test,
     sans base), puis `SkillIndex`. Après S4.
 

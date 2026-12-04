@@ -118,6 +118,11 @@ pub mod secret;
 /// `ScriptRunner`, `ScriptLimits` (amendement 2026-11-11, DSD `scripts-hote`, de ./mod.sdd).
 pub mod script_runner;
 
+/// Index sémantiques des Memory (`src/lymaille/semantic.sdd`, feature `embedding`) : les
+/// implémentations du port `SemanticSearch` posées sur les niveaux de mémoire.
+#[cfg(feature = "embedding")]
+pub(crate) mod semantic;
+
 /// Stores SeaORM des traits hôte de `lymaille` : huit stores liés à un `subject`, fabriqués par
 /// `LymailleStores` (`src/lymaille/store/mod.sdd`).
 pub mod store;

@@ -363,20 +363,21 @@ where
     modeles.get(&cle).cloned()
 }
 
-/// Le moteur commun, borné par `condition` (`./search.sdd`, `Exposes`) : la voie vectorielle,
-/// puis le repli. `I` est le type de la clé de la cible (`i32` ou `i64`).
-pub(crate) async fn search_ids<E: EntityTrait, I>(
+/// Voie vectorielle seule (`./search.sdd`, `voie_vectorielle`, S4a) : vectorisation sous
+/// échéance puis une requête. Rend `Ok(Err(catégorie))` là où la recherche replie (fournisseur
+/// absent, en erreur, hors délai, vecteur refusé) sans rien exécuter d'autre que la
+/// vectorisation. `I` est le type de la clé de la cible (`i32` ou `i64`).
+async fn voie_vectorielle<I>(
     service: &EmbeddingService,
     target: &dyn Target,
     condition: Condition,
     params: &ValidParams,
-) -> Result<SearchResults<I>, EmbeddingFailure>
+) -> Result<Result<Vec<SearchHit<I>>, &'static str>, EmbeddingFailure>
 where
     I: TryGetable + Clone,
 {
-    let _ = core::marker::PhantomData::<E>;
     let Some(fournisseur) = service.provider() else {
-        return repli_par_mot_cle::<I>(service, target, "fournisseur_absent", condition, params, None).await;
+        return Ok(Err("fournisseur_absent"));
     };
     let modele = fournisseur.model_id().to_string();
     let dimensions = i32::try_from(fournisseur.dimensions())
@@ -398,22 +399,9 @@ where
     };
     let vecteur = match vecteur {
         Ok(vecteur) => vecteur,
-        Err(categorie) => {
-            return repli_par_mot_cle(
-                service,
-                target,
-                categorie,
-                condition,
-                params,
-                Some((&modele, dimensions)),
-            )
-            .await;
-        }
+        Err(categorie) => return Ok(Err(categorie)),
     };
     let db = service.db();
-    // Le compte « à traiter » porte la même condition d'accès que la recherche : elle est
-    // clonée avant que la voie vectorielle ne la consomme.
-    let condition_compte = condition.clone();
     let table = Alias::new(target.table());
     // Le nom de la clé vient de la déclaration validée au montage (`./target.sdd`) : Aliases
     // portés, jamais un nom d'appelant non contrôlé.
@@ -455,7 +443,80 @@ where
         let distance: Option<f64> = ligne.try_get("", "distance").map_err(EmbeddingFailure::Db)?;
         items.push(SearchHit { item: cle, distance });
     }
-    let not_up_to_date = compter_a_traiter(db, target, condition_compte, Some((&modele, dimensions))).await?;
+    Ok(Ok(items))
+}
+
+/// Le modèle et la dimension du fournisseur courant, pour le compte et le repli ; `None` sans
+/// fournisseur. Une dimension hors `i32` est une erreur de configuration.
+fn fournisseur_courant(service: &EmbeddingService) -> Result<Option<(String, i32)>, EmbeddingFailure> {
+    let Some(fournisseur) = service.provider() else {
+        return Ok(None);
+    };
+    let dimensions = i32::try_from(fournisseur.dimensions())
+        .map_err(|_| EmbeddingFailure::Invalid(EmbeddingError::InvalidConfig("dimensions")))?;
+    Ok(Some((fournisseur.model_id().to_string(), dimensions)))
+}
+
+/// Voie vectorielle seule (`./search.sdd`, `vector_ids`, S4a) : `None` là où la recherche
+/// replie, sans aucun repli. Une ligne de la voie vectorielle porte toujours sa distance (le
+/// garde `vector_dims` du `CASE` exclut les autres), d'où le `filter_map`.
+#[cfg_attr(not(feature = "lymaille"), allow(dead_code))] // ../lymaille/semantic.sdd, case S4 : consommateur `MemoryIndex`, sous `lymaille`.
+pub(crate) async fn vector_ids<I>(
+    service: &EmbeddingService,
+    target: &dyn Target,
+    condition: Condition,
+    params: &ValidParams,
+) -> Result<Option<Vec<(I, f64)>>, EmbeddingFailure>
+where
+    I: TryGetable + Clone,
+{
+    match voie_vectorielle::<I>(service, target, condition, params).await? {
+        Ok(items) => Ok(Some(
+            items
+                .into_iter()
+                .filter_map(|hit| hit.distance.map(|distance| (hit.item, distance)))
+                .collect(),
+        )),
+        Err(_categorie) => Ok(None),
+    }
+}
+
+/// Le moteur commun, borné par `condition` (`./search.sdd`, `Exposes`) : la voie vectorielle
+/// (`voie_vectorielle`), puis, sur repli, le repli par mot-clé. `I` est le type de la clé de la
+/// cible (`i32` ou `i64`).
+pub(crate) async fn search_ids<E: EntityTrait, I>(
+    service: &EmbeddingService,
+    target: &dyn Target,
+    condition: Condition,
+    params: &ValidParams,
+) -> Result<SearchResults<I>, EmbeddingFailure>
+where
+    I: TryGetable + Clone,
+{
+    let _ = core::marker::PhantomData::<E>;
+    let fournisseur = fournisseur_courant(service)?;
+    let fournisseur_repli = fournisseur
+        .as_ref()
+        .map(|(modele, dimensions)| (modele.as_str(), *dimensions));
+    // Le compte « à traiter » porte la même condition d'accès que la recherche : clonée avant
+    // que la voie vectorielle ne la consomme.
+    let condition_repli = condition.clone();
+    let condition_compte = condition.clone();
+    let items = match voie_vectorielle::<I>(service, target, condition, params).await? {
+        Ok(items) => items,
+        Err(categorie) => {
+            return repli_par_mot_cle(
+                service,
+                target,
+                categorie,
+                condition_repli,
+                params,
+                fournisseur_repli,
+            )
+            .await;
+        }
+    };
+    let not_up_to_date = compter_a_traiter(service.db(), target, condition_compte, fournisseur_repli).await?;
     Ok(SearchResults {
         items,
         degraded: false,
@@ -472,6 +533,7 @@ mod tests {
     use super::search;
     use super::search_ids;
     use super::validate;
+    use super::vector_ids;
     use crate::auth::principal::AuthPrincipal;
     use crate::auth::principal::PrincipalSource;
     use crate::embedding::config::EmbeddingService;
@@ -869,6 +931,54 @@ mod tests {
         );
     }
 
+    /// Scenario « la voie vectorielle seule ne replie jamais » (`./search.sdd`, S4a) : sans
+    /// fournisseur, puis avec un fournisseur en panne, `vector_ids` rend `None` et le journal de
+    /// la base reste vide — aucune requête de repli.
+    #[tokio::test]
+    async fn scenario_la_voie_vectorielle_seule_ne_replie_jamais() {
+        let cible = ResourceTarget::<notes::Entity>::new().expect("la cible de la ressource se construit");
+        let valide = validate(SearchParams {
+            query: "canard".to_string(),
+            limit: None,
+            max_distance: None,
+        })
+        .expect("des parametres valides");
+
+        let db = MockDatabase::new(DbBackend::Postgres).into_connection();
+        let temoin = db.clone();
+        let service = EmbeddingService::new(db).expect("la base PostgreSQL fictive se monte");
+        let rendu = vector_ids::<i32>(&service, &cible, Condition::all(), &valide)
+            .await
+            .expect("sans fournisseur, la voie rend None sans erreur");
+        assert!(
+            rendu.is_none(),
+            "sans fournisseur, la voie vectorielle seule rend None"
+        );
+        assert!(
+            temoin.into_transaction_log().is_empty(),
+            "sans fournisseur, aucune requête"
+        );
+
+        let db = MockDatabase::new(DbBackend::Postgres).into_connection();
+        let temoin = db.clone();
+        let fournisseur = Arc::new(ScriptedProvider::nouveau("m1", 4).en_panne(ProviderError::Unavailable));
+        let service = EmbeddingService::new(db)
+            .expect("la base PostgreSQL fictive se monte")
+            .with_provider(fournisseur)
+            .expect("le fournisseur se monte");
+        let rendu = vector_ids::<i32>(&service, &cible, Condition::all(), &valide)
+            .await
+            .expect("fournisseur en panne, la voie rend None sans erreur");
+        assert!(
+            rendu.is_none(),
+            "fournisseur en panne, la voie vectorielle seule rend None"
+        );
+        assert!(
+            temoin.into_transaction_log().is_empty(),
+            "fournisseur en panne, aucune requête de repli"
+        );
+    }
+
     /// Tests exigeant PostgreSQL + pgvector : convention de `./test_support.sdd`, banc
     /// `MIRYAD_TEST_PG_URL=… cargo test --all-features -- --ignored banc_pg`.
     mod banc_pg {
@@ -879,6 +989,9 @@ mod tests {
         use super::owned;
         use super::principal;
         use super::search;
+        use super::search_ids;
+        use super::validate;
+        use super::vector_ids;
         use crate::embedding::config::EmbeddingLimits;
         use crate::embedding::config::EmbeddingService;
         use crate::embedding::error::EmbeddingError;
@@ -886,11 +999,13 @@ mod tests {
         use crate::embedding::migration::add_embedding_columns;
         use crate::embedding::provider::ProviderError;
         use crate::embedding::reconcile::reconcile;
+        use crate::embedding::target::ResourceTarget;
         use crate::embedding::test_support::ScriptedProvider;
         use crate::embedding::test_support::pg_db;
         use crate::migration::Migrator;
         use crate::users::resolve_user;
         use crate::users::sync_group_memberships;
+        use sea_orm::Condition;
         use sea_orm::ConnectionTrait;
         use sea_orm::DatabaseConnection;
         use sea_orm_migration::MigratorTrait;
@@ -935,6 +1050,65 @@ mod tests {
         /// Les clés rendues, dans l'ordre.
         fn cles<T: Clone>(resultats: &[SearchHit<T>], cle: impl Fn(&T) -> i32) -> Vec<i32> {
             resultats.iter().map(|hit| cle(&hit.item)).collect()
+        }
+
+        /// Scenario « la voie vectorielle seule ne replie jamais », sous le banc : `vector_ids`
+        /// rend `None` sans fournisseur et avec un fournisseur en panne, alors que `search_ids`
+        /// sur la même entrée rend toujours le repli `degraded`, la ligne au mot trouvée.
+        #[tokio::test]
+        #[ignore = "exige PostgreSQL (MIRYAD_TEST_PG_URL)"]
+        async fn scenario_la_voie_vectorielle_seule_ne_replie_jamais_sous_le_banc() {
+            let db = base_recherche().await;
+            inserer(&db, 1, "canard sauvage").await;
+            let cible =
+                ResourceTarget::<notes::Entity>::new().expect("la cible de la ressource se construit");
+            let valide = validate(SearchParams {
+                query: "canard".to_string(),
+                limit: None,
+                max_distance: None,
+            })
+            .expect("des parametres valides");
+
+            let sans_fournisseur = EmbeddingService::new(db.clone())
+                .expect("la base PostgreSQL se monte")
+                .register::<notes::Entity>()
+                .expect("la table s'enregistre");
+            let vectoriel = vector_ids::<i32>(&sans_fournisseur, &cible, Condition::all(), &valide)
+                .await
+                .expect("sans fournisseur, la voie rend None sans erreur");
+            assert!(
+                vectoriel.is_none(),
+                "sans fournisseur, la voie vectorielle seule rend None"
+            );
+            let rendu =
+                search_ids::<notes::Entity, i32>(&sans_fournisseur, &cible, Condition::all(), &valide)
+                    .await
+                    .expect("sans fournisseur, le repli est une recherche réussie");
+            assert!(rendu.degraded, "sans fournisseur, search_ids replie");
+            assert_eq!(
+                cles(&rendu.items, |cle| *cle),
+                vec![1],
+                "le repli rend la ligne au mot"
+            );
+
+            let en_panne = Arc::new(ScriptedProvider::nouveau("m1", 4).en_panne(ProviderError::Unavailable));
+            let panne = service_notes(&db, en_panne);
+            let vectoriel = vector_ids::<i32>(&panne, &cible, Condition::all(), &valide)
+                .await
+                .expect("fournisseur en panne, la voie rend None sans erreur");
+            assert!(
+                vectoriel.is_none(),
+                "fournisseur en panne, la voie vectorielle seule rend None"
+            );
+            let rendu = search_ids::<notes::Entity, i32>(&panne, &cible, Condition::all(), &valide)
+                .await
+                .expect("fournisseur en panne, le repli est une recherche réussie");
+            assert!(rendu.degraded, "fournisseur en panne, search_ids replie");
+            assert_eq!(
+                cles(&rendu.items, |cle| *cle),
+                vec![1],
+                "le repli rend la ligne au mot"
+            );
         }
 
         /// Scenario « les plus proches d'abord, bornés » : soixante lignes vectorisées sous
