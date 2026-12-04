@@ -21,6 +21,11 @@ Can modify:
     pas** `crate::test_pg` — le garde-fou d'extractibilité de ./matrix/store/mod.sdd interdit tout `crate::` hors du store Matrix
     (`tests/matrix_store_isolation.rs`). Il garde son propre nommage, au **format horodaté** ci-dessous (ligne de nommage et commentaire de
     doc seulement), pour que la purge commune le reconnaisse et le nettoie.
+  **Second amendement du 2026-12-04 (seconde validation en échec : une mutation du filtre de format rejouée sur le banc a supprimé `public`
+    et l'extension `vector`)** : mêmes règles que Matrix — nommage local au format horodaté, ligne de nommage seulement — pour les trois tests
+    d'intégration qui ne peuvent pas atteindre `crate::test_pg` : /tests/events_config.rs, /tests/events_dispatch.rs,
+    /tests/workflow_restate.rs. Les commentaires qui renvoient encore au « pattern `src/matrix/store/test_support.rs` » dans
+    ./dashboards/migration.rs, ./dashboards/resolve.rs et ./events/migration.rs renvoient à ce fichier.
 
 References:
   /dsd/miryad-core.md — `DEC-4` (PostgreSQL seul moteur), `OI-2` ; ./embedding/test_support.sdd (`pg_db`) ; ./lymaille/store/mod.sdd
@@ -37,7 +42,13 @@ Must:
     des deux formats n'accepte que les chiffres et `a`-`f` minuscules.
   Une purge en échec (droit refusé, schéma disparu entre-temps, verrou) n'échoue pas le test : elle est tracée en `tracing::warn!` sans
     l'URL du banc, et la création du schéma neuf a lieu quand même.
-  Aucun nom de schéma hors de ces deux formats n'est jamais supprimé (en particulier `public`).
+  Aucun nom de schéma hors de ces deux formats n'est jamais supprimé (en particulier `public`). **Défense en profondeur** (second
+    amendement du 2026-12-04) : la requête de listage ne rend que les noms `LIKE 't\_%'` ; puis, avant tout filtre de format, le code écarte
+    en dur `public`, `information_schema` et tout nom en `pg_` ; un défaut du filtre de format ne peut donc jamais atteindre ces schémas.
+  `pub(crate) async fn fresh_schema_avec(boot, purge)` — la purge injectable ; `fresh_schema` lui délègue avec la purge réelle. Un échec de
+    la purge injectée est tracé et n'empêche pas la création.
+  La reconnaissance des noms (format, horodatage, péremption) est une fonction pure, testée **sans base** ; toute mutation de ce filtre se
+    prouve sur ces tests purs, jamais contre le banc.
 
 Must not:
   Afficher l'URL du banc ; supprimer un schéma récent ; exister hors de `cfg(test)` ; modifier autre chose que la création du schéma dans
@@ -58,7 +69,9 @@ Tasks:
     étranger purgé) rouges ; amendement du 2026-12-04, rouges aussi : « purge à chaque appel » (le test compte les purges elles-mêmes, pas
     un compteur interne au `OnceCell`), « un échec de purge fait échouer `fresh_schema` » (l'échec est provoqué à l'intérieur de
     `fresh_schema`, par une purge injectable), « `CASCADE` retiré » (le schéma périmé de la fixture contient une table), « majuscules
-    acceptées ».
+    acceptées » (dans chaque format, dont la partie aléatoire du format horodaté) ; second amendement : « la purge injectée en échec fait
+    échouer `fresh_schema_avec` », « exclusion en dur de `public` retirée » et « filtre `LIKE` retiré » rouges — les deux dernières par un
+    test pur ou par un faux listage, **jamais** contre le banc.
 
 Done when:
   Les `Scenario` sont verts sous le banc ; les dix sites passent par `fresh_schema` ; le banc et les suites `--include-ignored` qui créent

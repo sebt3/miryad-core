@@ -12,7 +12,7 @@ References:
   /dsd/miryad-core/embedding.md — `DEC-2` ; /src/dashboards/migration.rs — patron du schéma jetable ; ./provider.sdd
 
 Exposes:
-  `pub(crate) async fn pg_db() -> DatabaseConnection` — un schéma neuf `t_<16 hex>` sur la base de `MIRYAD_TEST_PG_URL`, et un pool dont le `search_path` est ce schéma **puis `public`** (`set_schema_search_path("<schéma>,public")`, sans espace : `sea-orm` découpe sur la virgule et cite chaque nom tel quel).
+  `pub(crate) async fn pg_db() -> DatabaseConnection` — un schéma neuf obtenu de `crate::test_pg::fresh_schema` (/src/test_pg.sdd) sur la base de `MIRYAD_TEST_PG_URL`, et un pool dont le `search_path` est ce schéma **puis `public`** (`set_schema_search_path("<schéma>,public")`, sans espace : `sea-orm` découpe sur la virgule et cite chaque nom tel quel).
   `pub(crate) struct ScriptedProvider` — `impl EmbeddingProvider` : modèle et dimension choisis ; vecteur déterministe par texte, que le test peut fixer texte par texte ; comportements programmables par texte (`Rejected`, `Unavailable`, `truncated`) ou globaux (panne totale) ; appels enregistrés (liste des lots reçus) ;
     une porte facultative qui suspend `embed` jusqu'à ce que le test l'ouvre, avec un signal d'entrée dans l'appel.
 

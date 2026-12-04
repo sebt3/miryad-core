@@ -24,7 +24,7 @@ Must:
     sans `MIRYAD_TEST_PG_URL` (ou vide) : SQLite `sqlite::memory:` avec **une seule connexion**
       (`max_connections(1).min_connections(1)`, sinon chaque connexion du pool verrait sa propre base mémoire),
       strictement le comportement des `fresh_db` actuels ;
-    avec `MIRYAD_TEST_PG_URL` : une connexion d'amorçage crée un schéma neuf `t_<16 hexadécimaux aléatoires>`
+    avec `MIRYAD_TEST_PG_URL` : une connexion d'amorçage crée un schéma neuf `t_<secondes Unix, 10 chiffres>_<8 hex minuscules aléatoires>` (format de /src/test_pg.sdd, nommé localement : extractibilité)
       (`rand`, déjà direct) puis rend un pool dont le `search_path` est ce schéma **puis `public`**, où vit
       l'extension `vector` du banc (`ConnectOptions::set_schema_search_path` ; amendement 2026-11-29, case V1 de
       /src/feeds/vector_migration.sdd) — chaque appel isole donc ses tables **et** sa table de

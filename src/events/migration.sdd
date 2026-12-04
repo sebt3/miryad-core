@@ -35,7 +35,7 @@ Depends on:
 Tasks:
   [x] Tests d'abord (un par `Scenario`, sur PostgreSQL réel via `MIRYAD_TEST_PG_URL` ; sans PostgreSQL, tests `#[ignore]` documentés — voir la question de portée des tests SQLite de `../dashboards/migration.sdd`), puis ./migration.rs.
       État 2026-11-25 — ./migration.rs écrit test-first : les quatre `Scenario` sont des tests
-      `#[ignore]` documentés (schéma `t_<16 hex>`, sonde `pg_indexes`, pattern de
+      `#[ignore]` documentés (schéma jetable `t_<secondes Unix>_<8 hex>` de /src/test_pg.sdd, sonde `pg_indexes`, pattern de
       `../dashboards/migration.rs`) et le registre du premier `Must` est verrouillé par un test
       normal `migrations_rend_une_entree_nommee` — la spec ne porte pas de `Scenario` pour ce
       point, contrairement à `../dashboards/migration.sdd`, mais la consigne de cycle l'exige
