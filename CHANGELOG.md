@@ -6,7 +6,7 @@ instable avant `1.0` : un changement de version mineure peut être cassant.
 ## [0.5.0] — 2026-11-27
 
 Migration sur `lymaille` 0.5.2 et `vynil-core` 0.10.0 (DSD `miryad-core/lymaille#DEC-32`, `OI-19`), la mémoire et l'outil `skill` des
-sessions d'agents (DSD `miryad-core/memoire-semantique`, premier lot), le fil Matrix vérifié, et les Solutions
+sessions d'agents et leur recherche sémantique (DSD `miryad-core/memoire-semantique`, deux lots), le fil Matrix vérifié, et les Solutions
 neuves `dashboards`, `events`, `triggers` (lot 1, corrigées par les lots correctifs C1 et C2), `notifications` et `feeds` (lot 2),
 `embedding` (lot 3, avec ses correctifs pour `feeds`).
 
@@ -63,6 +63,13 @@ neuves `dashboards`, `events`, `triggers` (lot 1, corrigées par les lots correc
   chaque tour se termine en échec visible (`TurnEnded` d'issue `failed`, réponse `session assembly failed`), une reprise échoue par
   `InvalidDefinition("system prompt template invalid")`, et un step `subagent` échoue sans reprise (détail en trace serveur seulement).
   Un `{{` littéral doit être échappé.
+- **`lymaille` et `embedding`, dépendances d'assemblage** : `AssembleDeps` et `SubagentDeps` gagnent le champ public `embedding:
+  Option<EmbeddingService>` (sous la feature `embedding`) ; un littéral de struct doit l'initialiser (`None` : pas de recherche
+  sémantique ; `AssembleDeps::new` le pose à `None`).
+- **Migrations, fin de liste centrale** : `m20261204_000001_add_lymaille_memory_embedding` (sous `lymaille` et `embedding`
+  combinés ; PostgreSQL seulement : colonne `memory` de `miryad_lymaille_memories` en `jsonb`, clé `vector_id BIGSERIAL UNIQUE`,
+  colonnes d'embedding) et `m20261205_000001_lymaille_toolset_draft_jsonb` (sous `lymaille` ; PostgreSQL seulement : colonne `draft`
+  des deux tables de toolsets en `jsonb`). Hors PostgreSQL, les deux ne font rien.
 
 ### Ajouts
 
@@ -76,6 +83,14 @@ neuves `dashboards`, `events`, `triggers` (lot 1, corrigées par les lots correc
 - **`lymaille`, outil `skill` et `session_context()`** : la requête annonce `rhai_pad` puis `skill`, qui liste et lit les skills des
   seuls toolsets présentés (rendus avec le contexte et la session, masqués par le redactor de la session) ; `session_context()` rend le
   contexte résolu, masqué. Une session reprise reçoit le prompt et les outils courants dans un segment `Restore`.
+- **`lymaille`, recherche sémantique des Memory et des skills** (DSD `miryad-core/memoire-semantique`, second lot) : avec un
+  `EmbeddingService` dans les dépendances d'assemblage, l'outil `skill` (paramètre `query`, `limit` facultatif) cherche par le sens parmi
+  les skills des seuls toolsets présentés ; quand l'hôte a de plus enregistré les Memory sur ce service
+  (`lymaille::store::register_lymaille_memories`), `memory_session::search` et `memory_user::search` cherchent dans la seule portée de
+  l'appelant (sujet, niveau et référence : la session, ou le sujet pour la mémoire utilisateur). Les Memory de la portée sont vectorisées à
+  la demande (au plus 50 lignes par recherche, le reste par le step `embedding_reconcile`) ; les vecteurs des skills sont gardés dans un
+  cache LRU de 1 024 entrées par processus. Fournisseur absent ou en panne : erreur `semantic search unavailable`, jamais de repli par
+  mot-clé ; sans service (ou, pour les Memory, sans cet enregistrement), l'index est absent et la recherche est refusée.
 - **`lymaille`, historique** : chaque événement de l'historique d'une session est daté de l'instant de son message (repli sur la
   création de la session pour un état antérieur).
 - **`lymaille`, purge** : la purge des sessions retire les Memory de session de chaque session retirée, avant elle, et les compte
@@ -149,6 +164,9 @@ neuves `dashboards`, `events`, `triggers` (lot 1, corrigées par les lots correc
 
 ### Corrections
 
+- **`lymaille`, activation d'un brouillon de toolset sous PostgreSQL** : impossible depuis le lot 2 interactif (« operator does not exist:
+  json = jsonb », réponse 500) — la garde comparait une colonne `json`, sans opérateur d'égalité sous PostgreSQL ; corrigée par
+  `m20261205_000001`. Les tests de `lymaille` tournent désormais sur PostgreSQL dans le job CI `banc-pg`.
 - **`lymaille`, prompt système** : le gabarit du prompt était envoyé brut au modèle ; il est rendu, puis masqué par le redactor de la
   session (sessions interactives et sous-agents de workflow). Le rendu est déterministe : une reprise sans changement n'ouvre aucun segment.
 - **`lymaille`, compaction** : les deux assemblages branchaient un résumeur qui échouait toujours, de sorte qu'une session atteignant le
@@ -192,8 +210,7 @@ neuves `dashboards`, `events`, `triggers` (lot 1, corrigées par les lots correc
 
 ### Limites connues
 
-- **Mémoire des sessions** : la recherche sémantique des Memory et des skills (second lot de `miryad-core/memoire-semantique`)
-  n'est pas livrée ; aucune surface d'administration ne lit ni ne purge la mémoire utilisateur d'un autre compte, et les données d'un utilisateur qui disparaît (ses Memory) ne sont pas retirées — la crate ne supprime aucun compte (DSD `OI-10`, dette assumée) ; une
+- **Mémoire des sessions** : la recherche sémantique exige PostgreSQL (avec `pgvector`) et un fournisseur d'embedding ; aucune surface d'administration ne lit ni ne purge la mémoire utilisateur d'un autre compte, et les données d'un utilisateur qui disparaît (ses Memory) ne sont pas retirées — la crate ne supprime aucun compte (DSD `OI-10`, dette assumée) ; une
   session reprise pile entre les deux suppressions d'une purge garde sa ligne mais perd sa mémoire (`DEC-5`).
 - Les relais des features amont (`lymaille-prometheus`, `lymaille-loki`, `lymaille-embedder`, `lymaille-feeds`, `DEC-33`) sont **reportés** à une version suivante.
 - Les tests d'intégration Restate `#[ignore]` (conditions `when` et exports, #84/#85) n'ont jamais tourné contre un vrai `restate-server`.
