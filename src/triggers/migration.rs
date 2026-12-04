@@ -250,7 +250,7 @@ mod tests {
     //
     // Hôte de test : PostgreSQL uniquement (portée reprise de `../events/migration.sdd` et
     // `../dashboards/migration.sdd` — index unique et `DROP TABLE` sans `IF EXISTS` ne se
-    // prouvent que là). Chaque test monte un schéma neuf `t_<16 hex>` pour repartir d'une
+    // prouvent que là). Chaque test monte un schéma neuf `t_<10 chiffres>_<8 hex>` pour repartir d'une
     // base vide sans gêner les autres. Le connecteur PostgreSQL vient de la dépendance
     // `sea-orm` du graphe `db` (`sqlx-postgres`, `/Cargo.toml`), jamais d'une dépendance de
     // la feature `triggers`.
@@ -268,7 +268,7 @@ mod tests {
         text.replace(url, "<url>")
     }
 
-    /// Base neuve d'un test : un schéma `t_<16 hex>` créé via une connexion d'amorçage,
+    /// Base neuve d'un test : un schéma `t_<10 chiffres>_<8 hex>` créé via une connexion d'amorçage,
     /// puis un pool dont le `search_path` est ce schéma.
     async fn pg_schema_db() -> DatabaseConnection {
         let url = pg_url().expect("MIRYAD_TEST_PG_URL posée pour ce test");
@@ -278,15 +278,12 @@ mod tests {
                 scrub_url(&err.to_string(), &url)
             )
         });
-        let schema = format!("t_{:016x}", rand::random::<u64>());
-        boot.execute_unprepared(&format!("CREATE SCHEMA \"{schema}\""))
-            .await
-            .unwrap_or_else(|err| {
-                panic!(
-                    "création du schéma de test impossible : {}",
-                    scrub_url(&err.to_string(), &url)
-                )
-            });
+        let schema = crate::test_pg::fresh_schema(&boot).await.unwrap_or_else(|err| {
+            panic!(
+                "création du schéma de test impossible : {}",
+                scrub_url(&err.to_string(), &url)
+            )
+        });
         boot.close().await.unwrap_or_else(|err| {
             panic!(
                 "fermeture de l'amorçage impossible : {}",

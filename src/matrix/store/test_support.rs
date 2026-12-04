@@ -40,9 +40,10 @@ pub(crate) async fn test_db() -> DatabaseConnection {
     }
 }
 
-/// Crée un schéma `t_<16 hex>` via une connexion d'amorçage, puis rend un pool dont le
-/// `search_path` est ce schéma **puis `public`**. Les schémas créés restent : la base de
-/// test est jetable.
+/// Crée un schéma `t_<10 chiffres>_<8 hex>` (horodaté, purgé par la purge commune des schémas de
+/// test après une heure) via une connexion d'amorçage, puis rend un pool dont le `search_path` est
+/// ce schéma **puis `public`**. Le nommage est local : le store Matrix n'importe rien hors de
+/// `crate::matrix::store` (garde-fou d'extractibilité).
 async fn pg_schema_db(url: String) -> DatabaseConnection {
     // L'erreur d'origine est conservée pour le diagnostic, l'URL (mot de passe) en est retirée.
     let scrub = |what: &str, err: sea_orm::DbErr| -> String {
@@ -51,7 +52,10 @@ async fn pg_schema_db(url: String) -> DatabaseConnection {
             err.to_string().replace(url.as_str(), "<url>")
         )
     };
-    let schema = format!("t_{:016x}", rand::random::<u64>());
+    let maintenant = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |duree| duree.as_secs());
+    let schema = format!("t_{maintenant:010}_{:08x}", rand::random::<u32>());
     let boot = Database::connect(url.as_str())
         .await
         .unwrap_or_else(|err| panic!("{}", scrub("connexion d'amorçage impossible", err)));

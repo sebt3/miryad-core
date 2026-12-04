@@ -396,7 +396,10 @@ fn pg_schema_neuf(url: &str) -> DatabaseConnection {
                 scrub_url(&err.to_string(), url)
             )
         });
-        let schema = format!("t_{:016x}", rand::random::<u64>());
+        let maintenant = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |duree| duree.as_secs());
+        let schema = format!("t_{maintenant:010}_{:08x}", rand::random::<u32>());
         amorçage
             .execute_unprepared(&format!("CREATE SCHEMA \"{schema}\""))
             .await

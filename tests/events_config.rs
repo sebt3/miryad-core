@@ -480,7 +480,10 @@ fn une_transaction_annulee_ne_laisse_aucun_evenement() {
                     scrub_url(&err.to_string(), &url)
                 )
             });
-        let schema = format!("t_{:016x}", rand::random::<u64>());
+        let maintenant = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |duree| duree.as_secs());
+        let schema = format!("t_{maintenant:010}_{:08x}", rand::random::<u32>());
         boot.execute_unprepared(&format!("CREATE SCHEMA \"{schema}\""))
             .await
             .unwrap_or_else(|err| {

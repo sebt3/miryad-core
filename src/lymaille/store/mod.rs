@@ -238,7 +238,7 @@ pub(crate) mod test_support {
     /// Base neuve et migrée (migrations de l'hôte, `lymaille` comprises sous la feature).
     ///
     /// Sans `MIRYAD_TEST_PG_URL` : SQLite mémoire, une seule connexion (sinon chaque connexion
-    /// du pool verrait sa propre base). Avec : un schéma neuf `t_<hex>` sur la base PostgreSQL,
+    /// du pool verrait sa propre base). Avec : un schéma neuf `t_<10 chiffres>_<8 hex>` sur la base PostgreSQL,
     /// et un pool dont le `search_path` est ce schéma **puis `public`** (case V1,
     /// `/src/feeds/vector_migration.sdd`). Les messages d'échec ne citent jamais
     /// l'URL (elle porte un mot de passe).
@@ -271,10 +271,10 @@ pub(crate) mod test_support {
         db
     }
 
-    /// Crée un schéma `t_<16 hex>` via une connexion d'amorçage, puis rend un pool dont le
+    /// Crée un schéma `t_<10 chiffres>_<8 hex>` via une connexion d'amorçage, puis rend un pool dont le
     /// `search_path` est ce schéma **puis `public`** (case V1, `/src/feeds/vector_migration.sdd` :
     /// sans `public`, le type `vector` de l'extension `pgvector` du banc est introuvable). La
-    /// base de test est jetable : les schémas créés restent.
+    /// base de test est jetable : les schémas sont purgés après une heure (`crate::test_pg`).
     async fn pg_schema_db(url: String, une_connexion: bool) -> DatabaseConnection {
         let scrub = |what: &str, err: sea_orm::DbErr| -> String {
             format!(
@@ -282,11 +282,10 @@ pub(crate) mod test_support {
                 err.to_string().replace(url.as_str(), "<url>")
             )
         };
-        let schema = format!("t_{:016x}", rand::random::<u64>());
         let boot = Database::connect(url.as_str())
             .await
             .unwrap_or_else(|err| panic!("{}", scrub("connexion d'amorçage impossible", err)));
-        boot.execute_unprepared(&format!("CREATE SCHEMA \"{schema}\""))
+        let schema = crate::test_pg::fresh_schema(&boot)
             .await
             .unwrap_or_else(|err| panic!("{}", scrub("création du schéma de test impossible", err)));
         boot.close()

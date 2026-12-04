@@ -61,7 +61,7 @@ Depends on:
   @sea_orm, @tokio, @rand (nom aléatoire ; présent sous `db`).
 
 Tasks:
-  [ ] Lot 7, case Q4 (après la recréation du banc du 2026-12-04, avant ../.github/workflows/workflows.sdd Q3) : tests d'abord, sous le
+  [x] Lot 7, case Q4 (après la recréation du banc du 2026-12-04, avant ../.github/workflows/workflows.sdd Q3) : tests d'abord, sous le
     banc (`Scenario` ci-dessous), puis ./test_pg.rs, la déclaration, les neuf sites et le nommage local de Matrix ; `cargo test` complet
     (tests d'intégration compris, dont `tests/matrix_store_isolation.rs`) vert sur les quatre profils. Preuve : après deux passages de
     `--include-ignored lymaille::` séparés de plus d'une heure (ou avec un seuil injecté par le test), le nombre de schémas `t_%` du banc ne
@@ -73,6 +73,7 @@ Tasks:
     échouer `fresh_schema_avec` », « exclusion en dur de `public` retirée » et « filtre `LIKE` retiré » rouges — les deux dernières par un
     test pur ou par un faux listage, **jamais** contre le banc.
 
+    Validé le 2026-12-04 (validator, Claude Sonnet, quatre passes — deux FAIL sur les tests, un FAIL sur le garde-fou d'extractibilité de Matrix, corrigés par deux amendements) : formats horodaté et historique en hex minuscule ; purge unique par processus (`OnceCell`, purges réellement comptées) ; seuil strict d'une heure ; `DROP SCHEMA … CASCADE` ; défense en profondeur (listage `LIKE 't\_%'`, exclusions en dur `public`/`information_schema`/`pg_*` avant le format, via `perime_avec` injectable) prouvée par tests purs, mutations rouges sans banc ; purge injectable (`fresh_schema_avec`) ; traces d'échec capturées, en `WARN`, sans l'URL réelle (retrait, fuite, `info!` rouges ; la dernière rejouée par la session principale) ; Matrix et trois tests d'intégration au format local horodaté ; batterie verte (fmt, clippy quatre profils, `cargo hack` 18, `cargo test` complet bibliothèque et intégration, `specdd lint`). Incident pendant la validation : une mutation « format ignoré » jouée contre le banc a supprimé `public` et `vector`, restaurés par le validator ; aucune mutation de filtre n'a plus été jouée contre le banc.
 Done when:
   Les `Scenario` sont verts sous le banc ; les dix sites passent par `fresh_schema` ; le banc et les suites `--include-ignored` qui créent
     des schémas restent verts.

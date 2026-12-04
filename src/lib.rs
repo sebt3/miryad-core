@@ -256,6 +256,11 @@ pub mod notifications;
 #[cfg(feature = "embedding")]
 pub mod embedding;
 
+/// Schémas jetables du banc PostgreSQL de test (`./test_pg.sdd`, case Q4) : création unique, purge des
+/// schémas périmés. Code de test seulement.
+#[cfg(all(test, feature = "db"))]
+pub(crate) mod test_pg;
+
 #[cfg(test)]
 mod tests {
     /// Scénario verrouillé : « workflow gated par la feature workflow » (`./lib.sdd`, amendement

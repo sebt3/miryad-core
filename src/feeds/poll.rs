@@ -1458,7 +1458,7 @@ mod tests {
     // ── Scenario « deux interrogations simultanées ne partagent aucun flux (PostgreSQL) »
 
     // Patron des tests pg de la crate (./subscriptions.rs, `../events/migration.rs`) : schéma
-    // neuf `t_<16 hex>` par test via une connexion d'amorçage, pool dont le `search_path` est
+    // neuf `t_<10 chiffres>_<8 hex>` par test via une connexion d'amorçage, pool dont le `search_path` est
     // ce schéma **puis `public`**, `Migrator::up` ensuite. Les messages d'échec ne
     // contiennent jamais l'URL.
 
@@ -1475,7 +1475,7 @@ mod tests {
         texte.replace(url, "<url>")
     }
 
-    /// Base neuve d'un test pg : schéma `t_<16 hex>` créé via une connexion d'amorçage, pool
+    /// Base neuve d'un test pg : schéma `t_<10 chiffres>_<8 hex>` créé via une connexion d'amorçage, pool
     /// dont le `search_path` est ce schéma **puis `public`** (case V1, `../vector_migration.sdd` :
     /// sans `public`, le type `vector` de l'extension `pgvector` du banc est introuvable).
     async fn pg_schema_db() -> DatabaseConnection {
@@ -1486,9 +1486,7 @@ mod tests {
                 scrub_url(&err.to_string(), &url)
             )
         });
-        let schema = format!("t_{:016x}", rand::random::<u64>());
-        amorcage
-            .execute_unprepared(&format!("CREATE SCHEMA \"{schema}\""))
+        let schema = crate::test_pg::fresh_schema(&amorcage)
             .await
             .unwrap_or_else(|err| {
                 panic!(

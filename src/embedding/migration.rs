@@ -603,8 +603,7 @@ mod tests {
             let boot = Database::connect(url.as_str()).await.unwrap_or_else(|err| {
                 panic!("connexion d'amorçage impossible : {}", scrub(&err.to_string()))
             });
-            let schema = format!("t_{:016x}", rand::random::<u64>());
-            boot.execute_unprepared(&format!("CREATE SCHEMA \"{schema}\""))
+            let schema = crate::test_pg::fresh_schema(&boot)
                 .await
                 .unwrap_or_else(|err| panic!("création du schéma impossible : {}", scrub(&err.to_string())));
             boot.close().await.unwrap_or_else(|err| {

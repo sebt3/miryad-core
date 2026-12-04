@@ -12,7 +12,6 @@ use async_trait::async_trait;
 use rand::Rng;
 use rand::SeedableRng;
 use sea_orm::ConnectOptions;
-use sea_orm::ConnectionTrait;
 use sea_orm::Database;
 use sea_orm::DatabaseConnection;
 use std::collections::HashMap;
@@ -30,7 +29,7 @@ use tokio::sync::Notify;
 /// un mot de passe).
 const PG_URL_VAR: &str = "MIRYAD_TEST_PG_URL";
 
-/// Base neuve pour un test `embedding` : un schéma neuf `t_<16 hex>` créé sur la base de
+/// Base neuve pour un test `embedding` : un schéma neuf `t_<10 chiffres>_<8 hex>` créé sur la base de
 /// `MIRYAD_TEST_PG_URL` via une connexion d'amorçage, puis un pool dont le `search_path` est
 /// ce schéma **puis `public`** (`./test_support.sdd`, `Exposes`). Le `public` est nécessaire :
 /// c'est là que vit l'extension `vector` du banc, que `pg_db` ne crée jamais — un `vector`
@@ -39,7 +38,7 @@ const PG_URL_VAR: &str = "MIRYAD_TEST_PG_URL";
 /// La virgule est sans espace : `sea-orm` 2.0.4 découpe sur la virgule et cite chaque nom tel
 /// quel (`SET search_path = "<schéma>","public"`, source `src/driver/sqlx_postgres.rs:98-115`).
 ///
-/// Les schémas créés restent : la base de test est jetable. Aucun message d'échec ne contient
+/// Les schémas sont purgés après une heure (`crate::test_pg`) : la base de test est jetable. Aucun message d'échec ne contient
 /// l'URL — l'`DbErr` d'origine est épuré, pas affiché tel quel.
 ///
 /// # Panics
@@ -58,11 +57,10 @@ pub(crate) async fn pg_db() -> DatabaseConnection {
             err.to_string().replace(url.as_str(), "<url>")
         )
     };
-    let schema = format!("t_{:016x}", rand::random::<u64>());
     let boot = Database::connect(url.as_str())
         .await
         .unwrap_or_else(|err| panic!("{}", scrub("connexion d'amorçage impossible", err)));
-    boot.execute_unprepared(&format!("CREATE SCHEMA \"{schema}\""))
+    let schema = crate::test_pg::fresh_schema(&boot)
         .await
         .unwrap_or_else(|err| panic!("{}", scrub("création du schéma de test impossible", err)));
     boot.close()

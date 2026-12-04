@@ -152,7 +152,7 @@ mod tests {
     // Hôte de test : PostgreSQL uniquement (DSD `miryad-core/embedding#DEC-2`, reprise par
     // `src/dashboards/migration.sdd` `Tasks`) — l'index partiel `WHERE kind = 'custom'` n'a
     // pas la même sémantique d'exécution ailleurs. Chaque test monte un schéma neuf
-    // `t_<16 hex>` (pattern `src/matrix/store/test_support.rs`) pour repartir d'une base
+    // `t_<10 chiffres>_<8 hex>` (pattern `src/test_pg.rs`) pour repartir d'une base
     // vide sans gêner les autres. Le connecteur PostgreSQL vient de la dev-dependency
     // `sea-orm` (`sqlx-postgres`, `/Cargo.toml`), jamais du graphe public de la feature
     // `dashboards`.
@@ -170,8 +170,8 @@ mod tests {
         text.replace(url, "<url>")
     }
 
-    /// Base neuve d'un test : un schéma `t_<16 hex>` créé via une connexion d'amorçage,
-    /// puis un pool dont le `search_path` est ce schéma. Les schémas créés restent : la
+    /// Base neuve d'un test : un schéma `t_<10 chiffres>_<8 hex>` créé via une connexion d'amorçage,
+    /// puis un pool dont le `search_path` est ce schéma. Les schémas sont purgés après une heure (`crate::test_pg`) : la
     /// base de test est jetable.
     async fn pg_schema_db() -> DatabaseConnection {
         let url = pg_url().expect("MIRYAD_TEST_PG_URL posée pour ce test");
@@ -181,15 +181,12 @@ mod tests {
                 scrub_url(&err.to_string(), &url)
             )
         });
-        let schema = format!("t_{:016x}", rand::random::<u64>());
-        boot.execute_unprepared(&format!("CREATE SCHEMA \"{schema}\""))
-            .await
-            .unwrap_or_else(|err| {
-                panic!(
-                    "création du schéma de test impossible : {}",
-                    scrub_url(&err.to_string(), &url)
-                )
-            });
+        let schema = crate::test_pg::fresh_schema(&boot).await.unwrap_or_else(|err| {
+            panic!(
+                "création du schéma de test impossible : {}",
+                scrub_url(&err.to_string(), &url)
+            )
+        });
         boot.close().await.unwrap_or_else(|err| {
             panic!(
                 "fermeture de l'amorçage impossible : {}",
