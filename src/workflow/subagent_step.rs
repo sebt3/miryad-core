@@ -164,6 +164,10 @@ pub struct SubagentDeps {
     /// MCP liés qu'elle pourvoit sont tranchés par sa décision, sous le principal du
     /// déclencheur. `None` par défaut : seule la liaison classique de `mcp_servers` répond.
     pub host: Option<SharedHost>,
+    /// Service d'embedding de l'application (amendement du 2026-12-03, lot 7, `S7`) : quand la cible des Memory
+    /// y est enregistrée, la mémoire et l'outil `skill` du run se cherchent par le sens. `None` par défaut.
+    #[cfg(feature = "embedding")]
+    pub embedding: Option<crate::embedding::config::EmbeddingService>,
 }
 
 /// Couture d'inférence du step (test) : produit le client d'inférence d'un provider, là où la
@@ -582,6 +586,8 @@ fn native_registrations(
         session: host.session_id,
         sink: host.sink,
         clock: host.clock,
+        #[cfg(feature = "embedding")]
+        embedding: host.step.deps.embedding.as_ref(),
     };
     let mut memory = memory_modules(AgentKind::Sub, &env).map_err(|error| from_lymaille(&error))?;
     let mut registrations: Vec<(&'static str, rhai::Module)> = Vec::new();
@@ -735,9 +741,17 @@ fn skill_tool_du_step(
     agent: &str,
     started_at: ::lymaille::Timestamp,
     limits: &ScratchpadLimits,
+    #[cfg(feature = "embedding")] embedding: Option<&crate::embedding::config::EmbeddingService>,
 ) -> Result<Arc<::lymaille::SkillTool>, StepError> {
     skills
-        .into_tool(agent, started_at, limits, mcp_redactor(api_key))
+        .into_tool(
+            agent,
+            started_at,
+            limits,
+            mcp_redactor(api_key),
+            #[cfg(feature = "embedding")]
+            embedding,
+        )
         .map_err(|error| StepError {
             retryable: false,
             ..from_lymaille(&error)
@@ -1139,6 +1153,8 @@ impl MiryadWorkflowStep for SubagentStep {
             resolved.definition.id(),
             state.created_at(),
             &ScratchpadLimits::new(),
+            #[cfg(feature = "embedding")]
+            self.deps.embedding.as_ref(),
         )?;
         let mut runner = build_runner(RunnerParts {
             resolved: &resolved,
@@ -1598,6 +1614,8 @@ mod tests {
                 secrets: Arc::new(FixedSecret("s3cret")),
                 registry: Arc::new(registry),
                 host: None,
+                #[cfg(feature = "embedding")]
+                embedding: None,
             },
             factory,
         )
@@ -1617,6 +1635,8 @@ mod tests {
                 secrets: Arc::new(FixedSecret("s3cret")),
                 registry: Arc::new(ResourceRegistry::new()),
                 host: Some(host),
+                #[cfg(feature = "embedding")]
+                embedding: None,
             },
             factory,
             mcp,
@@ -2606,6 +2626,8 @@ mod tests {
                 secrets: Arc::new(FixedSecret("s3cret")),
                 registry: Arc::new(ResourceRegistry::new()),
                 host,
+                #[cfg(feature = "embedding")]
+                embedding: None,
             },
             factory,
             mcp,
@@ -2958,6 +2980,8 @@ mod tests {
                 secrets: Arc::new(FixedSecret(cle)),
                 registry: Arc::new(ResourceRegistry::new()),
                 host: None,
+                #[cfg(feature = "embedding")]
+                embedding: None,
             },
             factory,
             mcp,
@@ -3146,6 +3170,162 @@ mod tests {
         assert!(intrus.is_none(), "aucune Memory utilisateur n'est écrite");
     }
 
+    // ── Lot 7, case S7 : la mémoire du sous-agent se cherche par le sens (amendement du 2026-12-03) ────
+
+    /// Le step du scénario S7 : comme `step_with`, avec le service d'embedding `service`.
+    #[cfg(feature = "embedding")]
+    fn step_avec_service(
+        db: DatabaseConnection,
+        factory: Arc<dyn InferenceFactory>,
+        service: crate::embedding::config::EmbeddingService,
+    ) -> SubagentStep {
+        SubagentStep::with_inference(
+            SubagentDeps {
+                db,
+                secrets: Arc::new(FixedSecret("s3cret")),
+                registry: Arc::new(ResourceRegistry::new()),
+                host: None,
+                embedding: Some(service),
+            },
+            factory,
+        )
+    }
+
+    /// Scenario S7 (`subagent_step.sdd`, amendement du 2026-12-03, lot 7) : un sous-agent monté avec un
+    /// service d'embedding retrouve, par la recherche de sa mémoire de session, la Memory qu'il vient
+    /// d'écrire dans le même run.
+    #[cfg(feature = "embedding")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "exige PostgreSQL (MIRYAD_TEST_PG_URL)"]
+    async fn un_sous_agent_cherche_sa_memoire_de_session_avec_un_service() {
+        use sea_orm_migration::MigratorTrait as _;
+        let db = crate::embedding::test_support::pg_db().await;
+        crate::migration::Migrator::up(&db, None)
+            .await
+            .expect("les tables de la crate se posent sur le banc");
+        user(&db, "alice", false).await;
+        user(&db, "root", true).await;
+        wire_catalog(&db).await;
+        put_catalog_agent(&db, &sub_agent("G_sub", "tu cherches tes notes")).await;
+
+        let texte_memoire = ::lymaille::memory_embedding_text(
+            &::lymaille::Memory::new("notes", "titre", "memoire-s7")
+                .expect("la Memory de fixture est valide"),
+        );
+        let fournisseur = Arc::new(
+            crate::embedding::test_support::ScriptedProvider::nouveau("subagent-s7", 3)
+                .avec_vecteur("sujet", vec![1.0, 0.0, 0.0])
+                .avec_vecteur(&texte_memoire, vec![1.0, 0.0, 0.0]),
+        );
+        let service = crate::lymaille::store::vector::register_lymaille_memories(
+            crate::embedding::config::EmbeddingService::new(db.clone())
+                .expect("le service d'embedding se monte")
+                .with_provider(fournisseur)
+                .expect("le fournisseur se monte"),
+        )
+        .expect("la cible des Memory s'enregistre");
+
+        let script = r#"
+            memory_session::create("notes", "titre", "memoire-s7");
+            let trouvees = memory_session::search("sujet", 3);
+            result::submit(#{ verdict: trouvees.to_string() })
+        "#;
+        let provider = Arc::new(ScriptedProvider::new(vec![Ok(pad_call(script))]));
+        let step = step_avec_service(
+            db.clone(),
+            Arc::new(ScriptFactory(Arc::clone(&provider))),
+            service,
+        );
+        let run = run_info("t-s7-sub", "s1", Some("alice"));
+
+        let output = step
+            .run(&run, config("G_sub", "cherche tes notes"), HashMap::new())
+            .await
+            .expect("le sous-agent écrit puis cherche sa mémoire de session");
+        let verdict = output
+            .get("verdict")
+            .and_then(serde_json::Value::as_str)
+            .expect("la sortie porte le verdict texte");
+        assert!(
+            verdict.contains("notes"),
+            "la recherche de la mémoire de session retrouve la Memory écrite dans le run: {verdict}"
+        );
+    }
+
+    /// Scenario S7, côté `skill` (`subagent_step.sdd`, amendement du 2026-12-03, lot 7) : un sous-agent monté
+    /// avec un service appelle l'outil `skill` avec une `query` et reçoit un résultat sémantique.
+    #[cfg(feature = "embedding")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "exige PostgreSQL (MIRYAD_TEST_PG_URL)"]
+    async fn un_sous_agent_cherche_par_le_sens_avec_un_service() {
+        use sea_orm_migration::MigratorTrait as _;
+        let db = crate::embedding::test_support::pg_db().await;
+        crate::migration::Migrator::up(&db, None)
+            .await
+            .expect("les tables de la crate se posent sur le banc");
+        user(&db, "alice", false).await;
+        user(&db, "root", true).await;
+        wire_catalog(&db).await;
+        put_catalog_agent(&db, &sub_agent("G_sub", "tu cherches un skill")).await;
+        put_active_toolset(
+            &db,
+            &toolset_avec_skill("G_deploy", skill_de_test("deploy", "Déploie le service.")),
+        )
+        .await;
+        let contexte = ToolsetContext::new(SUBAGENT_CONTEXT_TYPE.to_owned(), ContextLevel::Session)
+            .expect("contexte de test")
+            .with_toolset("G_deploy".to_owned())
+            .expect("listing toolset de test");
+        LymailleStores::new(db.clone(), "alice")
+            .contexts()
+            .put_context(&contexte)
+            .await
+            .expect("le contexte lié est écrit par son propriétaire");
+
+        let texte_skill =
+            ::lymaille::skill_embedding_text("deploy", "le skill deploy", "Déploie le service.");
+        let fournisseur = Arc::new(
+            crate::embedding::test_support::ScriptedProvider::nouveau("subagent-skill-s7", 3)
+                .avec_vecteur("sujet", vec![1.0, 0.0, 0.0])
+                .avec_vecteur(&texte_skill, vec![1.0, 0.0, 0.0]),
+        );
+        let service = crate::lymaille::store::vector::register_lymaille_memories(
+            crate::embedding::config::EmbeddingService::new(db.clone())
+                .expect("le service d'embedding se monte")
+                .with_provider(fournisseur)
+                .expect("le fournisseur se monte"),
+        )
+        .expect("la cible des Memory s'enregistre");
+
+        let provider = Arc::new(ScriptedProvider::new(vec![
+            Ok(appel_skill("c1", json!({"query": "sujet", "limit": 2}))),
+            Ok(pad_call(r#"result::submit(#{ verdict: "fin" })"#)),
+        ]));
+        let step = step_avec_service(
+            db.clone(),
+            Arc::new(ScriptFactory(Arc::clone(&provider))),
+            service,
+        );
+        let run = run_info("t-s7-skill-sub", "s1", Some("alice"));
+        let output = step
+            .run(&run, config("G_sub", "cherche un skill"), HashMap::new())
+            .await
+            .expect("le sous-agent cherche un skill puis soumet sa sortie");
+        assert_eq!(
+            output.get("verdict").and_then(serde_json::Value::as_str),
+            Some("fin")
+        );
+
+        let requetes = provider.requests();
+        let resultats = resultats_d_outil(requetes.last().expect("au moins une requête"));
+        assert_eq!(resultats.len(), 1, "un résultat d'outil : {resultats:?}");
+        assert!(
+            resultats[0].contains("deploy") && !resultats[0].contains("no semantic index"),
+            "l'outil skill du sous-agent cherche par le sens : {}",
+            resultats[0]
+        );
+    }
+
     // ── Lot 4, case M7 : outil `skill` et `session_context()` (amendement du 2026-12-01, (c) et (d)) ────
 
     /// Skill de test, de nom `name` et de corps `body`.
@@ -3329,6 +3509,8 @@ mod tests {
             "G_sub",
             ::lymaille::Timestamp::from_millis(1_796_119_200_000),
             &limits,
+            #[cfg(feature = "embedding")]
+            None,
         )
         .expect("l'outil skill se monte");
         let texte = outil.call(Some("secret"), None).expect("le skill se rend");

@@ -1321,6 +1321,8 @@ mod tests {
                 hub: Arc::new(EventHub::new(None, 256)),
                 clock: Arc::new(SystemClock::new()),
                 host,
+                #[cfg(feature = "embedding")]
+                embedding: None,
                 inference,
                 mcp: Arc::new(NoMcp),
             },
@@ -1348,6 +1350,8 @@ mod tests {
                 hub: Arc::new(EventHub::new(None, 256)),
                 clock: Arc::new(SystemClock::new()),
                 host: None,
+                #[cfg(feature = "embedding")]
+                embedding: None,
                 inference,
                 mcp: Arc::new(NoMcp),
             },
@@ -3171,6 +3175,8 @@ mod tests {
                 hub,
                 clock: Arc::new(SystemClock::new()),
                 host: None,
+                #[cfg(feature = "embedding")]
+                embedding: None,
                 inference,
                 mcp: Arc::new(NoMcp),
             },

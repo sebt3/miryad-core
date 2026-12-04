@@ -2102,6 +2102,8 @@ pub(crate) mod fix {
                 hub,
                 clock: Arc::new(SystemClock::new()),
                 host: None,
+                #[cfg(feature = "embedding")]
+                embedding: None,
                 inference,
                 mcp: Arc::new(NoMcp),
             },

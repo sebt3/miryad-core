@@ -47,7 +47,6 @@ const REQUETE_INVALIDE: &str = "invalid query";
 pub(crate) const SCOPE_RECONCILE_MAX: u64 = 50;
 
 /// Index sémantique d'une portée de Memory (`./semantic.sdd`, `Exposes`).
-#[allow(dead_code)] // ./natives.sdd, case S6 : consommateur attendu (la recherche des Memory par l'agent).
 pub(crate) struct MemoryIndex {
     service: EmbeddingService,
     subject: String,
@@ -55,7 +54,6 @@ pub(crate) struct MemoryIndex {
     reference: String,
 }
 
-#[allow(dead_code)] // ./natives.sdd, case S6 : consommateur attendu (la recherche des Memory par l'agent).
 impl MemoryIndex {
     /// Index de la portée (`subject`, `level`, `reference`) sur le service d'embedding.
     pub(crate) fn new(
@@ -73,7 +71,6 @@ impl MemoryIndex {
     }
 }
 
-#[allow(dead_code)] // ./natives.sdd, case S6 : consommateur attendu (la recherche des Memory par l'agent).
 impl MemoryIndex {
     /// Condition de la portée : égalités sur `subject`, `level` et `reference`.
     fn condition(&self) -> Condition {
@@ -93,7 +90,6 @@ impl MemoryIndex {
     }
 }
 
-#[allow(dead_code)] // ./natives.sdd, case S6 : consommateur attendu (la recherche des Memory par l'agent) ; cette impl rend vivants `search` et ses appels.
 impl SemanticSearch for MemoryIndex {
     /// Recherche de la portée, dans cet ordre (`./semantic.sdd`, `Must`) : validation de la
     /// requête, réconciliation de la portée (une panne ne l'empêche pas), voie vectorielle
@@ -270,13 +266,11 @@ fn cache_skills() -> &'static Mutex<CacheVecteurs> {
 }
 
 /// Index sémantique des skills présentés à une session (`./semantic.sdd`, `Exposes`).
-#[allow(dead_code)] // ./natives.sdd, case S6 : consommateur attendu (l'outil `skill`).
 pub(crate) struct SkillIndex {
     service: EmbeddingService,
     skills: Vec<(String, String)>,
 }
 
-#[allow(dead_code)] // ./natives.sdd, case S6 : consommateur attendu (l'outil `skill`).
 impl SkillIndex {
     /// Index des skills (nom, texte `skill_embedding_text`) sur le service d'embedding.
     pub(crate) fn new(service: EmbeddingService, skills: Vec<(String, String)>) -> Self {
@@ -284,7 +278,6 @@ impl SkillIndex {
     }
 }
 
-#[allow(dead_code)] // ./natives.sdd, case S6 : consommateur attendu (l'outil `skill`).
 impl SemanticSearch for SkillIndex {
     /// Recherche des skills par similarité cosinus (`./semantic.sdd`, `Must`) : la requête est
     /// vectorisée, les textes absents du cache aussi (un seul lot), puis les `limit` meilleurs

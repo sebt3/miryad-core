@@ -460,7 +460,7 @@ fn fournisseur_courant(service: &EmbeddingService) -> Result<Option<(String, i32
 /// Voie vectorielle seule (`./search.sdd`, `vector_ids`, S4a) : `None` là où la recherche
 /// replie, sans aucun repli. Une ligne de la voie vectorielle porte toujours sa distance (le
 /// garde `vector_dims` du `CASE` exclut les autres), d'où le `filter_map`.
-#[cfg_attr(not(feature = "lymaille"), allow(dead_code))] // ../lymaille/semantic.sdd, case S4 : consommateur `MemoryIndex`, sous `lymaille`.
+#[cfg_attr(not(feature = "lymaille"), allow(dead_code))] // ../lymaille/semantic.sdd, S4 : consommé par `MemoryIndex` sous `lymaille` seulement ; sans `lymaille`, aucun consommateur.
 pub(crate) async fn vector_ids<I>(
     service: &EmbeddingService,
     target: &dyn Target,

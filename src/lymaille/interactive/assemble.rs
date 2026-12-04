@@ -179,6 +179,10 @@ pub struct AssembleDeps {
     pub clock: Arc<dyn Clock>,
     /// Hôte applicatif optionnel (DSD `DEC-27`) : contextes `H_…` et décisions MCP.
     pub host: Option<SharedHost>,
+    /// Service d'embedding de l'hôte (amendement du 2026-12-03, lot 7, `S7`) : passé à la mémoire et à l'outil
+    /// `skill` de la session. `None` par défaut ; rupture du littéral, notée au CHANGELOG.
+    #[cfg(feature = "embedding")]
+    pub embedding: Option<crate::embedding::config::EmbeddingService>,
     /// Couture d'inférence : [`RigInferenceFactory`] en production. Traité `pub(crate)` : la
     /// couture n'est pas une surface publique — `AssembleDeps::new` pose la fabrique de
     /// production, les tests de ce fichier remplacent le champ.
@@ -207,6 +211,8 @@ impl AssembleDeps {
             hub,
             clock: Arc::new(SystemClock::new()),
             host: None,
+            #[cfg(feature = "embedding")]
+            embedding: None,
             inference: Arc::new(RigInferenceFactory),
             mcp: Arc::new(RmcpConnectorFactory),
         }
@@ -464,7 +470,7 @@ async fn assemble_with(
     // (clé du provider, jeton) ; le test `le_skill_masque_la_cle_du_provider` n'observe que ce chemin.
     // Amendement du 2026-12-03 (a) : prompt rendu puis masqué, avant que `skills` ne parte dans l'outil.
     let prompt = prompt_de_session(&resolved, &scope, &skills, state.created_at(), token.as_ref())?;
-    let skill_tool = skill_tool_de_session(skills, &resolved, state.created_at(), &limits, token.as_ref())?;
+    let skill_tool = skill_tool_de_session(deps, skills, &resolved, &state, &limits, token.as_ref())?;
     let segment = SegmentContext::new(
         prompt,
         vec![rhai_pad_definition(), skill_definition()],
@@ -855,6 +861,8 @@ fn build_engine(
         session,
         sink: &sink,
         clock: &deps.clock,
+        #[cfg(feature = "embedding")]
+        embedding: deps.embedding.as_ref(),
     };
     let memory = memory_modules(nature_de_memoire(kind), &memory_env)?;
     let mut builder = register_modules(
@@ -957,17 +965,22 @@ fn prompt_systeme(
 /// Outil `skill` d'une session (amendement du 2026-12-01, point (d)) : les skills présentés, le
 /// contexte résolu et le redactor de la session (secrets du provider et du jeton).
 fn skill_tool_de_session(
+    deps: &AssembleDeps,
     skills: SessionSkills,
     resolved: &Resolved,
-    started_at: Timestamp,
+    state: &SessionState,
     limits: &ScratchpadLimits,
     token: Option<&Zeroizing<String>>,
 ) -> Result<Arc<SkillTool>, LymailleError> {
+    #[cfg(not(feature = "embedding"))]
+    let _ = deps;
     skills.into_tool(
         resolved.definition.id(),
-        started_at,
+        state.created_at(),
         limits,
         configured_redactor(resolved.api_key.as_ref(), token),
+        #[cfg(feature = "embedding")]
+        deps.embedding.as_ref(),
     )
 }
 
@@ -1525,6 +1538,8 @@ mod tests {
             hub: Arc::new(EventHub::new(None, 16)),
             clock: Arc::new(SystemClock::new()),
             host: None,
+            #[cfg(feature = "embedding")]
+            embedding: None,
             inference: Arc::new(ScriptFactory(provider)),
             mcp: spy,
         }
@@ -2627,6 +2642,83 @@ mod tests {
         );
     }
 
+    /// Scenario S7 (`assemble.sdd`, amendement du 2026-12-03, lot 7) : une session montée avec un service
+    /// d'embedding retrouve, par la recherche de sa mémoire de session, la Memory qu'elle vient d'écrire.
+    #[cfg(feature = "embedding")]
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "exige PostgreSQL (MIRYAD_TEST_PG_URL)"]
+    async fn la_memoire_de_session_se_cherche_par_le_sens_avec_un_service() {
+        use sea_orm_migration::MigratorTrait as _;
+        let db = crate::embedding::test_support::pg_db().await;
+        crate::migration::Migrator::up(&db, None)
+            .await
+            .expect("les tables de la crate se posent sur le banc");
+        wire_catalog(&db).await;
+        let alice = compte(&db, "alice", false).await;
+        put_agent(&db, &alice, &agent("dev", AgentKind::Work)).await;
+
+        let texte_memoire = ::lymaille::memory_embedding_text(
+            &::lymaille::Memory::new("memoire-s7", "titre", "corps-s7")
+                .expect("la Memory de fixture est valide"),
+        );
+        let fournisseur = Arc::new(
+            crate::embedding::test_support::ScriptedProvider::nouveau("assemble-s7", 3)
+                .avec_vecteur("sujet", vec![1.0, 0.0, 0.0])
+                .avec_vecteur(&texte_memoire, vec![1.0, 0.0, 0.0]),
+        );
+        let service = crate::lymaille::store::vector::register_lymaille_memories(
+            crate::embedding::config::EmbeddingService::new(db.clone())
+                .expect("le service d'embedding se monte")
+                .with_provider(fournisseur)
+                .expect("le fournisseur se monte"),
+        )
+        .expect("la cible des Memory s'enregistre");
+        let deps = AssembleDeps {
+            embedding: Some(service),
+            ..deps_with(
+                db.clone(),
+                Arc::new(ScriptedProvider::new(Vec::new())),
+                SpyFactory::new(),
+            )
+        };
+        let clock = SystemClock::new();
+        let redactor = Redactor::default();
+        let env = RunEnv::new("s7", &redactor, &clock);
+
+        let session = SessionId::new("s-s7").expect("identifiant de session de test");
+        inserer_session(&deps, &alice, &session, "", SessionKind::Work).await;
+        let assembled = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("l'assemblage de la session réussit");
+        let pad = Scratchpad::new(assembled.engine());
+        let ecrite = pad
+            .run(
+                r#"memory_session::create("memoire-s7", "titre", "corps-s7"); "ok""#,
+                &CancelHandle::new(),
+                &env,
+            )
+            .await;
+        assert!(
+            matches!(ecrite.status(), RunStatus::Ok),
+            "la session écrit sa Memory de session : {:?} {}",
+            ecrite.status(),
+            ecrite.text()
+        );
+        let trouvee = pad
+            .run(
+                r#"memory_session::search("sujet", 3).to_string()"#,
+                &CancelHandle::new(),
+                &env,
+            )
+            .await;
+        assert!(
+            matches!(trouvee.status(), RunStatus::Ok) && trouvee.text().contains("memoire-s7"),
+            "la session retrouve par le sens la Memory qu'elle a écrite : {:?} {}",
+            trouvee.status(),
+            trouvee.text()
+        );
+    }
+
     /// Scenario « un rôle au nom d'un module de mémoire est refusé » (amendement du 2026-12-01,
     /// point (a)) : `taken` porte `MEMORY_MODULE_NAMES`, un rôle `memory_user` lié à un serveur
     /// valide échoue comme un nom déjà pris, avant tout montage de connecteur.
@@ -3035,6 +3127,69 @@ mod tests {
         );
     }
 
+    /// Scenario S7, côté `skill` (`assemble.sdd`, amendement du 2026-12-03, lot 7) : une session montée
+    /// avec un service appelle l'outil `skill` avec une `query` et reçoit un résultat sémantique, pas
+    /// l'erreur d'index absent.
+    #[cfg(feature = "embedding")]
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "exige PostgreSQL (MIRYAD_TEST_PG_URL)"]
+    async fn le_skill_de_session_cherche_par_le_sens_avec_un_service() {
+        use sea_orm_migration::MigratorTrait as _;
+        let db = crate::embedding::test_support::pg_db().await;
+        crate::migration::Migrator::up(&db, None)
+            .await
+            .expect("les tables de la crate se posent sur le banc");
+        wire_catalog(&db).await;
+        let alice = compte(&db, "alice", false).await;
+        put_agent(&db, &alice, &agent("dev", AgentKind::Work)).await;
+        put_active_toolset(
+            &db,
+            &toolset_avec_skill("G_ops", skill_de_test("deploy", "Déploie le service.")),
+            None,
+        )
+        .await;
+        inserer_contexte(&db, alice.user_id, "moncontexte", &["G_ops"], &[]).await;
+
+        let texte_skill =
+            ::lymaille::skill_embedding_text("deploy", "le skill deploy", "Déploie le service.");
+        let fournisseur_semantique = Arc::new(
+            crate::embedding::test_support::ScriptedProvider::nouveau("assemble-skill-s7", 3)
+                .avec_vecteur("sujet", vec![1.0, 0.0, 0.0])
+                .avec_vecteur(&texte_skill, vec![1.0, 0.0, 0.0]),
+        );
+        let service = crate::lymaille::store::vector::register_lymaille_memories(
+            crate::embedding::config::EmbeddingService::new(db.clone())
+                .expect("le service d'embedding se monte")
+                .with_provider(fournisseur_semantique)
+                .expect("le fournisseur se monte"),
+        )
+        .expect("la cible des Memory s'enregistre");
+
+        let provider = Arc::new(ScriptedProvider::new(vec![
+            Ok(appel_skill("c1", json!({"query": "sujet", "limit": 2}))),
+            Ok(final_text("fin")),
+        ]));
+        let deps = AssembleDeps {
+            embedding: Some(service),
+            ..deps_with(db.clone(), Arc::clone(&provider), SpyFactory::new())
+        };
+        let session = SessionId::new("s-skill-s7").expect("identifiant de session de test");
+        inserer_session(&deps, &alice, &session, "moncontexte", SessionKind::Work).await;
+        let mut assembled = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("l'assemblage de travail réussit");
+        let _tour = assembled.run_turn("bonjour").await.expect("le tour se joue");
+
+        let requetes = provider.requests();
+        let resultats = resultats_d_outil(requetes.last().expect("au moins une requête"));
+        assert_eq!(resultats.len(), 1, "un résultat d'outil : {resultats:?}");
+        assert!(
+            resultats[0].contains("deploy") && !resultats[0].contains("no semantic index"),
+            "l'outil skill de la session cherche par le sens : {}",
+            resultats[0]
+        );
+    }
+
     /// Point (d) du Must : le redactor de l'outil `skill` est celui de la session. Le corps d'un
     /// skill qui cite la clé du provider ne la rend jamais.
     #[tokio::test(flavor = "multi_thread")]
@@ -3093,14 +3248,15 @@ mod tests {
         let limits = ScratchpadLimits::new();
         let assembled = assemble(&toolsets, &Capabilities::compiled(), &contexte, &limits);
         let skills = SessionSkills::collect(&toolsets, assembled.presentation(), contexte);
-        let outil = skill_tool_de_session(
-            skills,
-            &resolved,
-            Timestamp::from_millis(1_796_119_200_000),
-            &limits,
-            None,
-        )
-        .expect("l'outil skill se monte");
+        let etat = SessionState::new(
+            SessionId::new("s-masque").expect("identifiant de session de test"),
+            AgentRef::new(resolved.definition.id(), resolved.definition.fingerprint()),
+            "moncontexte",
+            BTreeMap::new(),
+            deps.clock.now(),
+        );
+        let outil = skill_tool_de_session(&deps, skills, &resolved, &etat, &limits, None)
+            .expect("l'outil skill se monte");
         let texte = outil.call(Some("secret"), None).expect("le skill se rend");
         assert!(texte.contains("la clé est"), "le skill est bien rendu : {texte}");
         assert!(

@@ -4,14 +4,22 @@
 
 use std::sync::Arc;
 
+#[cfg(feature = "embedding")]
+use ::lymaille::SemanticIndex;
 use ::lymaille::{
     AgentKind, Clock, EngineBuilder, EventSink, MemoryAccess, MemoryLevel, MemoryScopes, NativeModule,
     Presentation, Redactor, ResolvedContext, ScratchpadLimits, SessionId, SessionMeta, Skill, SkillTool,
     Timestamp, Toolset, builtin_rhai_pad_skill, memory_module, memory_module_read_only, native_modules,
 };
 
+#[cfg(feature = "embedding")]
+use crate::embedding::config::EmbeddingService;
 use crate::lymaille::LymailleError;
+#[cfg(feature = "embedding")]
+use crate::lymaille::semantic::{MemoryIndex, SkillIndex};
 use crate::lymaille::store::LymailleStores;
+#[cfg(feature = "embedding")]
+use crate::lymaille::store::vector::MEMORIES_TABLE;
 
 /// Noms Rhai des modules de Memory montés par ce fichier, dans l'ordre de la table `lymaille`.
 pub(crate) const MEMORY_MODULE_NAMES: [&str; 2] = ["memory_session", "memory_user"];
@@ -26,6 +34,10 @@ pub(crate) struct MemoryEnv<'a> {
     pub(crate) sink: &'a Arc<dyn EventSink>,
     /// Horloge des événements.
     pub(crate) clock: &'a Arc<dyn Clock>,
+    /// Service d'embedding de l'hôte (amendement du 2026-12-03, lot 7) : quand la cible des Memory y est
+    /// enregistrée, les niveaux montés portent leur index sémantique.
+    #[cfg(feature = "embedding")]
+    pub(crate) embedding: Option<&'a EmbeddingService>,
 }
 
 /// Rend les modules de Memory d'une nature d'agent, dans l'ordre de la table `lymaille`.
@@ -41,7 +53,10 @@ pub(crate) fn memory_modules(
     // Les stores et les portées sont ceux du `subject` : la référence utilisateur est ce `subject`,
     // la référence partagée reste vide (le niveau partagé n'est jamais monté ici).
     let memories = Arc::new(env.stores.memories());
-    let scopes = || MemoryScopes::new(env.stores.subject(), "", env.session);
+    let scopes = |level: MemoryLevel, reference: &str| {
+        let portees = MemoryScopes::new(env.stores.subject(), "", env.session);
+        indexed(portees, env, level, reference)
+    };
     let mut modules = Vec::new();
     for native in native_modules(kind, false, false) {
         let name = native.name();
@@ -49,21 +64,21 @@ pub(crate) fn memory_modules(
             NativeModule::MemorySession => memory_module(
                 MemoryLevel::Session,
                 Arc::clone(&memories),
-                scopes(),
+                scopes(MemoryLevel::Session, env.session.as_str()),
                 Arc::clone(env.sink),
                 Arc::clone(env.clock),
             ),
             NativeModule::MemoryUser(MemoryAccess::Read) => memory_module_read_only(
                 MemoryLevel::User,
                 Arc::clone(&memories),
-                scopes(),
+                scopes(MemoryLevel::User, env.stores.subject()),
                 Arc::clone(env.sink),
                 Arc::clone(env.clock),
             ),
             NativeModule::MemoryUser(MemoryAccess::ReadWrite) => memory_module(
                 MemoryLevel::User,
                 Arc::clone(&memories),
-                scopes(),
+                scopes(MemoryLevel::User, env.stores.subject()),
                 Arc::clone(env.sink),
                 Arc::clone(env.clock),
             ),
@@ -75,6 +90,39 @@ pub(crate) fn memory_modules(
         modules.push((name, module));
     }
     Ok(modules)
+}
+
+/// Porte à un niveau de Memory son index sémantique (`natives.sdd`, amendement du 2026-12-03, lot 7) :
+/// avec un service dont la cible des Memory est enregistrée, l'index de la portée `(subject, niveau,
+/// référence)` ; sans service, les portées restent telles quelles, et la recherche répond l'index absent.
+#[cfg(feature = "embedding")]
+fn indexed(portees: MemoryScopes, env: &MemoryEnv<'_>, level: MemoryLevel, reference: &str) -> MemoryScopes {
+    match env
+        .embedding
+        .filter(|service| service.target(MEMORIES_TABLE).is_some())
+    {
+        Some(service) => portees.with_index(
+            level,
+            SemanticIndex::new(Arc::new(MemoryIndex::new(
+                service.clone(),
+                env.stores.subject().to_owned(),
+                level,
+                reference.to_owned(),
+            ))),
+        ),
+        None => portees,
+    }
+}
+
+/// Sans la feature `embedding`, il n'y a pas d'index : les portées restent telles quelles.
+#[cfg(not(feature = "embedding"))]
+fn indexed(
+    portees: MemoryScopes,
+    _env: &MemoryEnv<'_>,
+    _level: MemoryLevel,
+    _reference: &str,
+) -> MemoryScopes {
+    portees
 }
 
 /// Enregistre chaque module rendu sous son nom, dans l'ordre reçu.
@@ -180,10 +228,26 @@ impl SessionSkills {
         started_at: Timestamp,
         limits: &ScratchpadLimits,
         redactor: Redactor,
+        #[cfg(feature = "embedding")] embedding: Option<&EmbeddingService>,
     ) -> Result<Arc<SkillTool>, LymailleError> {
+        // Index des skills retenus (amendement du 2026-12-03, lot 7) : nom et texte `skill_embedding_text`.
+        #[cfg(feature = "embedding")]
+        let index = embedding.map(|service| {
+            let skills = self
+                .presented
+                .iter()
+                .map(|(_, skill)| {
+                    (
+                        skill.name().to_owned(),
+                        ::lymaille::skill_embedding_text(skill.name(), skill.description(), skill.body()),
+                    )
+                })
+                .collect();
+            SemanticIndex::new(Arc::new(SkillIndex::new(service.clone(), skills)))
+        });
         let session = self.session_meta(agent, started_at)?;
         let builtin = builtin_rhai_pad_skill(limits).map_err(|error| unavailable(&error))?;
-        SkillTool::new(
+        let tool = SkillTool::new(
             self.presented,
             builtin,
             self.context,
@@ -191,8 +255,13 @@ impl SessionSkills {
             limits.render_cap_chars(),
             Arc::new(redactor),
         )
-        .map(Arc::new)
-        .map_err(|error| unavailable(&error))
+        .map_err(|error| unavailable(&error))?;
+        #[cfg(feature = "embedding")]
+        let tool = match index {
+            Some(index) => tool.with_semantic_index(index),
+            None => tool,
+        };
+        Ok(Arc::new(tool))
     }
 }
 
@@ -266,6 +335,8 @@ mod tests {
             session,
             sink: &sink,
             clock: &clock,
+            #[cfg(feature = "embedding")]
+            embedding: None,
         };
         let modules = memory_modules(kind, &env).expect("les modules de Memory se rendent");
         let engine = register_modules(
@@ -304,6 +375,8 @@ mod tests {
                 session: &session,
                 sink: &sink,
                 clock: &clock,
+                #[cfg(feature = "embedding")]
+                embedding: None,
             };
             let names: Vec<&str> = memory_modules(kind, &env)
                 .expect("les modules de Memory se rendent")
@@ -569,6 +642,8 @@ mod tests {
                 Timestamp::from_millis(DEBUT_MS),
                 &limits,
                 Redactor::new(),
+                #[cfg(feature = "embedding")]
+                None,
             )
             .expect("l'outil skill se monte");
 
@@ -610,7 +685,14 @@ mod tests {
         ];
         for instant in hors_bornes {
             let erreur = SessionSkills::collect(&[], &Presentation::new(), contexte_vide())
-                .into_tool("agent-test", instant, &limits, Redactor::new())
+                .into_tool(
+                    "agent-test",
+                    instant,
+                    &limits,
+                    Redactor::new(),
+                    #[cfg(feature = "embedding")]
+                    None,
+                )
                 .expect_err("un début de session non représentable est refusé");
             assert!(
                 matches!(&erreur, LymailleError::InvalidDefinition(message) if message == "session start out of range"),
@@ -638,7 +720,14 @@ mod tests {
             .add_secret("s3cret-value-123")
             .expect("le secret de fixture est accepté");
         let outil = SessionSkills::collect(&toolsets, assembled.presentation(), contexte_avec_cluster())
-            .into_tool("agent-test", Timestamp::from_millis(DEBUT_MS), &limits, redactor)
+            .into_tool(
+                "agent-test",
+                Timestamp::from_millis(DEBUT_MS),
+                &limits,
+                redactor,
+                #[cfg(feature = "embedding")]
+                None,
+            )
             .expect("l'outil skill se monte");
 
         let texte = outil.call(Some("deploy"), None).expect("le skill se lit");
@@ -683,7 +772,14 @@ mod tests {
         let prompt = render_prompt(corps, &contexte_vide(), &meta).expect("le gabarit du prompt se rend");
 
         let outil = SessionSkills::collect(&toolsets, assembled.presentation(), contexte_vide())
-            .into_tool("main", debut, &limits, Redactor::new())
+            .into_tool(
+                "main",
+                debut,
+                &limits,
+                Redactor::new(),
+                #[cfg(feature = "embedding")]
+                None,
+            )
             .expect("l'outil skill se monte");
         let texte = outil.call(Some("deploy"), None).expect("le skill se lit");
 
@@ -694,6 +790,192 @@ mod tests {
         assert_eq!(
             prompt, texte,
             "le prompt système et l'outil skill rendent les mêmes valeurs"
+        );
+    }
+
+    /// Exécute `script` comme `execute`, avec `embedding` pour les index sémantiques des niveaux.
+    #[cfg(feature = "embedding")]
+    async fn execute_avec(
+        kind: AgentKind,
+        stores: &LymailleStores,
+        session: &SessionId,
+        script: &str,
+        embedding: Option<&crate::embedding::config::EmbeddingService>,
+    ) -> RunOutcome {
+        let sink: Arc<dyn EventSink> = Arc::new(NullSink::new());
+        let clock: Arc<dyn Clock> = Arc::new(ManualClock::new(Timestamp::from_millis(1_000)));
+        let env = MemoryEnv {
+            stores,
+            session,
+            sink: &sink,
+            clock: &clock,
+            embedding,
+        };
+        let modules = memory_modules(kind, &env).expect("les modules de Memory se rendent");
+        let engine = register_modules(
+            ScratchpadEngine::builder(ScratchpadLimits::new(), Presentation::new()),
+            modules,
+        )
+        .build()
+        .expect("le moteur de test se construit");
+        let pad = Scratchpad::new(Arc::new(engine));
+        let redactor = Redactor::new();
+        let run_env = RunEnv::new("agent-de-test", &redactor, clock.as_ref());
+        pad.run(script, &CancelHandle::new(), &run_env).await
+    }
+
+    /// Scenario « avec un service, la mémoire et les skills se cherchent ; sans, l'index est absent »
+    /// (`natives.sdd`, amendement du 2026-12-03, lot 7) : avec un service dont la cible des Memory est
+    /// enregistrée, les deux niveaux de mémoire et l'outil `skill` ont leur index ; sans service, ils
+    /// répondent l'erreur d'index absent de `lymaille`.
+    #[cfg(feature = "embedding")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "exige PostgreSQL (MIRYAD_TEST_PG_URL)"]
+    async fn avec_un_service_la_memoire_et_les_skills_se_cherchent_sans_lindex_est_absent() {
+        use sea_orm_migration::MigratorTrait as _;
+        let db = crate::embedding::test_support::pg_db().await;
+        crate::migration::Migrator::up(&db, None)
+            .await
+            .expect("les tables de la crate se posent sur le banc");
+        let stores = LymailleStores::new(db.clone(), "alice");
+        let session = SessionId::new("s-s6").expect("identifiant de session non vide");
+
+        let memoire = ::lymaille::Memory::new("profil", "titre", "corps").expect("une Memory valide");
+        let texte_memoire = ::lymaille::memory_embedding_text(&memoire);
+        let texte_skill =
+            ::lymaille::skill_embedding_text("deploy", "déploie le service", "Déploie le service.");
+        let fournisseur = Arc::new(
+            crate::embedding::test_support::ScriptedProvider::nouveau("natives-s6", 3)
+                .avec_vecteur("sujet", vec![1.0, 0.0, 0.0])
+                .avec_vecteur(&texte_memoire, vec![1.0, 0.0, 0.0])
+                .avec_vecteur(&texte_skill, vec![1.0, 0.0, 0.0]),
+        );
+        let service = crate::lymaille::store::vector::register_lymaille_memories(
+            crate::embedding::config::EmbeddingService::new(db.clone())
+                .expect("le service d'embedding se monte")
+                .with_provider(fournisseur)
+                .expect("le fournisseur se monte"),
+        )
+        .expect("la cible des Memory s'enregistre");
+
+        let ecrite = execute(
+            AgentKind::Config,
+            &stores,
+            &session,
+            r#"memory_user::create("profil", "titre", "corps"); "ok""#,
+        )
+        .await;
+        assert!(
+            succeeded(&ecrite),
+            "la Memory utilisateur s'écrit: {}",
+            ecrite.text()
+        );
+
+        // Avec le service : la mémoire utilisateur se cherche et rend la Memory écrite.
+        let avec = execute_avec(
+            AgentKind::Work,
+            &stores,
+            &session,
+            r#"memory_user::search("sujet", 3)"#,
+            Some(&service),
+        )
+        .await;
+        assert!(
+            succeeded(&avec) && avec.text().contains("profil"),
+            "avec un service, la mémoire utilisateur se cherche: {}",
+            avec.text()
+        );
+        // Sans service : l'index est absent, erreur explicite de `lymaille`.
+        let sans = execute_avec(
+            AgentKind::Work,
+            &stores,
+            &session,
+            r#"memory_user::search("sujet", 3)"#,
+            None,
+        )
+        .await;
+        assert!(
+            failed(&sans) && sans.text().contains("no semantic index"),
+            "sans service, la recherche de mémoire répond l'index absent: {}",
+            sans.text()
+        );
+
+        // Les skills : avec le service, l'outil cherche ; sans, il répond l'index absent.
+        let toolsets = vec![toolset_avec(
+            "ops",
+            skill("deploy", "déploie le service", "Déploie le service."),
+        )];
+        let limits = ScratchpadLimits::new();
+        let assembled = assemble(&toolsets, &Capabilities::compiled(), &contexte_vide(), &limits);
+        let requete = json!({"query": "sujet", "limit": 2});
+        let avec_index = SessionSkills::collect(&toolsets, assembled.presentation(), contexte_vide())
+            .into_tool(
+                "main",
+                Timestamp::from_millis(DEBUT_MS),
+                &limits,
+                Redactor::new(),
+                Some(&service),
+            )
+            .expect("l'outil skill se monte avec le service");
+        let trouve = ::lymaille::NativeTool::call(avec_index.as_ref(), &requete, &CancelHandle::new()).await;
+        assert!(
+            trouve.as_ref().is_ok_and(|texte| texte.contains("deploy")),
+            "avec un service, l'outil skill cherche par le sens: {trouve:?}"
+        );
+        let sans_index = SessionSkills::collect(&toolsets, assembled.presentation(), contexte_vide())
+            .into_tool(
+                "main",
+                Timestamp::from_millis(DEBUT_MS),
+                &limits,
+                Redactor::new(),
+                None,
+            )
+            .expect("l'outil skill se monte sans service");
+        let absent = ::lymaille::NativeTool::call(sans_index.as_ref(), &requete, &CancelHandle::new()).await;
+        assert!(
+            absent
+                .as_ref()
+                .is_err_and(|erreur| erreur.contains("no semantic index is provided for the skills")),
+            "sans service, l'outil skill répond l'index absent: {absent:?}"
+        );
+    }
+
+    /// Scenario « un service sans cible des Memory laisse l'index absent » (`natives.sdd`, amendement du
+    /// 2026-12-03, lot 7) : un service présent dont la cible des Memory n'est pas enregistrée ne donne
+    /// aucun index aux niveaux de mémoire ; la recherche répond l'index absent de `lymaille`.
+    #[cfg(feature = "embedding")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "exige PostgreSQL (MIRYAD_TEST_PG_URL)"]
+    async fn un_service_sans_cible_des_memory_laisse_lindex_absent() {
+        use sea_orm_migration::MigratorTrait as _;
+        let db = crate::embedding::test_support::pg_db().await;
+        crate::migration::Migrator::up(&db, None)
+            .await
+            .expect("les tables de la crate se posent sur le banc");
+        let stores = LymailleStores::new(db.clone(), "alice");
+        let session = SessionId::new("s-sans-cible").expect("identifiant de session non vide");
+        let fournisseur = Arc::new(crate::embedding::test_support::ScriptedProvider::nouveau(
+            "natives-sans-cible",
+            3,
+        ));
+        // Le service a un fournisseur, mais `register_lymaille_memories` n'est pas appelé.
+        let service = crate::embedding::config::EmbeddingService::new(db.clone())
+            .expect("le service d'embedding se monte")
+            .with_provider(fournisseur)
+            .expect("le fournisseur se monte");
+
+        let sans_cible = execute_avec(
+            AgentKind::Work,
+            &stores,
+            &session,
+            r#"memory_user::search("sujet", 3)"#,
+            Some(&service),
+        )
+        .await;
+        assert!(
+            failed(&sans_cible) && sans_cible.text().contains("no semantic index"),
+            "sans cible des Memory, la recherche répond l'index absent: {}",
+            sans_cible.text()
         );
     }
 }

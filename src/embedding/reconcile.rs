@@ -545,7 +545,7 @@ pub(crate) async fn reconcile_with(
 ///
 /// [`EmbeddingFailure::Db`] pour tout `DbErr` nu levé par la base ;
 /// [`EmbeddingFailure::Invalid`] nommant `not_registered` si la table n'est pas enregistrée.
-#[cfg_attr(not(feature = "lymaille"), allow(dead_code))] // ../lymaille/semantic.sdd, case S4 : consommateur `MemoryIndex`, sous `lymaille`.
+#[cfg_attr(not(feature = "lymaille"), allow(dead_code))] // ../lymaille/semantic.sdd, S4 : consommé par `MemoryIndex` sous `lymaille` seulement ; sans `lymaille`, aucun consommateur.
 pub(crate) async fn reconcile_scope(
     service: &EmbeddingService,
     table: &str,
