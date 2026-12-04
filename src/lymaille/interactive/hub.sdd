@@ -152,13 +152,18 @@ Tasks:
     a. **Fuite de traces entre tests** : `tracing-core` fige pour tout le processus l'intérêt d'un point de trace sur le répartiteur du
       premier thread qui le traverse quand un seul répartiteur vit ; un test passé par un point de trace avant d'installer sa capture le
       rend muet pour la suite (`un_curseur_arrive…` échoue déjà 5/5 en paire avec `un_abonne_tardif…`, HEAD compris). Un helper de capture
-      commun aux tests de ./hub.rs enregistre une fois pour toutes un second répartiteur permanent, de sorte que l'intérêt reste combiné ;
-      tous les tests de ./hub.rs qui capturent des traces passent par lui. Preuve : la paire ci-dessus 20/20, et chaque test converti en
-      paire avec `un_abonne_tardif…` 20/20.
+      commun aux tests de ./hub.rs enregistre une fois pour toutes un second répartiteur permanent — **enregistré, jamais posé en défaut
+      global** (`set_global_default` entre en conflit avec ../../workflow/rhai_step.rs, qui pose le sien ; précision du 2026-12-04) —, de
+      sorte que l'intérêt reste combiné ;
+      tous les tests de ./hub.rs qui capturent des traces passent par lui. Preuve (amendée le 2026-12-04 : la paire ci-dessus ne témoigne plus,
+      la capture d'`un_abonne_tardif…` ayant été avancée) : un **test témoin permanent** — un autre fil traverse hors capture le point de trace
+      « journal batch delivered », puis le test attend sa propre trace — rouge sans le répartiteur permanent, vert avec ; chaque test
+      converti en paire avec `un_abonne_tardif…` 20/20 ; `cargo test` vert sur les quatre profils (dont `rhai_step` sous `workflow`).
     b. **`journal_settled`** (oublié de l'inventaire) : nombre fixe d'essais remplacé par l'échéance de la famille 1 ; son `sleep(50 ms)`
-      remplacé par l'attente de la trace « journal batch delivered » (Must ci-dessus, seule modification de production de la case).
+      remplacé par l'attente des traces « journal batch delivered » **dont la somme des champs `events` atteint le compte attendu** (un lot
+      quelconque ne suffit pas ; précision du 2026-12-04) — Must ci-dessus, seule modification de production de la case.
     c. L'attente « relay cursor » qui ne fait rien après la relecture de `un_abonne_tardif…` est retirée ; les commentaires périmés
-      (`wait_until` « 500 ms max ») sont corrigés. Les bornes `elapsed < 5 s` (des `emit` synchrones, marge ≥ 30×) restent.
+      (`wait_until` « 500 ms max », « les attentes sont des `sleep` bornés ») sont corrigés. Les bornes `elapsed < 5 s` (des `emit` synchrones, marge ≥ 30×) restent.
     d. Les passages locaux sous le banc se font avec `--test-threads=8` (le banc local est limité à 768 Mi).
 Done when:
   Les `Scenario` sont verts sous `lymaille` ; la spec est relue et approuvée avant ./hub.rs.
