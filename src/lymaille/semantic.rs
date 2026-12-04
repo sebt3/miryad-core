@@ -4,7 +4,12 @@
 //! Phase test-first de la case S4 : squelette de `MemoryIndex` et tests du banc d'abord.
 
 use std::collections::HashMap;
+use std::collections::VecDeque;
 use std::num::NonZeroUsize;
+use std::sync::Mutex;
+use std::sync::OnceLock;
+use std::sync::PoisonError;
+use std::time::Duration;
 
 use ::lymaille::MemoryLevel;
 use ::lymaille::SemanticSearch;
@@ -17,9 +22,14 @@ use sea_orm::sea_query::Alias;
 use sea_orm::sea_query::Expr;
 use sea_orm::sea_query::ExprTrait as _;
 use sea_orm::sea_query::Query;
+use sha2::Digest as _;
+use sha2::Sha256;
+use tokio::time::timeout;
 use vynil_core::rt::block_on;
 
 use crate::embedding::config::EmbeddingService;
+use crate::embedding::provider::EmbeddingProvider;
+use crate::embedding::provider::embed_checked;
 use crate::embedding::reconcile::reconcile_scope;
 use crate::embedding::search::MAX_SEARCH_LIMIT;
 use crate::embedding::search::SearchParams;
@@ -198,8 +208,556 @@ async fn relire(
         .collect())
 }
 
+/// Plafond du cache des vecteurs de skills, par processus (`./semantic.sdd`, `Exposes`, `OI-12`).
+pub(crate) const SKILL_CACHE_MAX: usize = 1_024;
+
+/// Clé du cache : empreinte `sha256` du texte, modèle, dimension (`./semantic.sdd`, `Must`).
+pub(crate) type ClefSkill = (String, String, i32);
+
+/// Cache LRU des vecteurs de skills (`./semantic.sdd`, `Must`) : la moins récemment lue est
+/// évincée au-delà de `capacite` entrées.
+pub(crate) struct CacheVecteurs {
+    capacite: usize,
+    vecteurs: HashMap<ClefSkill, Vec<f64>>,
+    /// Clés de la moins récemment lue (devant) à la plus récente (derrière).
+    ordre: VecDeque<ClefSkill>,
+}
+
+impl CacheVecteurs {
+    pub(crate) fn new(capacite: usize) -> Self {
+        Self {
+            capacite,
+            vecteurs: HashMap::new(),
+            ordre: VecDeque::new(),
+        }
+    }
+
+    /// Le vecteur de `clef`, s'il est en cache ; la lecture le rend le plus récent.
+    pub(crate) fn get(&mut self, clef: &ClefSkill) -> Option<Vec<f64>> {
+        let vecteur = self.vecteurs.get(clef)?.clone();
+        self.toucher(clef);
+        Some(vecteur)
+    }
+
+    /// Range `vecteur` sous `clef` ; au-delà de la capacité, la plus ancienne part.
+    pub(crate) fn put(&mut self, clef: ClefSkill, vecteur: Vec<f64>) {
+        if self.vecteurs.insert(clef.clone(), vecteur).is_some() {
+            self.toucher(&clef);
+            return;
+        }
+        self.ordre.push_back(clef);
+        while self.ordre.len() > self.capacite {
+            if let Some(ancienne) = self.ordre.pop_front() {
+                self.vecteurs.remove(&ancienne);
+            }
+        }
+    }
+
+    /// Déplace `clef` en queue de l'ordre d'usage.
+    fn toucher(&mut self, clef: &ClefSkill) {
+        let position = self.ordre.iter().position(|cle| cle == clef);
+        if let Some(cle) = position.and_then(|position| self.ordre.remove(position)) {
+            self.ordre.push_back(cle);
+        }
+    }
+}
+
+/// Cache global au processus des vecteurs de skills (`./semantic.sdd`, `OI-12` : 1 024 entrées).
+static CACHE_SKILLS: OnceLock<Mutex<CacheVecteurs>> = OnceLock::new();
+
+fn cache_skills() -> &'static Mutex<CacheVecteurs> {
+    CACHE_SKILLS.get_or_init(|| Mutex::new(CacheVecteurs::new(SKILL_CACHE_MAX)))
+}
+
+/// Index sémantique des skills présentés à une session (`./semantic.sdd`, `Exposes`).
+#[allow(dead_code)] // ./natives.sdd, case S6 : consommateur attendu (l'outil `skill`).
+pub(crate) struct SkillIndex {
+    service: EmbeddingService,
+    skills: Vec<(String, String)>,
+}
+
+#[allow(dead_code)] // ./natives.sdd, case S6 : consommateur attendu (l'outil `skill`).
+impl SkillIndex {
+    /// Index des skills (nom, texte `skill_embedding_text`) sur le service d'embedding.
+    pub(crate) fn new(service: EmbeddingService, skills: Vec<(String, String)>) -> Self {
+        Self { service, skills }
+    }
+}
+
+#[allow(dead_code)] // ./natives.sdd, case S6 : consommateur attendu (l'outil `skill`).
+impl SemanticSearch for SkillIndex {
+    /// Recherche des skills par similarité cosinus (`./semantic.sdd`, `Must`) : la requête est
+    /// vectorisée, les textes absents du cache aussi (un seul lot), puis les `limit` meilleurs
+    /// couples `(score, nom)`, `score = 1 − distance / 2` avec `distance = 1 − cos`.
+    fn search(&self, query: &str, limit: NonZeroUsize) -> Result<Vec<(f64, String)>, SemanticSearchError> {
+        let limite = Ord::min(
+            u64::try_from(limit.get()).unwrap_or(MAX_SEARCH_LIMIT),
+            MAX_SEARCH_LIMIT,
+        );
+        validate(SearchParams {
+            query: query.to_owned(),
+            limit: Some(limite),
+            max_distance: None,
+        })
+        .map_err(|_| SemanticSearchError::new(REQUETE_INVALIDE))?;
+        if self.skills.is_empty() {
+            return Ok(Vec::new());
+        }
+        let Some(fournisseur) = self.service.provider() else {
+            tracing::warn!(
+                categorie = "fournisseur_absent",
+                "recherche des skills indisponible"
+            );
+            return Err(SemanticSearchError::new(SEARCH_UNAVAILABLE));
+        };
+        let delai = Duration::from_secs(self.service.limits().query_timeout_secs);
+        let classement = block_on(classer(
+            fournisseur,
+            delai,
+            &self.skills,
+            query,
+            usize::try_from(limite).unwrap_or(usize::MAX),
+        ));
+        match classement {
+            Ok(Ok(resultats)) => Ok(resultats),
+            Ok(Err(categorie)) => {
+                tracing::warn!(categorie, "recherche des skills indisponible");
+                Err(SemanticSearchError::new(SEARCH_UNAVAILABLE))
+            }
+            Err(_) => {
+                tracing::warn!(categorie = "runtime", "recherche des skills indisponible");
+                Err(SemanticSearchError::new(SEARCH_UNAVAILABLE))
+            }
+        }
+    }
+}
+
+/// Classement des skills (`SkillIndex::search`) : `Err(catégorie)` fixe quand la voie vectorielle
+/// échoue, sans rien de la requête ni des textes.
+async fn classer(
+    fournisseur: &dyn EmbeddingProvider,
+    delai: Duration,
+    skills: &[(String, String)],
+    query: &str,
+    limit: usize,
+) -> Result<Vec<(f64, String)>, &'static str> {
+    let modele = fournisseur.model_id().to_owned();
+    let dimensions = i32::try_from(fournisseur.dimensions()).map_err(|_| "dimensions")?;
+    let requete = vectoriser(fournisseur, delai, &[query.to_owned()])
+        .await?
+        .pop()
+        .ok_or("vecteur_invalide")?;
+
+    // Cache : une entrée par texte de skill, clé `(sha256 du texte, modèle, dimension)`.
+    let mut vecteurs: Vec<Option<Vec<f64>>> = Vec::with_capacity(skills.len());
+    let mut manquants: Vec<(usize, String, ClefSkill)> = Vec::new();
+    {
+        let mut cache = cache_skills().lock().unwrap_or_else(PoisonError::into_inner);
+        for (index, (_, texte)) in skills.iter().enumerate() {
+            let clef = (
+                hex::encode(Sha256::digest(texte.as_bytes())),
+                modele.clone(),
+                dimensions,
+            );
+            if let Some(vecteur) = cache.get(&clef) {
+                vecteurs.push(Some(vecteur));
+            } else {
+                vecteurs.push(None);
+                manquants.push((index, texte.clone(), clef));
+            }
+        }
+    }
+    if !manquants.is_empty() {
+        let textes: Vec<String> = manquants.iter().map(|(_, texte, _)| texte.clone()).collect();
+        let rendus = vectoriser(fournisseur, delai, &textes).await?;
+        if rendus.len() != manquants.len() {
+            return Err("vecteur_invalide");
+        }
+        let mut cache = cache_skills().lock().unwrap_or_else(PoisonError::into_inner);
+        for ((index, _, clef), vecteur) in manquants.into_iter().zip(rendus) {
+            cache.put(clef, vecteur.clone());
+            if let Some(emplacement) = vecteurs.get_mut(index) {
+                *emplacement = Some(vecteur);
+            }
+        }
+    }
+
+    let mut classes = Vec::with_capacity(skills.len());
+    for ((nom, _), vecteur) in skills.iter().zip(vecteurs) {
+        let vecteur = vecteur.ok_or("vecteur_invalide")?;
+        classes.push((score(&requete, &vecteur)?, nom.clone()));
+    }
+    classes.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    classes.truncate(limit);
+    Ok(classes)
+}
+
+/// Vectorise `textes` sous l'échéance `delai`, par `embed_checked` ; catégorie fixe en cas
+/// d'échec, de délai ou de vecteur refusé.
+async fn vectoriser(
+    fournisseur: &dyn EmbeddingProvider,
+    delai: Duration,
+    textes: &[String],
+) -> Result<Vec<Vec<f64>>, &'static str> {
+    match timeout(delai, embed_checked(fournisseur, textes)).await {
+        Err(_elapsed) => Err("delai_depasse"),
+        Ok(Err(_)) => Err("fournisseur_defaillant"),
+        Ok(Ok(rendus)) => Ok(rendus.into_iter().map(|rendu| rendu.vector).collect()),
+    }
+}
+
+/// Score `(1 + cos) / 2` de deux vecteurs de même dimension, dans `[0, 1]`
+/// (`1 − distance / 2` avec `distance = 1 − cos`).
+fn score(requete: &[f64], vecteur: &[f64]) -> Result<f64, &'static str> {
+    if requete.len() != vecteur.len() {
+        return Err("vecteur_invalide");
+    }
+    let produit: f64 = requete.iter().zip(vecteur).map(|(a, b)| a * b).sum();
+    let normes =
+        requete.iter().map(|a| a * a).sum::<f64>().sqrt() * vecteur.iter().map(|b| b * b).sum::<f64>().sqrt();
+    let cos = if normes > 0.0 { produit / normes } else { 0.0 };
+    Ok(f64::midpoint(1.0, cos).clamp(0.0, 1.0))
+}
+
 #[cfg(test)]
 mod tests {
+    /// Tests sans base : le fournisseur de test suffit (`SkillIndex`, `Scenario` de S5).
+    mod sans_base {
+        use super::super::CacheVecteurs;
+        use super::super::ClefSkill;
+        use super::super::SEARCH_UNAVAILABLE;
+        use super::super::SKILL_CACHE_MAX;
+        use super::super::SkillIndex;
+        use crate::embedding::config::EmbeddingService;
+        use crate::embedding::provider::ProviderError;
+        use crate::embedding::test_support::ScriptedProvider;
+        use ::lymaille::SemanticSearch as _;
+        use ::lymaille::skill_embedding_text;
+        use sea_orm::DbBackend;
+        use sea_orm::MockDatabase;
+        use std::num::NonZeroUsize;
+        use std::sync::Arc;
+
+        /// Requête commune : son vecteur est fixé par le fournisseur de test.
+        const REQUETE: &str = "requête de tri";
+
+        /// Service sans base (aucune requête) avec le fournisseur `fournisseur`.
+        fn service(fournisseur: Arc<ScriptedProvider>) -> EmbeddingService {
+            EmbeddingService::new(MockDatabase::new(DbBackend::Postgres).into_connection())
+                .expect("le service d'embedding se monte")
+                .with_provider(fournisseur)
+                .expect("le fournisseur se monte")
+        }
+
+        /// Trois skills (nom, texte `skill_embedding_text`), dans cet ordre : `alpha`, `beta`, `gamma`.
+        fn trois_skills() -> Vec<(String, String)> {
+            [
+                ("alpha", "trie les listes", "corps alpha"),
+                ("beta", "cherche le tri", "corps beta"),
+                ("gamma", "compte les mots", "corps gamma"),
+            ]
+            .into_iter()
+            .map(|(nom, description, corps)| (nom.to_string(), skill_embedding_text(nom, description, corps)))
+            .collect()
+        }
+
+        /// Fournisseur de test de modèle `modele` : la requête est proche de `beta`, chaque skill
+        /// a son vecteur de base (`alpha` en x, `beta` en y, `gamma` en z).
+        fn fournisseur_tri(modele: &str, skills: &[(String, String)]) -> ScriptedProvider {
+            let vecteurs = [vec![1.0, 0.0, 0.0], vec![0.0, 1.0, 0.0], vec![0.0, 0.0, 1.0]];
+            let mut fournisseur =
+                ScriptedProvider::nouveau(modele, 3).avec_vecteur(REQUETE, vec![0.1, 0.9, 0.0]);
+            for ((_, texte), vecteur) in skills.iter().zip(vecteurs) {
+                fournisseur = fournisseur.avec_vecteur(texte, vecteur);
+            }
+            fournisseur
+        }
+
+        /// Scenario « les skills se cherchent par le sens » : trois skills et un fournisseur de
+        /// test ; une requête proche du deuxième, limite 2 : le deuxième vient en tête, deux
+        /// couples au plus, scores dans `[0, 1]` décroissants, aucun corps (seuls des noms sortent).
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn les_skills_se_cherchent_par_le_sens() {
+            let skills = trois_skills();
+            let fournisseur = Arc::new(fournisseur_tri("skills-sens", &skills));
+            let index = SkillIndex::new(service(fournisseur), skills);
+            let rendu = index
+                .search(REQUETE, NonZeroUsize::new(2).expect("une limite non nulle"))
+                .expect("la recherche de skills réussit");
+            let noms: Vec<&str> = rendu.iter().map(|(_, nom)| nom.as_str()).collect();
+            assert_eq!(
+                noms,
+                vec!["beta", "alpha"],
+                "le deuxième en tête, deux couples au plus"
+            );
+            assert!(
+                rendu.iter().all(|(score, _)| (0.0..=1.0).contains(score)),
+                "scores dans [0, 1] : {rendu:?}"
+            );
+            assert!(
+                rendu.windows(2).all(|paire| paire[0].0 >= paire[1].0),
+                "scores décroissants : {rendu:?}"
+            );
+        }
+
+        /// Scenario « le cache évite de revectoriser » : le même index cherché deux fois ; la
+        /// seconde recherche ne fait parvenir au fournisseur que la requête.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn le_cache_evite_de_revectoriser() {
+            let skills = trois_skills();
+            let fournisseur = Arc::new(fournisseur_tri("skills-cache", &skills));
+            let index = SkillIndex::new(service(Arc::clone(&fournisseur)), skills);
+            let limite = NonZeroUsize::new(2).expect("une limite non nulle");
+            index
+                .search(REQUETE, limite)
+                .expect("la première recherche réussit");
+            let avant = fournisseur.appels().len();
+            index
+                .search(REQUETE, limite)
+                .expect("la seconde recherche réussit");
+            let appels = fournisseur.appels();
+            assert_eq!(
+                appels[avant..].to_vec(),
+                vec![vec![REQUETE.to_string()]],
+                "la seconde recherche n'envoie que la requête"
+            );
+        }
+
+        /// Le cache est propre au modèle : le même texte de skill, sous un autre modèle, est
+        /// revectorisé (`./semantic.sdd`, clé `(sha256, modèle, dimension)`).
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn le_cache_distingue_le_modele() {
+            let skills = trois_skills();
+            let limite = NonZeroUsize::new(2).expect("une limite non nulle");
+            let premier = Arc::new(fournisseur_tri("skills-modele-a", &skills));
+            SkillIndex::new(service(premier), skills.clone())
+                .search(REQUETE, limite)
+                .expect("la recherche sous le premier modèle réussit");
+            let second = Arc::new(fournisseur_tri("skills-modele-b", &skills));
+            SkillIndex::new(service(Arc::clone(&second)), skills)
+                .search(REQUETE, limite)
+                .expect("la recherche sous le second modèle réussit");
+            assert!(
+                second.appels().iter().any(|lot| lot.len() == 3),
+                "les textes des skills sont revectorisés sous le nouveau modèle"
+            );
+        }
+
+        /// Le cache LRU borne ses entrées à `SKILL_CACHE_MAX` et évince la moins récemment lue.
+        #[test]
+        fn le_cache_lru_evince_la_moins_recente() {
+            fn clef(i: usize) -> ClefSkill {
+                (format!("texte-{i}"), "modele".to_string(), 3)
+            }
+            let mut cache = CacheVecteurs::new(SKILL_CACHE_MAX);
+            for i in 0..SKILL_CACHE_MAX {
+                cache.put(clef(i), vec![1.0]);
+            }
+            assert!(
+                cache.get(&clef(0)).is_some(),
+                "la plus ancienne est là avant l'éviction"
+            );
+            cache.put(clef(SKILL_CACHE_MAX), vec![1.0]);
+            assert!(
+                cache.get(&clef(0)).is_some(),
+                "la plus ancienne, lue récemment, reste"
+            );
+            assert!(
+                cache.get(&clef(1)).is_none(),
+                "la moins récemment lue est évincée"
+            );
+            assert!(
+                cache.get(&clef(SKILL_CACHE_MAX)).is_some(),
+                "la nouvelle entrée est là"
+            );
+        }
+
+        /// Limite de test : `n` résultats au plus.
+        fn limite(n: usize) -> NonZeroUsize {
+            NonZeroUsize::new(n).expect("une limite non nulle")
+        }
+
+        /// Fournisseur de test de modèle `modele` et de dimension `dimensions`, aux vecteurs
+        /// fixés par `vecteurs` (texte, vecteur).
+        fn scripte(modele: &str, dimensions: usize, vecteurs: &[(&str, Vec<f64>)]) -> ScriptedProvider {
+            vecteurs.iter().fold(
+                ScriptedProvider::nouveau(modele, dimensions),
+                |fournisseur, (texte, vecteur)| fournisseur.avec_vecteur(texte, vecteur.clone()),
+            )
+        }
+
+        /// Fournisseur en panne : la recherche échoue par `SEARCH_UNAVAILABLE`, sans la requête,
+        /// et jamais par un `Ok` vide (aucun repli silencieux).
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn un_fournisseur_en_panne_echoue_sans_la_requete() {
+            let fournisseur =
+                Arc::new(ScriptedProvider::nouveau("skills-panne", 3).en_panne(ProviderError::Unavailable));
+            let index = SkillIndex::new(service(fournisseur), trois_skills());
+            let erreur = index
+                .search("requête secrète", limite(2))
+                .expect_err("fournisseur en panne : la recherche échoue");
+            assert_eq!(erreur.to_string(), SEARCH_UNAVAILABLE);
+            assert!(
+                !erreur.to_string().contains("secrète"),
+                "l'erreur ne porte pas la requête"
+            );
+        }
+
+        /// Score `(1 + cos) / 2` à 1e-9 près, avec `cos = 1/√2` (requête `[1, 1, 0]`, skill
+        /// `[1, 0, 0]`) : ni `0` ni `1`, donc distinct du cosinus brut.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn le_score_est_la_moitie_du_cosinus_decale() {
+            let fournisseur = Arc::new(scripte(
+                "skills-score",
+                3,
+                &[
+                    ("requête score", vec![1.0, 1.0, 0.0]),
+                    ("texte score", vec![1.0, 0.0, 0.0]),
+                ],
+            ));
+            let index = SkillIndex::new(
+                service(fournisseur),
+                vec![("beta".to_string(), "texte score".to_string())],
+            );
+            let rendu = index
+                .search("requête score", limite(3))
+                .expect("la recherche réussit");
+            let (score, nom) = rendu.first().expect("un résultat");
+            assert_eq!(nom, "beta");
+            let attendu = f64::midpoint(1.0, std::f64::consts::FRAC_1_SQRT_2);
+            assert!((score - attendu).abs() < 1e-9, "score {score} attendu {attendu}");
+        }
+
+        /// Même nom de skill, texte différent : le texte nouveau est revectorisé (la clé porte
+        /// l'empreinte du texte, pas le nom).
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn un_texte_change_est_revectorise() {
+            let modele = "skills-texte";
+            let premier = Arc::new(scripte(
+                modele,
+                3,
+                &[
+                    ("requête texte", vec![1.0, 0.0, 0.0]),
+                    ("texte ancien", vec![1.0, 0.0, 0.0]),
+                ],
+            ));
+            SkillIndex::new(
+                service(premier),
+                vec![("gamma".to_string(), "texte ancien".to_string())],
+            )
+            .search("requête texte", limite(2))
+            .expect("la première recherche réussit");
+
+            let second = Arc::new(scripte(
+                modele,
+                3,
+                &[
+                    ("requête texte", vec![1.0, 0.0, 0.0]),
+                    ("texte nouveau", vec![0.0, 1.0, 0.0]),
+                ],
+            ));
+            SkillIndex::new(
+                service(Arc::clone(&second)),
+                vec![("gamma".to_string(), "texte nouveau".to_string())],
+            )
+            .search("requête texte", limite(2))
+            .expect("la seconde recherche réussit");
+            assert!(
+                second
+                    .appels()
+                    .iter()
+                    .any(|lot| lot.contains(&"texte nouveau".to_string())),
+                "le texte nouveau du même skill est revectorisé"
+            );
+        }
+
+        /// Même nom de modèle, dimension différente : revectorisation (la dimension fait partie
+        /// de la clé du cache).
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn une_dimension_differente_est_revectorisee() {
+            let modele = "skills-dimension";
+            let premier = scripte(
+                modele,
+                3,
+                &[
+                    ("requête dim", vec![1.0, 0.0, 0.0]),
+                    ("texte dim", vec![1.0, 0.0, 0.0]),
+                ],
+            );
+            SkillIndex::new(
+                service(Arc::new(premier)),
+                vec![("delta".to_string(), "texte dim".to_string())],
+            )
+            .search("requête dim", limite(2))
+            .expect("la recherche en dimension 3 réussit");
+
+            let second = Arc::new(scripte(
+                modele,
+                4,
+                &[
+                    ("requête dim", vec![1.0, 0.0, 0.0, 0.0]),
+                    ("texte dim", vec![0.0, 1.0, 0.0, 0.0]),
+                ],
+            ));
+            SkillIndex::new(
+                service(Arc::clone(&second)),
+                vec![("delta".to_string(), "texte dim".to_string())],
+            )
+            .search("requête dim", limite(2))
+            .expect("la recherche en dimension 4 réussit");
+            assert!(
+                second
+                    .appels()
+                    .iter()
+                    .any(|lot| lot.contains(&"texte dim".to_string())),
+                "le texte est revectorisé sous la nouvelle dimension"
+            );
+        }
+
+        /// Requête vide : `invalid query`, et aucun appel au fournisseur.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn une_requete_vide_est_refusee_sans_appel() {
+            let fournisseur = Arc::new(scripte("skills-vide", 3, &[]));
+            let index = SkillIndex::new(service(Arc::clone(&fournisseur)), trois_skills());
+            let erreur = index
+                .search("", limite(2))
+                .expect_err("une requête vide est refusée");
+            assert_eq!(erreur.to_string(), "invalid query");
+            assert!(
+                fournisseur.appels().is_empty(),
+                "aucun appel au fournisseur pour une requête invalide"
+            );
+        }
+
+        /// Index sans skill, fournisseur présent : `Ok` vide, aucun appel au fournisseur.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn un_index_sans_skill_ne_consulte_pas_le_fournisseur() {
+            let fournisseur = Arc::new(scripte("skills-sans", 3, &[]));
+            let index = SkillIndex::new(service(Arc::clone(&fournisseur)), Vec::new());
+            let rendu = index
+                .search("requête sans skill", limite(2))
+                .expect("un index sans skill rend une liste vide");
+            assert!(rendu.is_empty(), "liste vide");
+            assert!(
+                fournisseur.appels().is_empty(),
+                "aucun appel au fournisseur sans skill"
+            );
+        }
+
+        /// Index sans skill et service sans fournisseur : `Ok` vide, même absent du fournisseur
+        /// (`./semantic.sdd`, `Must`, arbitrage du développeur principal).
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn un_index_sans_skill_ni_fournisseur_rend_une_liste_vide() {
+            let service = EmbeddingService::new(MockDatabase::new(DbBackend::Postgres).into_connection())
+                .expect("le service d'embedding se monte");
+            let index = SkillIndex::new(service, Vec::new());
+            let rendu = index
+                .search("requête sans skill", limite(2))
+                .expect("un index sans skill rend une liste vide, même sans fournisseur");
+            assert!(rendu.is_empty(), "liste vide");
+        }
+    }
+
     /// Tests exigeant PostgreSQL + pgvector : `banc_pg`, `#[ignore]` sans banc. Banc :
     /// `MIRYAD_TEST_PG_URL=… cargo test --all-features -- --ignored banc_pg`.
     mod banc_pg {

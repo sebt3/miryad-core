@@ -39,7 +39,7 @@ Must:
   `SkillIndex::search(query, limit)` : vectoriser la requête, puis les textes des skills de l'index **absents du cache** ; le cache est global au
     processus, LRU de `SKILL_CACHE_MAX` entrées, clé (empreinte `sha256` du texte, modèle, dimension) ; rendre au plus `limit` couples
     `(score, nom)` par similarité cosinus décroissante, `score` dans `[0, 1]` comme ci-dessus. Fournisseur absent ou en panne :
-    `SEARCH_UNAVAILABLE`. Un index sans skill rend une liste vide.
+    `SEARCH_UNAVAILABLE`. Un index sans skill rend une liste vide, sans consulter le fournisseur, même absent (arbitrage du 2026-12-04 : rien à chercher n'est pas une panne).
   Aucune erreur ni trace ne porte la requête, un texte de Memory ou de skill.
 
 Must not:
@@ -56,8 +56,9 @@ Tasks:
   [x] Lot 7, case S4 (après /src/embedding/search.sdd S4a) : tests d'abord (`Scenario` « la recherche reste dans sa portée », « une Memory écrite est trouvée aussitôt », « un
     fournisseur en panne échoue sans repli » ; banc PostgreSQL, `banc_pg`), puis `MemoryIndex`.
     Validé le 2026-12-04 (validator, Claude Sonnet) : portée identique pour la réconciliation, la recherche et la relecture ; score 1 − d/2 ; None → SEARCH_UNAVAILABLE ; aucune trace porteuse de contenu ; block_on vérifié depuis un runtime multi_thread ; mutations portée, réconciliation, None→vide et score rouges ; relecture sans portée équivalente (vector_id UNIQUE) ; test ajouté « une panne de réconciliation n'empêche pas la recherche » (Must), mutation correspondante rouge ; banc lymaille::semantic 4/4 ; batterie de case verte.
-  [ ] Lot 7, case S5 : tests d'abord (`Scenario` « les skills se cherchent par le sens », « le cache évite de revectoriser » ; fournisseur de test,
+  [x] Lot 7, case S5 : tests d'abord (`Scenario` « les skills se cherchent par le sens », « le cache évite de revectoriser » ; fournisseur de test,
     sans base), puis `SkillIndex`. Après S4.
+    Validé le 2026-12-04 (validator, Claude Sonnet) : cache LRU global clé (sha256 du texte, modèle, dimension), verrou jamais tenu à travers un await ; score (1+cos)/2 = 1 − d/2 ; limit et erreurs sans repli (SEARCH_UNAVAILABLE, invalid query) ; aucune trace porteuse de contenu ; tests sans base indépendants du cache partagé (20 exécutions parallèles stables) ; mutations lecture du cache, tri, modèle hors clé, éviction, LRU→FIFO, limit rouges ; survivants du validator (panne du fournisseur, valeur du score, empreinte sur le nom, dimension hors clé, validate, index vide) comblés par un test chacun, vus rouges sous mutation ; index sans skill ni fournisseur : liste vide (arbitrage du 2026-12-04), testé ; banc lymaille::semantic 15/15 ; batterie de case verte. Équivalent documenté : contrôle de longueur du lot (embed_checked le porte déjà).
 
 Done when:
   Les `Scenario` sont verts (banc PostgreSQL pour `MemoryIndex`).
