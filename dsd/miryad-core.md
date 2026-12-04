@@ -117,9 +117,9 @@ contenus d'origine restent consultables par Git :
 
 - **DEC-4 - PostgreSQL est le seul moteur ; SQLite sort du produit et des tests (2026-12-04)**
     - **Context:** SQLite n'a jamais été une cible de production. Il est entré par les tests (`test_support::test_db`, base mémoire), proposé pour les simplifier et accepté alors ; à l'usage, il dessert le projet. Il a caché pendant un mois un bug de production sous PostgreSQL (garde d'activation des toolsets, `json = jsonb`, depuis ff4177e), et il fait dépendre au moins un test d'une propriété propre à SQLite (pool à une connexion, test du hub).
-    - **Decision:** PostgreSQL est le seul moteur supporté. SQLite est retiré du code de production (branches « hors PostgreSQL » des migrations, feature `sqlx-sqlite` des dépendances normales) et des tests. La logique se teste par des mocks ; tout ce qui touche au SQL se prouve sur PostgreSQL réel (banc local, job `banc-pg` et e2e en CI). Ce retrait n'est pas tenu pour une rupture d'API : le support n'a jamais été voulu ni utilisé.
+    - **Decision:** PostgreSQL est le seul moteur supporté. La production étant sous PostgreSQL, c'est sous PostgreSQL que le SQL se prouve. Partout où SQLite peut cacher un bug — dès que les moteurs diffèrent : types `json`/`jsonb`, vectorisation, `NOTIFY`, comportement du pool, SQL brut —, les tests passent à des mocks pour la logique et à PostgreSQL réel (banc local, job `banc-pg`, e2e en CI) pour le SQL. La migration est **progressive** (précision du 2026-12-04) : ces tests-là migrent maintenant ; ceux qui restent a priori valides sous SQLite, comme le CRUD portable de `MiryadResource` par SeaORM, peuvent rester jusqu'à ce qu'on les reprenne. SQLite sort du code de production (branches « hors PostgreSQL » des migrations, feature `sqlx-sqlite` des dépendances normales) quand plus aucun test n'en dépend. Ce retrait n'est pas tenu pour une rupture d'API : le support n'a jamais été voulu ni utilisé.
     - **Alternatives:** garder SQLite comme boucle locale et jouer toute la bibliothèque sur PostgreSQL en CI (écartée : la double cible reste, et la boucle locale continue de mentir) ; retrait en 0.6 comme rupture (écartée : il n'y a rien à rompre).
-    - **Consequences:** un lot de retrait à planifier (`OI-2`). D'ici là, aucun test neuf ne s'appuie sur SQLite, et un test vert sous SQLite seulement ne prouve rien.
+    - **Consequences:** une première vague, juste après le lot 7 et avant la tâche R, migre les tests des zones où les moteurs diffèrent (`OI-2`) ; le reste suit au fil des reprises. Aucun test neuf de ces zones ne s'appuie sur SQLite.
     - **Source:** user instruction, 2026-12-04
 
 ## Solution Landscape
@@ -180,4 +180,4 @@ Les anciennes références « roadmap N » encore présentes dans des lignes d'h
   les Open Issues et les `TBD` de chaque Solution, et non plus dans une page de roadmap unique. **TBD :** décider si une
   vue transverse des Open Issues est utile. Elle s'obtient aujourd'hui par `grep -rn "Open Issues" dsd/`.
 
-- **OI-2:** Planifier le retrait de SQLite (`DEC-4`) : inventaire des tests sur `test_db` et des branches « hors PostgreSQL », découpe en lots, et place par rapport à la tâche R de la 0.5.0. **TBD :** avant ou après la release.
+- **OI-2:** Première vague de `DEC-4`, après le lot 7 et avant la tâche R : inventaire des tests sur SQLite des zones où les moteurs diffèrent (au moins `lymaille` interactif et stores, `embedding`, `events`, `feeds`, tout SQL brut), puis découpe en lots. **TBD :** liste exacte, établie par l'inventaire.
