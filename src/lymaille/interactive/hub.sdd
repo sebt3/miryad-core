@@ -121,12 +121,13 @@ Tasks:
   [x] Test « une session sans abonné sur `B` ne déclenche aucune lecture » : preuve par la trace `debug` « no journal read », par `cursor_since` de `B` resté vide et par le silence de l'abonné tardif (proxy accepté, arbitré le 2026-11-16) ; validé 2026-11-16 (validation indépendante, tâche ci-dessus).
   [x] Test « la course pendant la relecture » rendu déterministe par le pilotage du pool SQLite à une connexion (sémaphore FIFO) : `replay.len() == 3` ; proxy accepté, arbitré le 2026-11-16 ; validé 2026-11-16 (10/10 rejeux stables, tâche ci-dessus).
 
-  [ ] Lot 7, case Q2 (2026-12-04, arbitrage du développeur principal : correctifs PostgreSQL dans le lot 7) : le test
-    `cursor_recu_pendant_une_diffusion_locale_ne_double_pas` construit sa **propre** base SQLite mémoire à une connexion au lieu d'appeler
-    `test_support::test_db()`, qui bascule sur PostgreSQL quand `MIRYAD_TEST_PG_URL` est posée : sa course déterministe repose sur le
-    sémaphore FIFO d'un pool à une connexion, que le pool PostgreSQL n'offre pas (5 échecs sur 5 sous le banc, 5 succès sur 5 sans). Le
-    verrou reste celui de l'amendement du 2026-11-17 ; seul le montage du test change. Preuve : vert avec et sans `MIRYAD_TEST_PG_URL`,
-    10 rejeux stables ; mutation `<=` → `<` du filtre de `recv_cursor` toujours rouge ; production intacte.
+  [ ] Lot 7, case Q2 (2026-12-04, arbitrage du développeur principal : correctifs PostgreSQL dans le lot 7 ; amendée le même jour par
+    DSD `miryad-core` `DEC-4`, PostgreSQL seul moteur) : le test `cursor_recu_pendant_une_diffusion_locale_ne_double_pas` devient un test de
+    banc (`#[ignore]`, schéma PostgreSQL neuf) sur un pool PostgreSQL **à une connexion** (`max_connections(1)`), au lieu de
+    `test_support::test_db()` : sa course déterministe repose sur le sémaphore FIFO d'un pool à une connexion, que le pool PostgreSQL par
+    défaut n'offre pas (5 échecs sur 5 sous le banc). Le verrou reste celui de l'amendement du 2026-11-17 ; seul le montage du test change.
+    Preuve : vert sous le banc, 10 rejeux stables ; mutation `<=` → `<` du filtre de `recv_cursor` rouge ; production intacte. Si le pool
+    PostgreSQL ne sert pas ses attentes dans l'ordre FIFO, STOP et rapport — pas de repli sur SQLite.
 
 Done when:
   Les `Scenario` sont verts sous `lymaille` ; la spec est relue et approuvée avant ./hub.rs.
