@@ -115,6 +115,13 @@ contenus d'origine restent consultables par Git :
     - **Consequences:** la release recule d'au moins deux lots.
     - **Source:** user instruction, 2026-12-01
 
+- **DEC-4 - PostgreSQL est le seul moteur ; SQLite sort du produit et des tests (2026-12-04)**
+    - **Context:** SQLite n'a jamais été une cible de production. Il est entré par les tests (`test_support::test_db`, base mémoire), pour simplifier, sans décision. Il a caché pendant un mois un bug de production sous PostgreSQL (garde d'activation des toolsets, `json = jsonb`, depuis ff4177e), et il fait dépendre au moins un test d'une propriété propre à SQLite (pool à une connexion, test du hub).
+    - **Decision:** PostgreSQL est le seul moteur supporté. SQLite est retiré du code de production (branches « hors PostgreSQL » des migrations, feature `sqlx-sqlite` des dépendances normales) et des tests. La logique se teste par des mocks ; tout ce qui touche au SQL se prouve sur PostgreSQL réel (banc local, job `banc-pg` et e2e en CI). Ce retrait n'est pas tenu pour une rupture d'API : le support n'a jamais été voulu ni utilisé.
+    - **Alternatives:** garder SQLite comme boucle locale et jouer toute la bibliothèque sur PostgreSQL en CI (écartée : la double cible reste, et la boucle locale continue de mentir) ; retrait en 0.6 comme rupture (écartée : il n'y a rien à rompre).
+    - **Consequences:** un lot de retrait à planifier (`OI-2`). D'ici là, aucun test neuf ne s'appuie sur SQLite, et un test vert sous SQLite seulement ne prouve rien.
+    - **Source:** user instruction, 2026-12-04
+
 ## Solution Landscape
 
 - `miryad-core/resource-model` : le trait `MiryadResource`, les migrations internes et les hooks CRUD.
@@ -172,3 +179,5 @@ Les anciennes références « roadmap N » encore présentes dans des lignes d'h
 - **OI-1:** Une feature n'entre pas en spec sans arbitrage explicite. Le registre de ces arbitrages vit désormais dans
   les Open Issues et les `TBD` de chaque Solution, et non plus dans une page de roadmap unique. **TBD :** décider si une
   vue transverse des Open Issues est utile. Elle s'obtient aujourd'hui par `grep -rn "Open Issues" dsd/`.
+
+- **OI-2:** Planifier le retrait de SQLite (`DEC-4`) : inventaire des tests sur `test_db` et des branches « hors PostgreSQL », découpe en lots, et place par rapport à la tâche R de la 0.5.0. **TBD :** avant ou après la release.
