@@ -624,6 +624,10 @@ Le lot 2 est **un seul lot, sans sous-découpage** (arbitré le 2026-11-03 : la 
   l'assemblage fournit au `TurnRunner` une porte « de passage » qui ne fait que partager le jeton `lost` (`DEC-31`). (Observed in: `lymaille-0.3.0/src/runtime/turn.rs`, `session/turn_gate.rs`, 2026-11-14.)
 - `NOTIFY` PostgreSQL : la charge est limitée à 8000 octets, le canal est volatil (un message émis pendant qu'un écouteur est déconnecté est perdu) et l'écoute exige une connexion dédiée hors du pool. Un événement `Host` peut atteindre 64 Kio (`DEC-30`) : sans journal,
   il ne peut pas être relayé en entier (`Missed`). (Observed in: documentation PostgreSQL `NOTIFY`, 2026-11-14 ; `EventHub::publish_host`, `HOST_PAYLOAD_MAX`.)
+- PostgreSQL n'a **aucun** opérateur d'égalité sur `json` ; sqlx lie `serde_json::Value` en `jsonb`. Une garde `colonne_json = valeur` échoue donc
+  (« operator does not exist: json = jsonb ») là où SQLite, qui compare du texte, réussit : toute colonne comparée doit être `jsonb`. La garde
+  d'activation des toolsets en a souffert de ff4177e au 2026-12-04, invisible parce que ses tests ne tournaient que sur SQLite en CI. (Observed in:
+  banc `miryad-pgvector`, validation du lot 7 case S6, 2026-12-04 ; correctif `src/lymaille/store/draft_migration.sdd`.)
 - La feature `sqlx-postgres` de `sea-orm` n'est pas dans les dépendances normales de `/Cargo.toml` (seules les dev-dependencies la portent) : `PgListener` n'est pas compilable sans l'activer. (Observed in: `/Cargo.toml`, 2026-11-14.)
 
 ## SpecDD Realization

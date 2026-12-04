@@ -1,0 +1,63 @@
+Spec: draft_migration — brouillons de toolsets en `jsonb` sous PostgreSQL (`m20261205_000001_lymaille_toolset_draft_jsonb`)
+
+Platform: Rust/miryad-core/lib — sea-orm-migration ; feature `lymaille`
+
+Purpose:
+  Corriger l'activation d'un brouillon de toolset sous PostgreSQL, impossible depuis ff4177e (2026-11-05) : la garde de `update_promote`
+    (../interactive/activation.sdd) compare la colonne `draft`, créée en `json` par `opt_json` (../migration.sdd), à une valeur que sqlx lie en
+    `jsonb`, et PostgreSQL n'a aucun opérateur d'égalité sur `json` (« operator does not exist: json = jsonb »). Arbitrage du développeur principal
+    du 2026-12-04 : corriger la cause par **une** migration de plus plutôt que par une requête différente selon le moteur. Fichier neuf ; contrat
+    de schéma immuable une fois livré.
+
+Owns:
+  ./draft_migration.rs
+
+Can modify:
+  /src/migration/mod.rs — la chaîne `crate::lymaille::store::draft_migrations()` en **toute fin** de la liste centrale, après celle de
+    ./vector_migration.sdd, sous `#[cfg(feature = "lymaille")]`, et les tests d'ordre d'enregistrement de la liste centrale qui attendent la
+    dernière entrée (précédents `feeds` V3 et ./vector_migration.sdd S2 ; `AGENTS.md` : aligner un test d'ordre n'est pas modifier une
+    migration) ; /src/migration/m20260930_000001_index_api_tokens_subject.rs — son seul test d'ordre d'enregistrement, même règle ; ./mod.rs —
+    déclaration du module et ré-export de `draft_migrations` seulement.
+
+References:
+  ../interactive/activation.sdd — la garde `draft = <brouillon relu>` ; ../migration.sdd — `opt_json` ; ./vector_migration.sdd (précédent : même
+    passage `json` → `jsonb` pour la colonne `memory`) ; /dsd/miryad-core/lymaille.md — Constraints and Pitfalls
+
+Must:
+  Exactement une migration, `m20261205_000001_lymaille_toolset_draft_jsonb`, exposée par
+    `pub(crate) fn draft_migrations() -> Vec<Box<dyn MigrationTrait>>` et chaînée en **toute fin** de la liste centrale (/src/migration/mod.sdd) —
+    jamais dans la liste du module `lymaille`, qui précède chronologiquement les autres modules.
+  Base **non PostgreSQL** : `up` et `down` ne font rien et réussissent (SQLite compare le texte stocké ; la garde y fonctionne déjà).
+  PostgreSQL, `up` : `ALTER TABLE <t> ALTER COLUMN draft TYPE jsonb USING draft::jsonb` pour `miryad_lymaille_toolsets` puis
+    `miryad_lymaille_catalog_toolsets`. `NULL` reste `NULL`.
+  PostgreSQL, `down`, ordre inverse : retour de `draft` en `json` (`USING draft::json`) sur les deux tables.
+  Le code de ../interactive/activation.rs et des stores n'est pas modifié : `jsonb` se lit et s'écrit comme `json`.
+
+Must not:
+  Modifier une migration existante ; toucher une autre colonne ou une autre table — `active` et les colonnes `draft` des types de contexte ne
+    sont comparées par aucune requête (inventaire du 2026-12-04 : la garde de `update_promote` est la seule égalité sur une colonne `json`).
+
+Raises:
+  `DbErr`.
+
+Depends on:
+  @sea_orm_migration.
+
+Tasks:
+  [ ] Lot 7, case Q1 : tests d'abord (`Scenario` ci-dessous ; PostgreSQL par le banc), puis ./draft_migration.rs et l'entrée de liste. Preuve
+    supplémentaire : les trois tests d'activation rouges sous le banc avant la case (`activation::tests::le_catalogue_exige_un_admin`,
+    `activation::tests::le_proprietaire_active_son_brouillon`, `http::routes::tests::activer_son_brouillon`) passent au vert sans toucher
+    ../interactive/activation.rs ; mutation « une seule des deux tables » rouge.
+
+Done when:
+  Les `Scenario` sont verts sur SQLite et sous le banc PostgreSQL ; `--include-ignored lymaille::` sous le banc n'a plus d'échec d'activation.
+
+Scenario: un brouillon s'active sous PostgreSQL
+  Given une base PostgreSQL migrée, un toolset privé et un toolset du catalogue portant chacun un brouillon
+  When chacun est activé
+  Then l'activation réussit, `active` porte le brouillon, `draft` est vide, et le store relit le toolset à l'identique
+
+Scenario: sans PostgreSQL rien ne change
+  Given une base SQLite migrée
+  When la migration est appliquée puis défaite
+  Then les deux réussissent sans modifier le schéma
