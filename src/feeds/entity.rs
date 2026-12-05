@@ -184,17 +184,14 @@ pub mod state {
 mod tests {
     // Test-first : les deux Scenario de ./entity.sdd d'abord.
     use super::{entry, feed, state, subscription};
-    use crate::migration::Migrator;
+    use crate::test_pg::test_db;
     use sea_orm::ActiveModelTrait as _;
     use sea_orm::ActiveValue::{NotSet, Set};
     use sea_orm::ColumnTrait as _;
-    use sea_orm::ConnectOptions;
-    use sea_orm::Database;
     use sea_orm::DatabaseConnection;
     use sea_orm::EntityTrait as _;
     use sea_orm::ExprTrait as _;
     use sea_orm::QueryFilter as _;
-    use sea_orm_migration::MigratorTrait as _;
 
     // ── Banc ─────────────────────────────────────────────────────────────────────────
     //
@@ -202,19 +199,6 @@ mod tests {
     // y est chaînée en toute fin de liste depuis la case F3). Une seule connexion, comme
     // dans ./migration.rs et `../notifications/entity.rs` : sinon chaque connexion du pool
     // verrait sa propre base mémoire.
-
-    /// Base SQLite en mémoire migrée, une seule connexion.
-    async fn db_migree() -> DatabaseConnection {
-        let mut opts = ConnectOptions::new("sqlite::memory:");
-        opts.max_connections(1).min_connections(1);
-        let db = Database::connect(opts)
-            .await
-            .expect("base SQLite mémoire ouverte");
-        Migrator::up(&db, None)
-            .await
-            .expect("les migrations de la crate montent la base de test");
-        db
-    }
 
     /// Instant fixe de fixture (`minute` minutes après minuit le 29 novembre 2026) : aucune
     /// horloge de test ne filtre dans les assertions.
@@ -420,7 +404,7 @@ mod tests {
     /// avec ses nullables absents, relues : tous les champs sont rendus à l'identique.
     #[tokio::test]
     async fn chaque_modele_relit_ce_que_sa_table_porte() {
-        let db = db_migree().await;
+        let db = test_db().await;
         let flux_a = verifier_flux(&db).await;
         verifier_abonnements(&db, &flux_a).await;
         let entree_a = verifier_entrees(&db, &flux_a).await;

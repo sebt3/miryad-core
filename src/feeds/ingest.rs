@@ -173,18 +173,15 @@ mod tests {
     use super::ParsedEntry;
     use super::store_entries;
     use crate::feeds::entity::{entry, feed};
-    use crate::migration::Migrator;
+    use crate::test_pg::test_db;
     use sea_orm::ActiveModelTrait as _;
     use sea_orm::ActiveValue::{NotSet, Set};
     use sea_orm::ColumnTrait as _;
-    use sea_orm::ConnectOptions;
-    use sea_orm::Database;
     use sea_orm::DatabaseConnection;
     use sea_orm::EntityTrait as _;
     use sea_orm::Order;
     use sea_orm::QueryFilter as _;
     use sea_orm::QueryOrder as _;
-    use sea_orm_migration::MigratorTrait as _;
 
     // ── Banc ──
     //
@@ -192,19 +189,6 @@ mod tests {
     // est chaînée depuis la case F3), une seule connexion — patron de ./entity.rs et de
     // `../notifications/consumer.rs`. Les flux sont insérés par l'entité `feed` directement :
     // le service de création (./subscriptions.rs, case F11) n'existe pas encore.
-
-    /// Base SQLite en mémoire migrée, une seule connexion.
-    async fn db_migree() -> DatabaseConnection {
-        let mut opts = ConnectOptions::new("sqlite::memory:");
-        opts.max_connections(1).min_connections(1);
-        let db = Database::connect(opts)
-            .await
-            .expect("base SQLite mémoire ouverte");
-        Migrator::up(&db, None)
-            .await
-            .expect("les migrations de la crate montent la base de test");
-        db
-    }
 
     /// Instant fixe de fixture (`minute` minutes après minuit le 29 novembre 2026), zéro
     /// nanoseconde résiduelle : aucune horloge de test ne filtre dans les assertions.
@@ -276,7 +260,7 @@ mod tests {
     /// l'ordre de la liste donnerait le plus grand identifiant à la plus ancienne.
     #[tokio::test]
     async fn scenario_les_entrees_neuves_sont_ajoutees_dans_l_ordre_inverse() {
-        let db = db_migree().await;
+        let db = test_db().await;
         let flux = inserer_flux(&db, "hash-ordre", "https://exemple.org/ordre.xml").await;
         let tete = entree_test(1, Some(instant_fixe(30)), Some(instant_fixe(30)));
         let milieu = entree_test(2, Some(instant_fixe(20)), Some(instant_fixe(20)));
@@ -316,7 +300,7 @@ mod tests {
     /// (`fetched_at` ne participe pas à la comparaison de changement).
     #[tokio::test]
     async fn scenario_rejouer_n_ecrit_rien() {
-        let db = db_migree().await;
+        let db = test_db().await;
         let flux = inserer_flux(&db, "hash-rejeu", "https://exemple.org/rejeu.xml").await;
         let publiee = instant_na(123_456_789);
         let modifiee = instant_na(987_654_321);
@@ -354,7 +338,7 @@ mod tests {
     /// aucune ajoutée, même identifiant, nouveau titre et nouvelle date de lecture.
     #[tokio::test]
     async fn scenario_une_entree_changee_est_mise_a_jour_sans_etre_ajoutee() {
-        let db = db_migree().await;
+        let db = test_db().await;
         let flux = inserer_flux(&db, "hash-titre", "https://exemple.org/titre.xml").await;
         let entree = entree_test(1, Some(instant_fixe(10)), Some(instant_fixe(11)));
         let ajoutees = store_entries(&db, flux.id, std::slice::from_ref(&entree), instant_fixe(12))
@@ -389,7 +373,7 @@ mod tests {
     /// est ajoutée par chacun — deux lignes, deux identifiants.
     #[tokio::test]
     async fn scenario_une_meme_identite_vit_dans_deux_flux() {
-        let db = db_migree().await;
+        let db = test_db().await;
         let flux_un = inserer_flux(&db, "hash-un", "https://exemple.org/un.xml").await;
         let flux_deux = inserer_flux(&db, "hash-deux", "https://exemple.org/deux.xml").await;
         let entree = entree_test(1, Some(instant_fixe(10)), Some(instant_fixe(10)));
@@ -415,7 +399,7 @@ mod tests {
     /// les trois lots de 500 au plus tiennent sans éclater la limite.
     #[tokio::test]
     async fn scenario_un_grand_document_est_traite_en_entier() {
-        let db = db_migree().await;
+        let db = test_db().await;
         let flux = inserer_flux(&db, "hash-grand", "https://exemple.org/grand.xml").await;
         let base = instant_fixe(0);
         let entrees: Vec<ParsedEntry> = (0..1_201usize)

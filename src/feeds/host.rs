@@ -432,7 +432,7 @@ mod tests {
         HostAccess, HostCall, HostModule, HostModules, HostSelect, mount_host_modules,
     };
     use crate::lymaille::resource_module::dynamic_to_json;
-    use crate::migration::Migrator;
+    use crate::test_pg::test_db;
     use crate::users::resolve_user;
     use rhai::{Dynamic, EvalAltResult};
     use sea_orm::ActiveValue::{NotSet, Set};
@@ -440,8 +440,7 @@ mod tests {
     use sea_orm::DbBackend;
     #[cfg(feature = "embedding")]
     use sea_orm::MockDatabase;
-    use sea_orm::{ActiveModelTrait, ConnectOptions, Database, DatabaseConnection};
-    use sea_orm_migration::MigratorTrait;
+    use sea_orm::{ActiveModelTrait, DatabaseConnection};
     use serde_json::{Value as JsonValue, json};
     use std::sync::Arc;
 
@@ -456,20 +455,6 @@ mod tests {
         /// Identifiants des entrées d'`ana`, dans l'ordre de la liste (id décroissant).
         ana_entries: Vec<i64>,
         ben_entry: i64,
-    }
-
-    /// Base SQLite en mémoire migrée, une seule connexion (patron de `./entity.rs` : sinon
-    /// chaque connexion du pool verrait sa propre base mémoire).
-    async fn db_migree() -> DatabaseConnection {
-        let mut opts = ConnectOptions::new("sqlite::memory:");
-        opts.max_connections(1).min_connections(1);
-        let db = Database::connect(opts)
-            .await
-            .expect("base SQLite mémoire ouverte");
-        Migrator::up(&db, None)
-            .await
-            .expect("les migrations de la crate montent la base de test");
-        db
     }
 
     /// Ligne de flux posée directement par l'entité.
@@ -543,7 +528,7 @@ mod tests {
     }
 
     async fn banc() -> Banc {
-        let db = db_migree().await;
+        let db = test_db().await;
         let ana = resolve_user(&db, "ana", None)
             .await
             .expect("le compte local d'ana");

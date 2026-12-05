@@ -101,38 +101,22 @@ mod tests {
     use crate::events::config::EventKinds;
     use crate::events::error::EventsError;
     use crate::feeds::entity::{feed, subscription};
-    use crate::migration::Migrator;
+    use crate::test_pg::test_db;
     use sea_orm::ActiveModelTrait as _;
     use sea_orm::ActiveValue::Set;
     use sea_orm::ColumnTrait as _;
-    use sea_orm::ConnectOptions;
-    use sea_orm::Database;
     use sea_orm::DatabaseConnection;
     use sea_orm::DbBackend;
     use sea_orm::EntityTrait as _;
     use sea_orm::ExprTrait as _;
     use sea_orm::MockDatabase;
     use sea_orm::QueryFilter as _;
-    use sea_orm_migration::MigratorTrait as _;
 
     // ── Banc ─────────────────────────────────────────────────────────────────────────
     //
     // SQLite en mémoire monté par le `Migrator` de la crate (les tables `miryad_feeds*` y
     // sont chaînées depuis la case F3), une seule connexion — sinon chaque connexion du pool
     // verrait sa propre base mémoire (patron de ./entity.rs).
-
-    /// Base SQLite en mémoire migrée, une seule connexion.
-    async fn db_migree() -> DatabaseConnection {
-        let mut opts = ConnectOptions::new("sqlite::memory:");
-        opts.max_connections(1).min_connections(1);
-        let db = Database::connect(opts)
-            .await
-            .expect("base SQLite mémoire ouverte");
-        Migrator::up(&db, None)
-            .await
-            .expect("les migrations de la crate montent la base de test");
-        db
-    }
 
     /// Instant fixe de fixture : aucune horloge de test ne filtre dans les assertions.
     fn instant_fixe(minute: u32) -> chrono::DateTime<chrono::Utc> {
@@ -200,7 +184,7 @@ mod tests {
     /// n'apparaît dans aucune liste.
     #[tokio::test]
     async fn scenario_les_abonnes_du_flux_et_eux_seuls() {
-        let db = db_migree().await;
+        let db = test_db().await;
         let flux1 = inserer_flux(&db, "un").await;
         let flux2 = inserer_flux(&db, "deux").await;
         assert_eq!((flux1.id, flux2.id), (1, 2), "les flux du Scenario sont 1 et 2");

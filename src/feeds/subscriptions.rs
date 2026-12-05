@@ -561,6 +561,7 @@ mod tests {
     use crate::feeds::policy::{FeedsNetPolicy, IpNet};
     use crate::migration::Migrator;
     use crate::query::Pagination;
+    use crate::test_pg::test_db;
     use crate::users::user;
     use async_trait::async_trait;
     use sea_orm::ActiveModelTrait as _;
@@ -591,19 +592,6 @@ mod tests {
     // `miryad_events` y sont chaînées — `feeds` implique `events`), une seule connexion
     // (patron de ./entity.rs). Les abonnés sont de vraies lignes `miryad_users` : le verrou
     // d'anti-interblocage de ./subscriptions.sdd porte sur cette table.
-
-    /// Base SQLite en mémoire migrée, une seule connexion.
-    async fn base() -> DatabaseConnection {
-        let mut opts = ConnectOptions::new("sqlite::memory:");
-        opts.max_connections(1).min_connections(1);
-        let db = Database::connect(opts)
-            .await
-            .expect("base SQLite mémoire ouverte");
-        Migrator::up(&db, None)
-            .await
-            .expect("les migrations de la crate montent la base de test");
-        db
-    }
 
     /// Ligne `miryad_users` de fixture, rend son `id`.
     async fn utilisateur(db: &DatabaseConnection, sujet: &str) -> i32 {
@@ -905,7 +893,7 @@ mod tests {
     #[tokio::test]
     async fn scenario_deux_abonnes_partagent_un_flux() {
         let (port, requetes) = ecouteur_factice().await;
-        let db = base().await;
+        let db = test_db().await;
         let ana = utilisateur(&db, "ana").await;
         let ben = utilisateur(&db, "ben").await;
         let service = service(db.clone(), 200);
@@ -968,7 +956,7 @@ mod tests {
     /// vides.
     #[tokio::test]
     async fn scenario_ce_qui_n_est_pas_un_flux_ne_cree_rien() {
-        let db = base().await;
+        let db = test_db().await;
         let ana = utilisateur(&db, "ana").await;
         let service = service(db.clone(), 200);
 
@@ -1007,7 +995,7 @@ mod tests {
     #[tokio::test]
     async fn scenario_la_creation_est_silencieuse() {
         let (port, _requetes) = ecouteur_factice().await;
-        let db = base().await;
+        let db = test_db().await;
         let ana = utilisateur(&db, "ana").await;
         let service = service(db.clone(), 200);
 
@@ -1030,7 +1018,7 @@ mod tests {
     #[tokio::test]
     async fn scenario_s_abonner_deux_fois_ne_double_rien() {
         let (port, requetes) = ecouteur_factice().await;
-        let db = base().await;
+        let db = test_db().await;
         let ana = utilisateur(&db, "ana").await;
         let url = format!("http://localhost:{port}/double.xml");
         let service = service(db.clone(), 200);
@@ -1060,7 +1048,7 @@ mod tests {
     #[tokio::test]
     async fn scenario_le_dernier_desabonnement_emporte_le_flux() {
         let (port, _requetes) = ecouteur_factice().await;
-        let db = base().await;
+        let db = test_db().await;
         let ana = utilisateur(&db, "ana").await;
         let ben = utilisateur(&db, "ben").await;
         let url = format!("http://localhost:{port}/quitter.xml");
@@ -1113,7 +1101,7 @@ mod tests {
     #[tokio::test]
     async fn scenario_personne_ne_touche_l_abonnement_d_autrui() {
         let (port, _requetes) = ecouteur_factice().await;
-        let db = base().await;
+        let db = test_db().await;
         let ana = utilisateur(&db, "ana").await;
         let ben = utilisateur(&db, "ben").await;
         let service = service(db.clone(), 200);
@@ -1151,7 +1139,7 @@ mod tests {
     /// masque l'URL.
     #[tokio::test]
     async fn scenario_la_liste_compte_les_non_lues_de_chacun() {
-        let db = base().await;
+        let db = test_db().await;
         let ana = utilisateur(&db, "ana").await;
         let ben = utilisateur(&db, "ben").await;
         let flux_a = inserer_flux(&db, "https://prive.exemple.org/a.xml?token=secret").await;
@@ -1218,7 +1206,7 @@ mod tests {
     #[tokio::test]
     async fn scenario_le_plafond_refuse_sans_requete_et_ne_gene_pas_l_existant() {
         let (port, requetes) = ecouteur_factice().await;
-        let db = base().await;
+        let db = test_db().await;
         let ana = utilisateur(&db, "ana").await;
         let ben = utilisateur(&db, "ben").await;
         let service = service(db.clone(), 2);
@@ -1307,7 +1295,7 @@ mod tests {
     /// écrit les deux entrées analysées et `compter_entrees` fait rougir ce test.
     #[tokio::test]
     async fn le_perdant_d_un_conflit_d_url_n_ecrit_aucune_entree() {
-        let db = base().await;
+        let db = test_db().await;
         let ana = utilisateur(&db, "ana").await;
         let url = "https://exemple.org/gagne.xml";
         let url_hash = empreinte(url);
@@ -1356,7 +1344,7 @@ mod tests {
     /// assert rougit.
     #[tokio::test]
     async fn le_conflit_d_insertion_d_abonnement_rend_faux() {
-        let db = base().await;
+        let db = test_db().await;
         let ana = utilisateur(&db, "ana").await;
         let flux = inserer_flux(&db, "https://exemple.org/revient.xml").await;
         abonner(&db, ana, flux.id).await;

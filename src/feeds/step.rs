@@ -160,7 +160,7 @@ mod tests {
     use crate::feeds::fetch::Resolver;
     use crate::feeds::policy::FeedsNetPolicy;
     use crate::feeds::policy::IpNet;
-    use crate::migration::Migrator;
+    use crate::test_pg::test_db;
     use crate::triggers::config::InternalBinding;
     use crate::triggers::error::TriggersError;
     use crate::users::user::SYSTEM_SUBJECT;
@@ -171,11 +171,9 @@ mod tests {
     use sea_orm::ActiveModelTrait as _;
     use sea_orm::ActiveValue::NotSet;
     use sea_orm::ActiveValue::Set;
-    use sea_orm::ConnectOptions;
     use sea_orm::DbBackend;
     use sea_orm::DbErr;
     use sea_orm::MockDatabase;
-    use sea_orm_migration::MigratorTrait as _;
     use std::collections::HashMap;
     use std::net::IpAddr;
     use std::net::Ipv4Addr;
@@ -187,19 +185,6 @@ mod tests {
     // Deux bases : SQLite en mémoire monté par le `Migrator` de la crate (patron de ./poll.rs)
     // pour les runs qui interrogent vraiment la base, et `MockDatabase` SQLite à **zéro
     // attente** (patron de ./config.rs) pour prouver qu'aucune requête ne part.
-
-    /// Base SQLite en mémoire migrée, une seule connexion.
-    async fn base() -> sea_orm::DatabaseConnection {
-        let mut opts = ConnectOptions::new("sqlite::memory:");
-        opts.max_connections(1).min_connections(1);
-        let db = sea_orm::Database::connect(opts)
-            .await
-            .expect("base SQLite mémoire ouverte");
-        Migrator::up(&db, None)
-            .await
-            .expect("les migrations de la crate montent la base de test");
-        db
-    }
 
     /// Base factice à zéro attente : la moindre requête rend une `DbErr`, ce qui distingue
     /// un run refusé sans lecture d'un run qui a interrogé la base.
@@ -327,7 +312,7 @@ mod tests {
             .expect("écouteur TCP libre sur la boucle locale");
         let port = ecouteur.local_addr().expect("port de l'écouteur").port();
         drop(ecouteur);
-        let db = base().await;
+        let db = test_db().await;
         inserer_flux(
             &db,
             &format!("http://127.0.0.1:{port}/ferme.xml"),

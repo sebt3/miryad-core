@@ -345,7 +345,8 @@ impl MigrationTrait for Migration {
 
 #[cfg(test)]
 mod tests {
-    use sea_orm::{ConnectOptions, ConnectionTrait, Database, DatabaseConnection};
+    use crate::test_pg::test_db_bare;
+    use sea_orm::{ConnectionTrait, DatabaseConnection};
     use sea_orm_migration::prelude::*;
 
     /// Nom de la table des flux (préfixe `miryad_feeds` de DSD `feeds` `FR-2`), sous sa forme
@@ -404,15 +405,6 @@ mod tests {
     // vide » : c'est l'hôte contractuel de cette spec, même patron que
     // `../notifications/migration.rs`. Une seule connexion (pattern `tests/matrix_live.rs`) :
     // sinon chaque connexion du pool verrait sa propre base mémoire.
-
-    /// Base SQLite en mémoire vide, une seule connexion.
-    async fn fresh_db() -> DatabaseConnection {
-        let mut opts = ConnectOptions::new("sqlite::memory:");
-        opts.max_connections(1).min_connections(1);
-        Database::connect(opts)
-            .await
-            .expect("base SQLite mémoire ouverte")
-    }
 
     /// Ligne de flux (`Scenario` de l'unicité) : l'horodatage et le compteur sont posés par le
     /// test — aucun défaut serveur dans la table (`Must` de ./migration.sdd). Deux lignes de
@@ -494,7 +486,7 @@ mod tests {
     /// sondes de tables et de colonnes, puis quatre doublons refusés.
     #[tokio::test]
     async fn up_pose_les_quatre_tables_et_leurs_unicites() {
-        let db = fresh_db().await;
+        let db = test_db_bare().await;
         let manager = SchemaManager::new(&db);
         super::Migration
             .up(&manager)
@@ -598,7 +590,7 @@ mod tests {
     /// `up` les repose.
     #[tokio::test]
     async fn down_defait_et_up_se_rejoue() {
-        let db = fresh_db().await;
+        let db = test_db_bare().await;
         let manager = SchemaManager::new(&db);
         super::Migration
             .up(&manager)

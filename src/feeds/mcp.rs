@@ -403,17 +403,14 @@ mod tests {
     use crate::feeds::policy::FeedsNetPolicy;
     use crate::feeds::vector::register_feed_entries;
     use crate::mcp::{McpToolRegistry, OutputFormat, mcp_router};
-    use crate::migration::Migrator;
+    use crate::test_pg::test_db;
     use crate::users::resolve_user;
     use axum::Router;
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
-    use sea_orm::ConnectOptions;
-    use sea_orm::Database;
     use sea_orm::DatabaseConnection;
     use sea_orm::DbBackend;
     use sea_orm::MockDatabase;
-    use sea_orm_migration::MigratorTrait as _;
     use serde_json::{Value as Json, json};
     use std::sync::Arc;
     use tower::ServiceExt;
@@ -436,20 +433,6 @@ mod tests {
     ];
 
     // ── Bancs et état d'authentification ───────────────────────────────────────────────
-
-    /// Base SQLite en mémoire migrée, une seule connexion (base d'état pour l'authentification,
-    /// jamais base du service : la recherche est sur la base du service).
-    async fn base() -> DatabaseConnection {
-        let mut opts = ConnectOptions::new("sqlite::memory:");
-        opts.max_connections(1).min_connections(1);
-        let db = Database::connect(opts)
-            .await
-            .expect("base SQLite mémoire ouverte");
-        Migrator::up(&db, None)
-            .await
-            .expect("les migrations de la crate montent la base de test");
-        db
-    }
 
     /// Base PostgreSQL factice : `MockDatabase` à zéro attente, aucune requête possible (patron
     /// de `../vector.rs`).
@@ -483,7 +466,7 @@ mod tests {
 
     /// ana : base SQLite migrée, ligne résolue, Bearer émis. Rend (base, token).
     async fn compte_ana() -> (DatabaseConnection, String) {
-        let db = base().await;
+        let db = test_db().await;
         resolve_user(&db, "ana", None).await.expect("ana existe");
         let token = issue_token(&db, "ana", "test", None, "test-pepper")
             .await

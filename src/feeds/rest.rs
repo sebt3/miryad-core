@@ -322,14 +322,12 @@ mod tests {
     use crate::feeds::subscriptions::subscribe;
     #[cfg(feature = "embedding")]
     use crate::feeds::vector::register_feed_entries;
-    use crate::migration::Migrator;
+    use crate::test_pg::test_db;
     use crate::users::resolve_user;
     use async_trait::async_trait;
     use axum::Router;
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
-    use sea_orm::ConnectOptions;
-    use sea_orm::Database;
     use sea_orm::DatabaseConnection;
     #[cfg(feature = "embedding")]
     use sea_orm::DbBackend;
@@ -339,7 +337,6 @@ mod tests {
     use sea_orm::PaginatorTrait as _;
     #[cfg(feature = "embedding")]
     use sea_orm::Value;
-    use sea_orm_migration::MigratorTrait as _;
     use serde_json::json;
     #[cfg(feature = "embedding")]
     use std::collections::BTreeMap;
@@ -354,19 +351,6 @@ mod tests {
     use tower::ServiceExt;
 
     // ── Banc (patron de ../notifications/rest.rs et ../subscriptions.rs) ─────────────
-
-    /// Base SQLite en mémoire migrée, une seule connexion.
-    async fn base() -> DatabaseConnection {
-        let mut opts = ConnectOptions::new("sqlite::memory:");
-        opts.max_connections(1).min_connections(1);
-        let db = Database::connect(opts)
-            .await
-            .expect("base SQLite mémoire ouverte");
-        Migrator::up(&db, None)
-            .await
-            .expect("les migrations de la crate montent la base de test");
-        db
-    }
 
     /// État d'authentification minimal (patron de /src/rest/tokens.rs).
     fn test_state(db: DatabaseConnection) -> MiryadAuthState {
@@ -682,7 +666,7 @@ mod tests {
     #[tokio::test]
     async fn sans_principal_aucune_route_ne_repond() {
         let (port, requetes) = ecouteur_factice().await;
-        let db = base().await;
+        let db = test_db().await;
         let app = app(service(db.clone()), db.clone());
         let url = format!("http://localhost:{port}/sonde.xml");
 
@@ -862,7 +846,7 @@ mod tests {
     #[tokio::test]
     async fn de_l_abonnement_au_desabonnement() {
         let (port, requetes) = ecouteur_factice().await;
-        let db = base().await;
+        let db = test_db().await;
         resolve_user(&db, "ana", None).await.expect("resolve succeeds");
         let token = issue_token(&db, "ana", "bootstrap", None, "test-pepper")
             .await
@@ -904,7 +888,7 @@ mod tests {
     async fn les_erreurs_prennent_leur_statut() {
         let (port, requetes) = ecouteur_factice().await;
         let port_html = ecouteur_html().await;
-        let db = base().await;
+        let db = test_db().await;
         resolve_user(&db, "ana", None).await.expect("resolve succeeds");
         let ben = resolve_user(&db, "ben", None).await.expect("resolve succeeds");
         let token = issue_token(&db, "ana", "bootstrap", None, "test-pepper")
@@ -1093,7 +1077,7 @@ mod tests {
         let service =
             register_feed_entries(EmbeddingService::new(mock).expect("la base PostgreSQL fictive se monte"))
                 .expect("la cible des entrées s'enregistre");
-        let db = base().await;
+        let db = test_db().await;
         let app = app_recherche(service, db);
         let (status, texte) = texte_anon(&app, "/api/v1/feeds/entries/search?q=canard").await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{texte}");
@@ -1116,7 +1100,7 @@ mod tests {
         let service =
             register_feed_entries(EmbeddingService::new(mock).expect("la base PostgreSQL fictive se monte"))
                 .expect("la cible des entrées s'enregistre");
-        let db = base().await;
+        let db = test_db().await;
         resolve_user(&db, "ana", None).await.expect("ana existe");
         let token = issue_token(&db, "ana", "test", None, "test-pepper")
             .await
@@ -1150,7 +1134,7 @@ mod tests {
         // de recherche — seule la relecture de l'utilisateur sur la base du service a de quoi
         // partir.
         let service = service_recherche(vec![vec![ligne_utilisateur_recherche(7, "ana")]]);
-        let db = base().await;
+        let db = test_db().await;
         let token = issue_token(&db, "ana", "test", None, "test-pepper")
             .await
             .expect("issuing succeeds")
@@ -1178,7 +1162,7 @@ mod tests {
             vec![],
             vec![ligne_compte_recherche(0)],
         ]);
-        let db = base().await;
+        let db = test_db().await;
         resolve_user(&db, "ana", None).await.expect("ana existe");
         let token = issue_token(&db, "ana", "test", None, "test-pepper")
             .await
@@ -1225,7 +1209,7 @@ mod tests {
     #[cfg(feature = "embedding")]
     #[tokio::test]
     async fn le_composant_de_recherche_est_hors_de_la_liste_des_routes() {
-        let db = base().await;
+        let db = test_db().await;
         resolve_user(&db, "ana", None).await.expect("ana existe");
         let token = issue_token(&db, "ana", "test", None, "test-pepper")
             .await

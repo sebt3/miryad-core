@@ -104,11 +104,13 @@ Tasks:
     minutes (`STALE_AFTER_SECS = 900`) ; tests de seuil alignés (exactement quinze minutes : épargné ; une seconde de plus : périmé) ;
     mutation « seuil d'une heure » rouge, en test pur, jamais contre le banc.
     Validé le 2026-12-04 (validator, Claude Sonnet) : seuil de péremption à 900 s, borne stricte (900 épargné, 901 périmé), constante épinglée par le test ; cinq commentaires de doc seuls modifiés hors `test_pg.rs` ; mutation « seuil d'une heure » rouge en test pur sans banc ; fmt, clippy quatre profils et `specdd lint` verts ; `cargo test` vert en socle et défaut (l'échec vanyline/complet relevait de Q5, en cours).
-  [ ] Vague 1 de `DEC-4` (`OI-2` du Domain, arbitrée le 2026-12-05), case W1 : `test_db` et `test_db_bare` dans ./test_pg.rs ; tests d'abord
+  [x] Vague 1 de `DEC-4` (`OI-2` du Domain, arbitrée le 2026-12-05), case W1 : `test_db` et `test_db_bare` dans ./test_pg.rs ; tests d'abord
     (les deux `Scenario` « test_db… » ci-dessous). Fichier : ./test_pg.rs.
-  [ ] Case W2 (`feeds`), après W1 : les douze fichiers de la liste W2 de `Can modify` passent à `crate::test_pg::test_db`/`test_db_bare`.
+    Validé 2026-12-05 (validator, Claude Sonnet) : `test_db`/`test_db_bare` — bascule sur `MIRYAD_TEST_PG_URL` absente ou vide, SQLite mémoire une connexion, schéma neuf par `fresh_schema` et `search_path` « schéma,public » (type `vector` résolu), migrations pour `test_db` seule ; aucun `panic!` du montage PG sans `message_epure` ; deux Scenario nommés, celui du banc exécuté sous `--include-ignored` (14/14) ; test pur `message_epure` ; fmt, clippy `--all-features`/`feeds`/`db` et specdd lint verts.
+  [x] Case W2 (`feeds`), après W1 : les douze fichiers de la liste W2 de `Can modify` passent à `crate::test_pg::test_db`/`test_db_bare`.
     Preuve : `cargo test --all-features --lib feeds::` vert sans `MIRYAD_TEST_PG_URL`, puis rejoué sur le banc local avec la variable ; un
     échec propre à PostgreSQL n'est **pas** corrigé ici : il est rapporté et ouvre W8.
+    Validé 2026-12-05 (validator, Claude Sonnet) : douze fichiers — seuls helper, appels et imports changent (diff relu ligne à ligne), aucune assertion modifiée, `vector_migration.rs` intact, `test_db_bare` dans `migration.rs` ; `feeds::` vert sans banc (101) ; sous le banc 99/101, deux échecs de test dépendants de SQLite rapportés à W8 (a) et (b).
   [ ] Case W3 (`notifications`), après W1 : liste W3, même preuve sur `notifications::`.
   [ ] Case W4 (`embedding`, `triggers`), après W1 : liste W4, même preuve sur `embedding::` et `triggers::`.
   [ ] Case W5 (`lymaille`), après W1 : liste W5, même preuve sur `lymaille::` ; `test_support::test_db` garde son nom et ses appelants.
@@ -116,6 +118,10 @@ Tasks:
   [ ] Case W8 (correctifs PostgreSQL), après W2-W6 : pour chaque échec rapporté sous le banc, une ligne ici (test, message, cause) puis un
     arbitrage du développeur principal (défaut de production, ou test qui dépendait d'une propriété de SQLite) avant toute correction.
     Case close sans travail si aucun échec n'a été rapporté.
+    Échecs rapportés par W2 (`feeds`), arbitrés le 2026-12-05 par le développeur principal — deux défauts de **test** (dépendance à SQLite), aucun de production :
+    (a) `feeds::ingest::tests::scenario_rejouer_n_ecrit_rien` : `published_at` relu `…123456Z` au lieu de `…123456789Z` — `TIMESTAMPTZ` tronque à la microseconde ; la production compare déjà à la microseconde (`date_identique`, `Must` de ./feeds/ingest.sdd). **Correctif** : l'assertion compare la valeur stockée à `publiee` tronquée à la microseconde ; solde le `[?]` du 2026-11-29 de ./feeds/ingest.sdd. Fichier : ./feeds/ingest.rs (`mod tests`).
+    (b) `feeds::poll::tests::scenario_une_entree_que_la_base_refuse_espace_son_flux` : la fixture de panne `declencheur_refus` est un déclencheur en syntaxe SQLite, refusé par PostgreSQL (`42601`). **Correctif** : fixture selon le backend — sous PostgreSQL, une fonction PL/pgSQL et un trigger `BEFORE INSERT` qui lève une exception pour ce titre ; sous SQLite, inchangée. Fichier : ./feeds/poll.rs (`mod tests`).
+    Preuve de chaque correctif : le test vert sans banc et sous le banc ; aucune autre assertion ne change.
 Done when:
   Les `Scenario` sont verts sous le banc ; les dix sites passent par `fresh_schema` ; le banc et les suites `--include-ignored` qui créent
     des schémas restent verts.

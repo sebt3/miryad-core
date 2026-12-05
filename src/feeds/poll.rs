@@ -362,6 +362,7 @@ mod tests {
     use crate::feeds::policy::FeedsNetPolicy;
     use crate::feeds::policy::IpNet;
     use crate::migration::Migrator;
+    use crate::test_pg::test_db;
     use async_trait::async_trait;
     use sea_orm::ActiveModelTrait as _;
     use sea_orm::ActiveValue::NotSet;
@@ -392,19 +393,6 @@ mod tests {
     // `miryad_events` y sont chaînées — `feeds` implique `events`), une seule connexion
     // (patron de ./entity.rs). Flux et abonnements sont posés par les entités (patron de
     // ./audience.rs et ./subscriptions.rs).
-
-    /// Base SQLite en mémoire migrée, une seule connexion.
-    async fn base() -> DatabaseConnection {
-        let mut opts = ConnectOptions::new("sqlite::memory:");
-        opts.max_connections(1).min_connections(1);
-        let db = Database::connect(opts)
-            .await
-            .expect("base SQLite mémoire ouverte");
-        Migrator::up(&db, None)
-            .await
-            .expect("les migrations de la crate montent la base de test");
-        db
-    }
 
     /// Instant fixe de Scenario : `now` est un paramètre de la couture, aucune horloge de test
     /// ne filtre dans les assertions.
@@ -690,7 +678,7 @@ mod tests {
     #[tokio::test]
     async fn scenario_seuls_les_flux_echus_sont_lus_dans_la_limite_du_lot() {
         let (port, recues) = ecouteur_atomique().await;
-        let db = base().await;
+        let db = test_db().await;
         let maintenant = t0();
         let url = |nom: &str| format!("http://localhost:{port}/{nom}.xml");
         // échéances distinctes : a le plus ancien, puis b, puis c ; `futur` dans 3 600 s.
@@ -800,7 +788,7 @@ mod tests {
             }
         });
         let (port, _recues) = ecouteur_script(script).await;
-        let db = base().await;
+        let db = test_db().await;
         let maintenant = t0();
         let ko = inserer_flux(
             &db,
@@ -896,7 +884,7 @@ mod tests {
             }
         });
         let (port, recues) = ecouteur_script(script).await;
-        let db = base().await;
+        let db = test_db().await;
         let maintenant = t0();
         let flux = inserer_flux(
             &db,
@@ -967,7 +955,7 @@ mod tests {
             ))
         });
         let (port, _recues) = ecouteur_script(script).await;
-        let db = base().await;
+        let db = test_db().await;
         let maintenant = t0();
         let flux = inserer_flux(
             &db,
@@ -1081,7 +1069,7 @@ mod tests {
             Some(reponse_atomique(corps.as_bytes()))
         });
         let (port, _recues) = ecouteur_script(script).await;
-        let db = base().await;
+        let db = test_db().await;
         let maintenant = t0();
         let flux = inserer_flux(
             &db,
@@ -1137,7 +1125,7 @@ mod tests {
     #[tokio::test]
     async fn scenario_sans_configuration_rien_n_est_reserve() {
         let (port, recues) = ecouteur_atomique().await;
-        let db = base().await;
+        let db = test_db().await;
         let maintenant = t0();
         let un = inserer_flux(
             &db,
@@ -1187,7 +1175,7 @@ mod tests {
     /// absent.
     #[tokio::test]
     async fn scenario_un_flux_supprime_pendant_sa_lecture_ne_laisse_rien() {
-        let db = base().await;
+        let db = test_db().await;
         let maintenant = t0();
         let ecouteur = TcpListener::bind("127.0.0.1:0")
             .await
@@ -1303,7 +1291,7 @@ mod tests {
             }
         });
         let (port, recues) = ecouteur_script(script).await;
-        let db = base().await;
+        let db = test_db().await;
         declencheur_refus(&db, TITRE_REFUSE).await;
         let maintenant = t0();
         let ko = inserer_flux(
@@ -1400,7 +1388,7 @@ mod tests {
             ))
         });
         let (port, _recues) = ecouteur_script(script).await;
-        let db = base().await;
+        let db = test_db().await;
         let maintenant = t0();
         let flux = inserer_flux(
             &db,

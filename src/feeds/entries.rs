@@ -454,21 +454,18 @@ mod tests {
     use crate::feeds::error::FeedsFailure;
     use crate::feeds::fetch::Resolver;
     use crate::feeds::policy::FeedsNetPolicy;
-    use crate::migration::Migrator;
     use crate::query::{PagedResult, Pagination};
+    use crate::test_pg::test_db;
     use crate::users::user;
     use async_trait::async_trait;
     use sea_orm::ActiveModelTrait as _;
     use sea_orm::ActiveValue::{NotSet, Set};
     use sea_orm::ColumnTrait as _;
-    use sea_orm::ConnectOptions;
-    use sea_orm::Database;
     use sea_orm::DatabaseConnection;
     use sea_orm::EntityTrait as _;
     use sea_orm::ExprTrait as _;
     use sea_orm::PaginatorTrait as _;
     use sea_orm::QueryFilter as _;
-    use sea_orm_migration::MigratorTrait as _;
     use std::net::{IpAddr, Ipv4Addr};
     use std::sync::Arc;
 
@@ -478,19 +475,6 @@ mod tests {
     // sont chaînées), une seule connexion (patron de ./entity.rs et ./subscriptions.rs).
     // Les abonnés sont de vraies lignes `miryad_users` ; flux, abonnements, entrées et états
     // sont insérés par les entités de ./entity.rs, sans passer par `subscribe`.
-
-    /// Base SQLite en mémoire migrée, une seule connexion.
-    async fn base() -> DatabaseConnection {
-        let mut opts = ConnectOptions::new("sqlite::memory:");
-        opts.max_connections(1).min_connections(1);
-        let db = Database::connect(opts)
-            .await
-            .expect("base SQLite mémoire ouverte");
-        Migrator::up(&db, None)
-            .await
-            .expect("les migrations de la crate montent la base de test");
-        db
-    }
 
     /// Ligne `miryad_users` de fixture, rend son `id`.
     async fn utilisateur(db: &DatabaseConnection, sujet: &str) -> i32 {
@@ -655,7 +639,7 @@ mod tests {
     /// sérialisée ; par flux ; non lues ; aimées ; le flux de `ben` : page vide.
     #[tokio::test]
     async fn scenario_la_liste_suit_les_abonements_et_les_filtres() {
-        let db = base().await;
+        let db = test_db().await;
         let ana = utilisateur(&db, "ana").await;
         let ben = utilisateur(&db, "ben").await;
         let flux_ana_1 = inserer_flux(&db, "https://exemple.org/ana-1.xml").await;
@@ -755,7 +739,7 @@ mod tests {
     /// filtrée, pas sur la table.
     #[tokio::test]
     async fn scenario_la_pagination_se_fait_sur_la_selection() {
-        let db = base().await;
+        let db = test_db().await;
         let ana = utilisateur(&db, "ana").await;
         let flux = inserer_flux(&db, "https://exemple.org/pages.xml").await;
         abonner(&db, ana, flux.id).await;
@@ -800,7 +784,7 @@ mod tests {
     /// écrite sur ce chemin.
     #[tokio::test]
     async fn scenario_une_entree_etrangere_n_existe_pas() {
-        let db = base().await;
+        let db = test_db().await;
         let ana = utilisateur(&db, "ana").await;
         let ben = utilisateur(&db, "ben").await;
         let flux_ben = inserer_flux(&db, "https://exemple.org/ben-seul.xml").await;
@@ -848,7 +832,7 @@ mod tests {
     /// part. À la sérialisation, le détail est aplati : `content` au même niveau que `id`.
     #[tokio::test]
     async fn scenario_le_detail_porte_le_contenu_et_lestat_de_l_appelant() {
-        let db = base().await;
+        let db = test_db().await;
         let ana = utilisateur(&db, "ana").await;
         let ben = utilisateur(&db, "ben").await;
         let flux = inserer_flux(&db, "https://exemple.org/detail.xml").await;
@@ -900,7 +884,7 @@ mod tests {
     /// `liked_at` ; le changement vide ne modifie rien.
     #[tokio::test]
     async fn scenario_chaque_drapeau_vit_sa_vie() {
-        let db = base().await;
+        let db = test_db().await;
         let ana = utilisateur(&db, "ana").await;
         let flux = inserer_flux(&db, "https://exemple.org/drapeaux.xml").await;
         abonner(&db, ana, flux.id).await;
@@ -1013,7 +997,7 @@ mod tests {
     /// sur un flux non suivi rend zéro, sans erreur.
     #[tokio::test]
     async fn scenario_tout_marquer_respecte_la_borne_et_les_abonnements() {
-        let db = base().await;
+        let db = test_db().await;
         let ana = utilisateur(&db, "ana").await;
         let ben = utilisateur(&db, "ben").await;
         let flux_ana_1 = inserer_flux(&db, "https://exemple.org/borne-1.xml").await;
@@ -1067,7 +1051,7 @@ mod tests {
     /// lots épuise la sélection sans jamais charger les entrées en mémoire.
     #[tokio::test]
     async fn scenario_un_grand_retard_se_marque_en_entier() {
-        let db = base().await;
+        let db = test_db().await;
         let ana = utilisateur(&db, "ana").await;
         let flux = inserer_flux(&db, "https://exemple.org/retard.xml").await;
         abonner(&db, ana, flux.id).await;
@@ -1098,7 +1082,7 @@ mod tests {
     #[tokio::test]
     async fn scenario_les_entrees_relues_par_identifiant_restant_celles_de_l_abonne() {
         use super::items_by_ids;
-        let db = base().await;
+        let db = test_db().await;
         let ana = utilisateur(&db, "ana").await;
         let ben = utilisateur(&db, "ben").await;
         let flux_ana = inserer_flux(&db, "https://exemple.org/v4-ana.xml").await;

@@ -206,14 +206,12 @@ mod tests {
     use crate::embedding::error::EmbeddingError;
     use crate::embedding::target::Target;
     use crate::feeds::entity::entry;
+    use crate::test_pg::test_db;
     use sea_orm::ActiveModelTrait as _;
     use sea_orm::ActiveValue::{NotSet, Set};
-    use sea_orm::ConnectOptions;
-    use sea_orm::Database;
     use sea_orm::DatabaseConnection;
     use sea_orm::DbBackend;
     use sea_orm::MockDatabase;
-    use sea_orm_migration::MigratorTrait as _;
 
     /// Scenario « titre puis contenu, résumé à défaut » : quatre entrées en base SQLite — titre
     /// et contenu (avec résumé, jamais lu), contenu fait de balises vides avec résumé, résumé
@@ -221,7 +219,7 @@ mod tests {
     /// résumé, puis la chaîne vide.
     #[tokio::test]
     async fn scenario_titre_puis_contenu_resume_a_defaut() {
-        let db = base().await;
+        let db = test_db().await;
         let un = inserer_entree(
             &db,
             "un",
@@ -333,21 +331,6 @@ mod tests {
         );
         let err = register_feed_entries(service).expect_err("la seconde inscription doit échouer");
         assert_eq!(err, EmbeddingError::InvalidDeclaration("table_registered"));
-    }
-
-    /// Base SQLite en mémoire migrée, une seule connexion (patron de ./entries.rs). Sous
-    /// `feeds` et `embedding`, la migration de vectorisation est un `no-op` SQLite, la table
-    /// reste celle du contrat des flux.
-    async fn base() -> DatabaseConnection {
-        let mut opts = ConnectOptions::new("sqlite::memory:");
-        opts.max_connections(1).min_connections(1);
-        let db = Database::connect(opts)
-            .await
-            .expect("base SQLite mémoire ouverte");
-        crate::migration::Migrator::up(&db, None)
-            .await
-            .expect("les migrations de la crate montent la base de test");
-        db
     }
 
     /// Base PostgreSQL factice : `MockDatabase` à zéro attente, aucune requête possible (patron

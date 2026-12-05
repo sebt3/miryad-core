@@ -8,7 +8,8 @@
 use std::future::Future;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, DbErr, Statement};
+use sea_orm::{ConnectOptions, ConnectionTrait, Database, DatabaseConnection, DbBackend, DbErr, Statement};
+use sea_orm_migration::MigratorTrait as _;
 use tokio::sync::OnceCell;
 
 /// Âge (secondes) au-delà duquel un schéma horodaté est périmé : quinze minutes. Le seuil protège les schémas
@@ -197,11 +198,105 @@ pub(crate) async fn purge_stale(boot: &DatabaseConnection, maintenant: u64) -> R
     Ok(purge_names(boot, &a_purger(&noms, maintenant)).await)
 }
 
+/// Variable d'environnement qui porte l'URL PostgreSQL du banc de test (jamais affichée : elle
+/// porte un mot de passe).
+const PG_URL_VAR: &str = "MIRYAD_TEST_PG_URL";
+
+/// URL PostgreSQL du banc, si la variable est posée et non vide.
+fn pg_url() -> Option<String> {
+    std::env::var(PG_URL_VAR).ok().filter(|url| !url.is_empty())
+}
+
+/// Message d'échec du montage PostgreSQL, épuré : l'URL du banc (qui porte un mot de passe) y
+/// est remplacée par `<url>`. Fonction pure — l'épuration se prouve sans base, jamais contre le
+/// banc (`./test_pg.sdd`, amendement 2026-12-05).
+fn message_epure(url: &str, etape: &str, message: &str) -> String {
+    format!("PostgreSQL de test : {etape} : {}", message.replace(url, "<url>"))
+}
+
+/// Base neuve et migrée (`./test_pg.sdd`, amendement 2026-12-05, vague 1 de `DEC-4`) : sans
+/// `MIRYAD_TEST_PG_URL` (absente ou vide), SQLite mémoire à une seule connexion ; avec, un
+/// schéma neuf par [`fresh_schema`] et un pool dont le `search_path` est ce schéma **puis
+/// `public`** (l'extension `vector` du banc vit dans `public`), puis les migrations de l'hôte
+/// (`crate::migration::Migrator::up`). Logique de `pg_schema_db` de `./lymaille/store/mod.rs`,
+/// déplacée ici (case W1 ; W5 y branchera `test_support::test_db`).
+///
+/// # Panics
+///
+/// Si la connexion ou les migrations échouent. Aucun message ne cite l'URL du banc (elle porte
+/// un mot de passe) : les messages du montage PostgreSQL passent par [`message_epure`].
+pub(crate) async fn test_db() -> DatabaseConnection {
+    let db = base_test().await;
+    crate::migration::Migrator::up(&db, None)
+        .await
+        .expect("migrations de l'hôte appliquées sur la base de test");
+    db
+}
+
+/// Même bascule que [`test_db`], **sans** migration (tests « table absente »,
+/// `./test_pg.sdd`, amendement 2026-12-05).
+///
+/// # Panics
+///
+/// Si la connexion échoue. Aucun message ne cite l'URL du banc (voir [`test_db`]).
+pub(crate) async fn test_db_bare() -> DatabaseConnection {
+    base_test().await
+}
+
+/// La base de test selon la variable d'environnement : SQLite mémoire à une seule connexion
+/// (sinon chaque connexion du pool verrait sa propre base), ou schéma neuf du banc.
+async fn base_test() -> DatabaseConnection {
+    match pg_url() {
+        None => {
+            let mut opts = ConnectOptions::new("sqlite::memory:");
+            opts.max_connections(1).min_connections(1);
+            Database::connect(opts)
+                .await
+                .expect("base SQLite mémoire de test : connexion impossible")
+        }
+        Some(url) => schema_pg(url).await,
+    }
+}
+
+/// Schéma neuf `t_<10 chiffres>_<8 hex>` sur le banc via une connexion d'amorçage, puis pool
+/// dont le `search_path` est ce schéma **puis `public`** (sans `public`, le type `vector` de
+/// l'extension `pgvector` du banc est introuvable). La virgule est sans espace : `sea-orm`
+/// découpe sur la virgule et cite chaque nom tel quel. Aucun message ne cite l'URL.
+async fn schema_pg(url: String) -> DatabaseConnection {
+    let boot = Database::connect(url.as_str()).await.unwrap_or_else(|err| {
+        panic!(
+            "{}",
+            message_epure(&url, "connexion d'amorçage impossible", &err.to_string())
+        )
+    });
+    let schema = fresh_schema(&boot).await.unwrap_or_else(|err| {
+        panic!(
+            "{}",
+            message_epure(&url, "création du schéma de test impossible", &err.to_string())
+        )
+    });
+    boot.close().await.unwrap_or_else(|err| {
+        panic!(
+            "{}",
+            message_epure(&url, "fermeture de l'amorçage impossible", &err.to_string())
+        )
+    });
+    let mut opts = ConnectOptions::new(url.clone());
+    opts.set_schema_search_path(format!("{schema},public"));
+    Database::connect(opts).await.unwrap_or_else(|err| {
+        panic!(
+            "{}",
+            message_epure(&url, "pool sur le schéma de test impossible", &err.to_string())
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         Forme, PURGES_EXECUTEES, STALE_AFTER_SECS, a_purger, exclu_en_dur, forme_du_nom, fresh_schema,
-        fresh_schema_avec, now_secs, perime, perime_avec, purge_names, purge_stale, requete_listage,
+        fresh_schema_avec, message_epure, now_secs, perime, perime_avec, pg_url, purge_names, purge_stale,
+        requete_listage, test_db, test_db_bare,
     };
     use std::sync::{Arc, Mutex};
 
@@ -257,7 +352,7 @@ mod tests {
         let abonne = tracing_subscriber::registry::Registry::default().with(CoucheCapture(traces.clone()));
         (tracing::subscriber::set_default(abonne), traces)
     }
-    use sea_orm::{ConnectionTrait, Database, DatabaseConnection, DbBackend, Statement};
+    use sea_orm::{ConnectionTrait, Database, DatabaseConnection, DbBackend, DbErr, Statement};
     use std::sync::atomic::Ordering;
 
     /// Sérialise les tests de banc de ce module : les compteurs de purge sont partagés par le processus.
@@ -578,5 +673,187 @@ mod tests {
                 "aucune trace ne porte l'URL du banc"
             );
         }
+    }
+
+    // ── test_db / test_db_bare (amendement 2026-12-05, vague 1 de `DEC-4`) ──────────────────────
+
+    /// Versions de la table de tracking des migrations (`seaql_migrations_miryad_core`) ; échoue
+    /// en `DbErr` quand la table est absente (base non migrée).
+    async fn versions_tracking(db: &DatabaseConnection) -> Result<Vec<String>, DbErr> {
+        let lignes = db
+            .query_all_raw(Statement::from_string(
+                db.get_database_backend(),
+                "SELECT version FROM seaql_migrations_miryad_core ORDER BY version ASC".to_owned(),
+            ))
+            .await?;
+        lignes
+            .iter()
+            .map(|ligne| ligne.try_get::<String>("", "version"))
+            .collect()
+    }
+
+    /// Scenario « `test_db` sans banc ouvre une base SQLite migrée » : sans `MIRYAD_TEST_PG_URL`
+    /// (absente ou vide), `test_db` rend une base SQLite où les tables des migrations existent
+    /// (la table de tracking dédiée porte des versions) ; `test_db_bare` rend une base SQLite
+    /// vide (la table de tracking est absente). Le `Given` du scenario exige l'absence de la
+    /// variable : si elle est posée, le test s'abstente — la bascule PostgreSQL se prouve sous
+    /// le banc, scenario ci-dessous.
+    #[tokio::test]
+    async fn test_db_sans_banc_ouvre_une_base_sqlite_migree() {
+        if pg_url().is_some() {
+            return;
+        }
+        let db = test_db().await;
+        assert_eq!(
+            db.get_database_backend(),
+            DbBackend::Sqlite,
+            "sans MIRYAD_TEST_PG_URL, test_db ouvre SQLite mémoire"
+        );
+        assert!(
+            !versions_tracking(&db)
+                .await
+                .expect("test_db applique les migrations")
+                .is_empty(),
+            "la base de test_db porte les versions des migrations appliquées"
+        );
+        let nue = test_db_bare().await;
+        assert_eq!(
+            nue.get_database_backend(),
+            DbBackend::Sqlite,
+            "sans MIRYAD_TEST_PG_URL, test_db_bare ouvre SQLite mémoire"
+        );
+        assert!(
+            versions_tracking(&nue).await.is_err(),
+            "test_db_bare rend une base vide : la table de tracking des migrations est absente"
+        );
+    }
+
+    /// Sonde : le schéma courant de cette base (`current_schema()`).
+    async fn schema_courant(db: &DatabaseConnection) -> String {
+        db.query_one_raw(Statement::from_string(
+            db.get_database_backend(),
+            "SELECT current_schema() AS nom".to_owned(),
+        ))
+        .await
+        .expect("la sonde current_schema() réussit")
+        .expect("current_schema() rend une valeur")
+        .try_get::<String>("", "nom")
+        .expect("current_schema() est une chaîne")
+    }
+
+    /// Sonde : le type `vector` de l'extension `pgvector` (qui vit dans `public` du banc) se
+    /// résout-il dans le `search_path` de cette base ?
+    async fn type_vector_resolu(db: &DatabaseConnection) -> bool {
+        let ligne = db
+            .query_one_raw(Statement::from_string(
+                db.get_database_backend(),
+                "SELECT (to_regtype('vector') IS NOT NULL)::text AS connu".to_owned(),
+            ))
+            .await
+            .expect("la sonde to_regtype réussit")
+            .expect("la sonde to_regtype rend une ligne");
+        let connu: String = ligne
+            .try_get::<String>("", "connu")
+            .expect("la sonde to_regtype est une chaîne");
+        connu == "true"
+    }
+
+    /// La table de tracking des migrations vit-elle dans le schéma courant ?
+    async fn tracking_dans_le_schema_courant(db: &DatabaseConnection) -> bool {
+        db.query_one_raw(Statement::from_string(
+            db.get_database_backend(),
+            "SELECT 1 AS present FROM pg_tables \
+             WHERE schemaname = current_schema() \
+               AND tablename = 'seaql_migrations_miryad_core'"
+                .to_owned(),
+        ))
+        .await
+        .expect("la sonde pg_tables réussit")
+        .is_some()
+    }
+
+    /// Scenario « `test_db` sous le banc ouvre un schéma neuf migré » : deux appels à `test_db`
+    /// créent deux schémas distincts au format horodaté, migrés (tracking dédié peuplé, table
+    /// créée dans le schéma neuf), dont le pool a le `search_path` « schéma, public » (le type
+    /// `vector` du banc, qui vit dans `public`, se résout) ; aucun message ne cite l'URL.
+    #[tokio::test]
+    #[ignore = "exige PostgreSQL (MIRYAD_TEST_PG_URL)"]
+    async fn test_db_sous_le_banc_ouvre_un_schema_neuf_migre() {
+        let _garde = SERIE.lock().await;
+        let url = pg_url().expect("exige PostgreSQL (MIRYAD_TEST_PG_URL)");
+        let (_abonne, traces) = capturer();
+        let premier = test_db().await;
+        let second = test_db().await;
+
+        let schema_premier = schema_courant(&premier).await;
+        let schema_second = schema_courant(&second).await;
+        assert!(
+            matches!(forme_du_nom(&schema_premier), Some(Forme::Horodate(_))),
+            "le schéma courant du premier pool est au format horodaté : {schema_premier}"
+        );
+        assert!(
+            matches!(forme_du_nom(&schema_second), Some(Forme::Horodate(_))),
+            "le schéma courant du second pool est au format horodaté : {schema_second}"
+        );
+        assert_ne!(
+            schema_premier, schema_second,
+            "les deux appels à test_db créent deux schémas distincts"
+        );
+
+        for db in [&premier, &second] {
+            assert!(
+                tracking_dans_le_schema_courant(db).await,
+                "les migrations sont créées dans le schéma neuf, pas dans public"
+            );
+            assert!(
+                !versions_tracking(db)
+                    .await
+                    .expect("la base est migrée")
+                    .is_empty(),
+                "la table de tracking du schéma neuf porte les versions appliquées"
+            );
+            assert!(
+                type_vector_resolu(db).await,
+                "le type vector se résout : le search_path porte public après le schéma de test"
+            );
+        }
+
+        let lignes = traces.lignes();
+        assert!(
+            lignes.iter().all(|ligne| !ligne.contains(url.as_str())),
+            "aucun message tracé pendant les appels à test_db ne cite l'URL du banc : {lignes:?}"
+        );
+
+        drop(premier);
+        drop(second);
+        let boot = banc().await;
+        purge_names(&boot, &[schema_premier, schema_second]).await;
+    }
+
+    /// « Aucun message d'échec ne cite l'URL » (amendement 2026-12-05) : l'URL du banc porte un
+    /// mot de passe ; tout message d'échec du montage PostgreSQL passe par `message_epure`, qui
+    /// la remplace par `<url>`. Fonction pure, testée sans base — même règle que le filtre des
+    /// noms de schéma : les mutations de ce filtre se prouvent ici, jamais contre le banc.
+    #[test]
+    fn aucun_message_deche_ne_cite_l_url_du_banc() {
+        let url = "postgresql://miryad:mot-de-passe@banc.example:5432/miryad";
+        let brut = format!("connexion refusée à {url} (authentication failed)");
+        let epure = message_epure(url, "connexion d'amorçage impossible", &brut);
+        assert!(
+            !epure.contains("mot-de-passe"),
+            "le mot de passe porté par l'URL ne survit pas à l'épuration : {epure}"
+        );
+        assert!(
+            !epure.contains(url),
+            "l'URL ne survit pas à l'épuration : {epure}"
+        );
+        assert!(
+            epure.contains("<url>"),
+            "l'URL épurée est marquée par <url> : {epure}"
+        );
+        assert!(
+            epure.contains("connexion d'amorçage impossible"),
+            "l'étape d'échec reste nommée : {epure}"
+        );
     }
 }
