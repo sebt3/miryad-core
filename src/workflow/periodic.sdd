@@ -7,7 +7,7 @@ Purpose:
     dont `start` est idempotent et dont `run` **se replanifie d'abord** (`send_after`), puis exécute le travail. Patron de l'exemple `cron.rs` de `restate-sdk` 0.12.1. Les tâches sont des `PeriodicJob` enregistrées par préfixe de
     clé ; `events` (dispatcher), `triggers` (liaisons horaires, synchronisation) et plus tard `feeds` et `embedding` en sont les clients. L'hôte lie l'objet à son endpoint Restate comme `DagInterpreter` et `StepDispatcher`.
     Fichier neuf.
-  Faits mesurés qui fondent ce contrat : `start` appelé deux fois ne crée qu'une chaîne ; la mort du service en plein cycle suspend la chaîne, qui reprend à la relance **sans** rafale de rattrapage ; un tick qui échoue
+  Faits mesurés qui fondent ce contrat : `start` appelé deux fois ne crée qu'une chaîne ; la mort du service en plein cycle ne perd pas le `run` en attente : Restate le rejoue (intervalle doublé à chaque essai jusqu'au plafond `max_interval`, verrou de l'objet conservé, un `start` attend derrière lui), et la chaîne reprend au premier essai après la relance **sans** rafale de rattrapage (banc du 2026-12-05, `triggers#DEC-9`) ; un tick qui échoue
     de façon terminale **rompt** la chaîne s'il se replanifie après son travail ; la politique de reprise par défaut d'un service (70 tentatives puis `Pause`) laisse une chaîne arrêtée sans erreur (`triggers#OI-1`).
 
 Owns:
@@ -35,8 +35,8 @@ Exposes:
     `enum StartPlan { Keep, Arm { generation: u64, next_due_ms: i64, interval_ms: u64 }, Stop { generation: u64 } }`.
 
 Must:
-  Les deux handlers portent `invocation_retry_policy(max_attempts = 4294967295, max_interval = "60s", on_max_attempts = "pause")` (DSD `miryad-core/triggers#DEC-6` : une invocation en pause garderait le verrou de sa chaîne ; syntaxe à vérifier
-    dans `restate-sdk-macros` 0.12.1, `struct_ast.rs`). Un plafond imposé par le serveur Restate se mesure au banc (`OI-1`).
+  Les deux handlers portent `invocation_retry_policy(max_attempts = 4294967295, max_interval = "10s", on_max_attempts = "pause")` (DSD `miryad-core/triggers#DEC-6` : une invocation en pause garderait le verrou de sa chaîne ; syntaxe à vérifier
+    dans `restate-sdk-macros` 0.12.1, `struct_ast.rs`). Plafond de **10 s** (amendement 2026-12-05, `triggers#DEC-9`, au lieu de 60 s) : après une coupure, la chaîne reprend au plus 10 s après la relance, puis à son intervalle — sous `MIN_INTERVAL_SECS` (10 s) des liaisons.
   **Toute valeur qui décide d'une commande journalisée vient du journal** : l'heure et la réponse d'`interval` sont lues dans un `ctx.run` ; un `JobUnavailable` d'`interval` y est une erreur **retentable**.
   État de l'objet : `next_due_ms`, `interval_ms`, `generation`. `generation` ne décroît jamais et n'est jamais effacée.
   `start` applique `plan_start` : chaîne **vivante** (`next_due_ms` présent et `maintenant < next_due_ms + 60 000`) de même intervalle → `Keep` ; `interval` `None` → `Stop` (génération + 1, `next_due_ms` et `interval_ms` effacés) si
@@ -96,6 +96,7 @@ Tasks:
     Scindée le 2026-12-05 (arbitrage du développeur principal) : cette case ne couvre plus que la partie unitaire ; les scénarios Restate passent à la case « Banc Restate » ci-dessous.
     Validé 2026-12-05 (validator PASS, partie unitaire : `un_prefixe_se_route_vers_sa_tache`, `register_refuse_un_prefixe_mauvais_ou_pris`, `une_cle_mal_formee_est_refusee_avant_toute_requete`, `plan_start_decide_sans_restate`, `un_tick_indisponible_est_rejoue_une_panique_ne_l_est_pas` et le rattrapage de panique verts ; batterie complet/defaut/vanyline verte).
   [ ] Banc Restate (scindée de la case précédente le 2026-12-05, avant la tâche R, avec AC-18 de ./interpreter.sdd) : exécuter les six scénarios `#[ignore]` de /tests/workflow_periodic.rs sur le banc podman (`cargo test --no-default-features --features workflow --test workflow_periodic -- --ignored`) ; aucun changement de code attendu, un échec ouvre une case correctrice. Satisfait le « exécutés sur le banc » du `Done when`.
+  [ ] Plafond de reprise à 10 s (arbitré le 2026-12-05, `triggers#DEC-9`, constat du premier banc : `une_chaine_suspendue_est_rearmee_par_start` 0 tick en 10 s après `start` et `la_mort_du_service_en_plein_cycle_ne_produit_pas_de_rafale` 4 ticks en ~22 s, par l'attente de l'essai suivant du `run` sous le plafond de 60 s) : `max_interval = "10s"` sur `start` et `run` dans ./periodic.rs ; dans /tests/workflow_periodic.rs, les fenêtres des deux scénarios suivent les `Then` amendés (reprise au plus 10 s plus un intervalle après la relance ; décompte du sans-rafale mesuré à partir du premier tick repris, pas de la relance). Preuve : les six scénarios du banc verts (case précédente). Fichiers : ./periodic.rs, /tests/workflow_periodic.rs.
   [x] Lot correctif C1, case 1 (2026-11-26) : tests d'abord (`plan_start` : table complète ; le rattrapage de panique et la propagation de `JobUnavailable` par la couture du tick ; `start_periodic` poste sur `/start/send`), puis ./periodic.rs ; les scénarios Restate vont dans
     /tests/workflow_periodic.rs en `#[ignore]`. Adapter **au minimum** les implémentations du trait dans /src/events/dispatch.rs et /src/triggers/schedule.rs (nouvelles signatures, comportement inchangé) pour que la crate compile ;
     ces deux fichiers sont modifiables pour cette case.
@@ -137,14 +138,14 @@ Scenario: interval None arrête la chaîne (banc Restate)
   Then aucun tick après le deuxième et un `start` ultérieur réarme (état effacé)
 
 Scenario: une chaîne suspendue est réarmée par start (banc Restate)
-  Given une chaîne dont le service est resté arrêté plus d'une minute au-delà de son échéance
+  Given une chaîne d'intervalle 3 s dont le service est resté arrêté plus d'une minute au-delà de son échéance
   When le service est relancé et `start_periodic` appelée
-  Then la chaîne reprend sans doublon
+  Then la chaîne reprend au plus 10 s (plafond `max_interval`) plus un intervalle après la relance, et sans doublon : le `start`, servi après le `run` rejoué, trouve une chaîne vivante (amendement 2026-12-05, `triggers#DEC-9`)
 
 Scenario: la mort du service en plein cycle ne produit pas de rafale (banc Restate)
   Given une chaîne d'intervalle 3 s et un service arrêté 15 s puis relancé
   When les ticks suivants sont observés
-  Then ils reprennent à l'intervalle normal, sans tick de rattrapage multiple
+  Then le premier a lieu au plus 10 s (plafond `max_interval`) plus un intervalle après la relance, puis ils suivent l'intervalle normal, sans tick de rattrapage multiple (amendement 2026-12-05, `triggers#DEC-9`)
 
 Scenario: plan_start décide sans Restate
   Given un état vide, un état vivant de même intervalle, un état vivant d'un autre intervalle, un état dépassé de 61 s, puis un état vivant avec `interval` `None`

@@ -80,7 +80,7 @@ Lancer un run de workflow sur un horaire ou sur un événement, par des liaisons
 
 - **DEC-6 - Les chaînes ne se mettent pas en pause ; la synchronisation les démarre** (2026-11-24, révisé le 2026-11-26)
     - **Context:** la rédaction initiale comptait sur `start` pour réarmer une chaîne passée en `Pause` après 70 essais. Une invocation en pause garde le verrou de son objet virtuel (annonce de Restate 1.5), donc le `start` suivant attendrait derrière elle (**ASSUMPTION**, non mesurée).
-    - **Decision:** les handlers de `Periodic` réessaient sans fin en pratique (nombre d'essais très élevé, intervalle plafonné à environ 60 s), par `invocation_retry_policy` déclaré dans la crate. `triggers:sync` (30 s par défaut) démarre de façon idempotente la chaîne de chaque liaison horaire ; `start` s'envoie sans attendre la fin du handler. Toute valeur qui décide d'une commande journalisée est lue dans le journal.
+    - **Decision:** les handlers de `Periodic` réessaient sans fin en pratique (nombre d'essais très élevé, intervalle plafonné à environ 60 s, ramené à 10 s par `DEC-9`), par `invocation_retry_policy` déclaré dans la crate. `triggers:sync` (30 s par défaut) démarre de façon idempotente la chaîne de chaque liaison horaire ; `start` s'envoie sans attendre la fin du handler. Toute valeur qui décide d'une commande journalisée est lue dans le journal.
     - **Alternatives:** tuer l'invocation après N essais : `events:dispatch` et `triggers:sync` n'ont d'autre réarmement que le démarrage d'un réplica, et l'effet d'un `kill` sur l'envoi différé n'est pas vérifié.
     - **Consequences:** une chaîne repart seule au retour du service, sans action de l'hôte ; une liaison créée après le démarrage tire au plus `sync_interval_secs` plus tard ; l'hôte n'appelle que `start_dispatcher` et `start_triggers`.
     - **Source:** user instruction, 2026-11-24 et 2026-11-26 ; `restate-sdk-macros` 0.12.1, `struct_ast.rs`
@@ -101,6 +101,13 @@ Lancer un run de workflow sur un horaire ou sur un événement, par des liaisons
 
 ## Acceptance Criteria
 
+- **DEC-9 - Plafond de reprise des chaînes à 10 s (2026-12-05, amende `DEC-6`)**
+    - **Context:** premier passage du banc Restate des chaînes (`SpecDD /src/workflow/periodic.sdd`). Une coupure du service ne « suspend » pas la chaîne : le `run` en attente est rejoué par Restate, son intervalle d'essai doublant jusqu'au plafond `max_interval` (60 s), et il garde le verrou de l'objet — un `start` attend derrière lui. Mesuré : coupure de 15 s, premier tick ~10 s après la relance ; coupure de 75 s, aucun tick dans les 10 s qui suivent `start` (essai suivant ~36 s après la relance). Aucun doublon, aucune rafale : la reprise est seulement lente.
+    - **Decision:** `max_interval = "10s"` sur les deux handlers de `Periodic` (au lieu d'environ 60 s) ; le reste de `DEC-6` est inchangé (essais sans fin en pratique, `Pause` jamais atteinte).
+    - **Alternatives:** garder 60 s et amender le seul contrat (écartée : une liaison de 10 s perdrait jusqu'à six ticks après une panne) ; vérifier l'hypothèse par l'API d'administration avant de trancher (écartée : les mesures suivent la suite des essais à l'échelle près).
+    - **Consequences:** reprise au plus 10 s plus un intervalle après la relance, sous `MIN_INTERVAL_SECS` (10 s) ; pendant une panne, un essai par chaîne toutes les 10 s au plus (coût négligeable) ; les `start` de `triggers:sync` (un par cycle de 30 s) attendent le `run` rejoué sans s'accumuler au-delà d'un ou deux. Solde `OI-1`.
+    - **Source:** user instruction, 2026-12-05 ; banc `tests/workflow_periodic.rs` du 2026-12-05
+
 - **AC-1:** Une liaison `event` ne lance rien pour un événement d'un autre type ; une liaison `schedule` lance un run par échéance.
 - **AC-2:** Les liaisons internes existent après le démarrage et un `DELETE` d'API est refusé.
 - **AC-3:** Rejouer le dispatcher sur le même événement ne crée pas de second run.
@@ -112,7 +119,7 @@ Lancer un run de workflow sur un horaire ou sur un événement, par des liaisons
 
 ## Open Issues
 
-- **OI-1:** **Politique d'essais à prouver.** Arbitrée par `DEC-6` ; la politique par défaut mesurée est de 70 tentatives puis `Pause`. **TBD, au banc avant livraison :** plafond éventuel imposé par le serveur Restate au nombre d'essais, et reprise d'une chaîne après une coupure plus longue que la politique par défaut ; accumulation des `start` en file pendant qu'une chaîne rejoue un tick (un par cycle de synchronisation).
+- **OI-1:** **Soldé le 2026-12-05** par `DEC-9` (banc : la chaîne n'est jamais suspendue, le `run` est rejoué sous le plafond `max_interval`, ramené à 10 s ; aucun plafond serveur atteint en 75 s de coupure). Énoncé d'origine : **Politique d'essais à prouver.** Arbitrée par `DEC-6` ; la politique par défaut mesurée est de 70 tentatives puis `Pause`. **TBD, au banc avant livraison :** plafond éventuel imposé par le serveur Restate au nombre d'essais, et reprise d'une chaîne après une coupure plus longue que la politique par défaut ; accumulation des `start` en file pendant qu'une chaîne rejoue un tick (un par cycle de synchronisation).
 - **OI-3:** **Mappage de la charge utile vers `vars`** : copie brute dans une variable `event`, ou gabarit par liaison. **TBD.**
 - **OI-4:** **Rattrapage des échéances manquées** après un arrêt long. Mesuré : la chaîne `send_after` ne rattrape pas (reprise sans rafale), ce qui est un « intervalle » et non des « créneaux cron ». **TBD :** une liaison cron (créneaux) veut-elle un rattrapage ; expression cron calculée par le tick lui-même.
 - **OI-5:** **`on_failure` (#26) et échecs de run déclenché** : un run déclenché qui échoue émet-il un événement `workflow.run.failed` ? Lien avec `miryad-core/workflow#OI-5`. **TBD.**
