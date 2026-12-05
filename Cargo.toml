@@ -5,7 +5,6 @@ edition = "2024"
 description = "Moteur générique (auth OIDC, RBAC, REST/MCP, workflow) derrière le template d'application miryad — une ligne de trait par entité, tout le reste est fourni"
 license = "BSD-3-Clause AND Apache-2.0"
 repository = "https://github.com/sebt3/miryad-core"
-homepage = "https://github.com/sebt3/miryad-core"
 documentation = "https://docs.rs/miryad-core"
 readme = "README.md"
 keywords = ["axum", "sea-orm", "rbac", "oidc", "crud"]
@@ -92,7 +91,7 @@ zeroize = { version = "1.9.1", optional = true }
 # (`mcp-http`, `rig`) ; `fs` et `shell` ne sont jamais activés (relais de `vynil-core`, DSD `OI-1`).
 # La feature amont `ts-rs` (montée 0.3.0, mod.sdd amendement 2026-11-13) dérive `TS` sur les types de
 # définition ; elle ne tire `ts-rs` dans le graphe que sous notre feature `lymaille`.
-lymaille = { version = "0.4", optional = true, features = ["ts-rs"] }
+lymaille = { version = "0.5.2", optional = true, features = ["ts-rs"] }
 # Provider `ring` du provider TLS de src/lymaille/tls.sdd (DSD `DEC-4`) ; `rustls` est déjà dans
 # le graphe via `reqwest`, aucune dépendance de fond nouvelle.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"], optional = true }
@@ -125,6 +124,9 @@ semver = { version = "1", optional = true }
 # retire le récupérateur HTTP intégré — la crate récupère elle-même sous sa garde réseau (`FR-5`) ;
 # la feature `sanitize` (ammonia) borne le HTML tiers avant stockage.
 feed-rs = { version = "3.0", default-features = false, features = ["sanitize"], optional = true }
+# Assainissement du HTML gardé par la crate (`src/feeds/parse.sdd`, amendement 2026-11-30 de
+# tooling.sdd) : la majeure qu'exige `feed-rs`, une seule version au graphe.
+ammonia = { version = "4.2", optional = true }
 # Garde réseau `FR-5` de la feature `feeds` : nature publique/privée des adresses résolvées
 # (loopback, privées, link-local, métadonnées cloud) par `ipnet::IpNet`.
 ipnet = { version = "2", optional = true }
@@ -168,10 +170,13 @@ notifications = ["events"]
 # (`src/feeds/error.sdd`, amendement 2026-11-27 `feeds` de tooling.sdd) : `feed-rs` (analyse,
 # HTML assaini par `ammonia` via la feature `sanitize`, DSD `feeds` `DEC-8`), `ipnet` (garde
 # réseau de `FR-5`), `tokio/net` (résolution DNS et requêtes de la récupération).
-feeds = ["triggers", "dep:feed-rs", "dep:ipnet", "tokio/net"]
+# Amendement 2026-11-30 (`feeds`, assainissement par la crate, DSD `feeds` `DEC-8`) : `ammonia`
+# en dépendance directe — la crate assainit elle-même tout HTML qu'elle garde.
+feeds = ["triggers", "dep:feed-rs", "dep:ammonia", "dep:ipnet", "tokio/net"]
 # Plongaisons (Solution `embedding`) : déclencheurs + `sqlx-postgres` (seule feature, hors
-# `lymaille-pg`, qui met `sqlx-postgres` dans le graphe — contrôle de graphe de tooling.sdd).
-embedding = ["triggers", "sea-orm/sqlx-postgres"]
+# `lymaille-pg`, qui met `sqlx-postgres` dans le graphe — contrôle de graphe de tooling.sdd). La feature contracte aussi
+# `lymaille?/embedder`.
+embedding = ["triggers", "sea-orm/sqlx-postgres", "lymaille?/embedder"]
 # Tableaux de bord (Solution `dashboards`) : registre à schéma JSON (`jsonschema`, déjà tirée par
 # `mcp`) et export des définitions (`ts-rs`, déjà tirée par `lymaille`) — aucune dépendance nouvelle.
 # Le widget `scripted` n'existe que sous `cfg(feature = "lymaille")`, sans sous-feature.

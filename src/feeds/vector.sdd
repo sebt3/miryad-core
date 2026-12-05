@@ -1,0 +1,83 @@
+Spec: vector — les entrées de flux comme table vectorisée
+
+Platform: Rust/miryad-core/lib — features `feeds` et `embedding`
+
+Purpose:
+  Décrire les entrées au moteur d'embedding (DSD `miryad-core/embedding`, `FR-8`, `DEC-12`) : quel texte, quelle table. Fichier neuf.
+
+Owns:
+  ./vector.rs
+
+References:
+  /src/embedding/target.sdd — `Target` ; /src/embedding/config.sdd — `register_target` ; ./entity.sdd ; ./parse.sdd — contenu assaini, titre en texte
+
+Exposes:
+  `pub fn register_feed_entries(service: EmbeddingService) -> Result<EmbeddingService, EmbeddingError>`.
+  `pub(crate) struct FeedEntryTarget` — `impl Target`.
+  `pub(crate) fn strip_markup(html: &str) -> String`.
+
+Must:
+  Cible : table `miryad_feeds_entries`, clé `id` (`i64`), colonnes source `title`, `summary`, `content`.
+  Texte d'une entrée : son titre **tel quel**, puis son contenu — ou, s'il est absent ou vide une fois balisage retiré, son résumé — balisage retiré ; les parties vides écartées ; jointes par `"\n\n"`.
+  `strip_markup` : une balise est un `<` suivi d'une lettre, de `/` ou de `!`, jusqu'au `>` suivant, et vaut une espace ; tout autre `<` reste du texte. Décoder `&amp;`, `&lt;`, `&gt;`, `&quot;`, `&#39;`, `&apos;`, `&nbsp;` (espace) et les références numériques `&#N;` et `&#xH;` valides (jamais `U+0000`, laissée telle quelle) ; une seule passe de décodage, après le retrait des balises ; réduire toute suite d'espaces blancs à une espace et retirer ceux de bord. Linéaire en la taille de l'entrée, sans panique sur une balise non fermée.
+    **Amendement 2026-11-30 (relecture du lot 3, arbitré par le développeur principal)** : le nom d'une référence, entre `&` et `;`, fait au plus 32 octets ; au-delà le `&` reste du texte. La recherche du `;` ne dépasse pas cette borne et ne coupe aucun caractère : c'est ce qui tient le « linéaire », que la recherche jusqu'à la fin du texte violait.
+  `register_feed_entries` : enregistrée deux fois : `InvalidDeclaration("table_registered")`.
+
+Must not:
+  Ajouter une dépendance d'analyse HTML. Écrire. Appliquer un contrôle d'accès (./search.sdd).
+
+Raises:
+  `EmbeddingError` ; `DbErr`.
+
+Depends on:
+  ./entity.sdd, /src/embedding/target.sdd, /src/embedding/config.sdd, @sea_orm, @async_trait.
+
+Tasks:
+  [x] Lot 3, case V5 : tests d'abord (un par `Scenario`), puis ./vector.rs ; déclarer le module dans ./mod.rs.
+      Validé 2026-11-30 (synthèse validator PASS : quatre Scenario verrouillés — texte à
+      défaut mordu par une entrée au contenu vide de balises, balisage retiré en une
+      passe, malformées dont le million, second enregistrement `table_registered` ; la
+      couture `register_target` du [?] d'E8 est mordue ici par sa seconde face ; zéro
+      dépendance HTML, zéro écriture, zéro contrôle d'accès propre).
+      [?] Un titre de blancs seuls est conservé tel quel (seul `is_empty` écarte) — hors
+          Scenario. Choix provisoire : conservé.
+      [?] `<div` sans ferme est consommé jusqu'à la fin et vaut une espace — seule
+          l'absence de panique est exigée. Choix provisoire : la consommation, verrouillée
+          en test.
+      [?] Liste vide dans `texts` : court-circuit sans requête, calqué sur target.sdd,
+          non exigé ici. Choix provisoire : conservé.
+      [?] `&#XH;` hexadécimal majuscule accepté sans que la spec le nomme. Choix
+          provisoire : extension tolérée, non mordue.
+  [x] Lot correctif C3, case K2 : test d'abord (`Scenario` « des esperluettes en masse restent linéaires », rouge sur le code livré), puis ./vector.rs.
+      Validé 2026-11-30 (terminée par le primary après les essais délégués) : `Scenario`
+      précisé — sa première rédaction admettait un test qui ne verrouillait ni la borne ni
+      la frontière de caractère ; quatre mutations rouges (recherche non bornée, borne 499,
+      borne 8, fenêtre non reculée à la frontière) ; aucune indexation en production.
+
+Done when:
+  Les `Scenario` sont verts sur `feeds,embedding` et `--all-features`.
+
+Scenario: titre puis contenu, résumé à défaut
+  Given une entrée à titre et contenu, une à contenu fait de balises vides avec résumé, une à résumé seul, une sans rien
+  When `texts` est appelée
+  Then titre et contenu sans résumé ; titre et résumé ; le résumé ; la chaîne vide
+
+Scenario: le balisage disparaît et le texte reste
+  Given `<p>A &amp; B</p><ul><li>x &lt;y&gt;</li></ul> 3 < 4 &#233;&#x41; &amp;lt; <img src="z">`
+  When `strip_markup` est appelée
+  Then `A & B x <y> 3 < 4 éA &lt;`
+
+Scenario: les entrées malformées ne paniquent pas
+  Given `<div`, `&#;`, `&#x110000;`, `&#0;` et un million de `<`
+  When `strip_markup` est appelée
+  Then un texte, sans panique
+
+Scenario: des esperluettes en masse restent linéaires
+  Given un million de `&` sans `;`, puis, séparés par des espaces : une référence numérique à zéros en tête au nom de 32 octets, la même au nom de 33 octets, `&amp;` suivi d'un texte plaçant un caractère multi-octets à cheval sur la fin des 33 octets qui suivent le `&`, et `&#x41;`
+  When `strip_markup` est appelée
+  Then les références au nom de 32 octets, `&amp;` et `&#x41;` sont décodées, celle de 33 octets et la masse restent telles quelles, en moins de dix secondes en profil de test
+
+Scenario: les entrées ne s'enregistrent qu'une fois
+  Given un service d'embedding
+  When `register_feed_entries` est appelée deux fois
+  Then une cible, puis `InvalidDeclaration`

@@ -54,6 +54,13 @@ peut accorder que ce que son propriétaire peut utiliser), `FR-10` (identité du
     - **Source:** user instruction, 2026-11-03
     - **Verified by:** `AC-5`
 
+- **FR-8 - MUST:** Une fonction d'hôte connaît la session interactive qui l'appelle et peut y publier un événement d'hôte (`Host`, rendu
+  en SSE sous le type `host`), jamais dans une autre session, même du même `subject`. Hors session interactive (script d'un widget,
+  sous-agent de workflow), elle le sait et peut refuser.
+    - **Source:** besoin de l'application `vanyline` (`app#FR-6`, `app#FR-7` : l'agent navigue dans l'interface et présente un tableau
+      éphémère), relevé le 2026-12-03 ; décision du développeur principal le même jour (dans la 0.5.0)
+    - **Verified by:** `AC-7`
+
 ## Design Decisions
 
 - **DEC-1 - Le `ScriptRunner` vit dans miryad-core** (2026-11-03)
@@ -87,6 +94,20 @@ peut accorder que ce que son propriétaire peut utiliser), `FR-10` (identité du
       Le pad de `lymaille` rend un texte masqué et plafonné, sans plafond d'opérations : écarté.
     - **Source:** user instruction, 2026-11-11
 
+- **DEC-7 - Contexte d'appel des modules d'hôte** (2026-12-03)
+    - **Context:** `HostModule::functions` ne recevait que le `subject` : une fonction d'hôte ne pouvait pas publier dans la session qui
+      l'appelle (`FR-8`). Une table `subject → session` tenue par l'hôte se trompe dès deux sessions ouvertes ; un identifiant de session
+      passé en argument par le LLM est fragile et à revérifier.
+    - **Decision:** `functions(&self, call: &HostCall)`. `HostCall` (`#[non_exhaustive]`, extensible sans rupture) porte le `subject` et
+      `session: Option<HostSession>`. `HostSession` est un émetteur **lié à une session**, construit par la crate au montage depuis le
+      hub de la session : identifiant en lecture et `emit(kind, payload)`, qui délègue à `EventHub::publish_host` (mêmes bornes, même
+      relais entre répliques). `Some` pour toute session assemblée par le gestionnaire (pont Matrix compris : le pont ignore les
+      événements `host`) ; `None` pour le `ScriptRunner` et pour le sous-agent de workflow, qui ne monte aujourd'hui aucun module
+      d'hôte (s'il en monte un jour, ce sera avec `None`).
+    - **Consequences:** rupture du trait public `HostModule` dans la 0.5.0 ; un module ne peut publier que dans la session où il est
+      monté ; hors session, il refuse par un `HostCallError` de son choix.
+    - **Source:** user instruction, 2026-12-03 (forme, portée et calendrier arbitrés)
+
 ## SpecDD Realization
 
 Réalisée : `SpecDD /src/lymaille/host_module.sdd`, `/src/lymaille/script_runner.sdd` (tâches closes, validées le 2026-11-11), avec `/src/lymaille/host.sdd` et `/src/lymaille/mod.sdd` pour le câblage.
@@ -110,3 +131,4 @@ Réalisée : `SpecDD /src/lymaille/host_module.sdd`, `/src/lymaille/script_runne
 - **OI-4:** **Soldé le 2026-11-05 (user instruction)** : aucun cache dans `ScriptRunner` (`FR-7`). Le résultat dépend du principal et du contenu : une clé de cache correcte inclut l'utilisateur. **Amendé le 2026-11-24 (user instruction) :** le mécanisme (trait et implémentation mémoire) vit dans `miryad-core/dashboards#FR-8`, la politique reste à l'hôte ; `ScriptRunner` lui-même reste sans cache.
 - **OI-5:** **Soldé le 2026-11-11 (user instruction)** : les rôles MCP et toolsets sont montés dans un script comme dans une session, sans filtre d'outils ni lecture seule (`FR-6` retiré). Les modules natifs de `lymaille` (mémoire, todo) ne sont pas montés.
 - **OI-6:** **Ouverte le 2026-11-11** : un contexte `H_…` fourni par l'hôte (`LymailleHost`) n'a pas de type en base, donc pas de `script_grants` : `ScriptRunner::run` échoue fermé (`Forbidden("script grants unavailable")`). **Arbitré le 2026-11-11 (user instruction)** : on garde l'échec fermé ; ouvrir `resolve_context` pour qu'il rende le type d'un contexte hôte attend un besoin constaté de `vanyline` (widgets exécutés sous un contexte d'hôte).
+- **AC-7:** Une fonction d'hôte appelée dans une session interactive publie un événement `host` reçu par l'abonné SSE de cette session seule ; appelée par le `ScriptRunner`, elle reçoit une session absente.

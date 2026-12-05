@@ -5,12 +5,15 @@ instable avant `1.0` : un changement de version mineure peut être cassant.
 
 ## [0.5.0] — 2026-11-27
 
-Migration sur `lymaille` 0.4.0 et `vynil-core` 0.10.0 (DSD `miryad-core/lymaille#DEC-32`), le fil Matrix vérifié, et les Solutions
-neuves `dashboards`, `events`, `triggers` (lot 1, corrigées par les lots correctifs C1 et C2), `notifications` et `feeds` (lot 2).
+Migration sur `lymaille` 0.5.2 et `vynil-core` 0.10.0 (DSD `miryad-core/lymaille#DEC-32`, `OI-19`), la mémoire et l'outil `skill` des
+sessions d'agents et leur recherche sémantique (DSD `miryad-core/memoire-semantique`, deux lots), le fil Matrix vérifié, et les Solutions
+neuves `dashboards`, `events`, `triggers` (lot 1, corrigées par les lots correctifs C1 et C2), `notifications` et `feeds` (lot 2),
+`embedding` (lot 3, avec ses correctifs pour `feeds`).
 
 ### Ruptures
 
-- **`lymaille` 0.4** (au lieu de 0.3, feature `ts-rs` conservée) et **`vynil-core` 0.10.0** (au lieu de 0.9.1). Les types de `lymaille`
+- **`lymaille` 0.5.2** (au lieu de 0.3, feature `ts-rs` conservée ; la 0.5.0 est retirée pour un défaut de portée mémoire de sa
+  façade `SessionHost`, que la crate n'utilise pas) et **`vynil-core` 0.10.0** (au lieu de 0.9.1). Les types de `lymaille`
   vus par l'hôte changent : une définition d'agent ne porte plus aucun droit (`AgentDefinition::modules`, `Grants` et leurs dérivés
   disparaissent, `toolsets` devient `toolset_restriction` pour un sous-agent). Les lignes d'agents qui portaient un champ `modules`
   l'ignorent en lecture ; aucune reprise de données (feature `lymaille` jamais déployée).
@@ -33,16 +36,65 @@ neuves `dashboards`, `events`, `triggers` (lot 1, corrigées par les lots correc
 - **`events`** (module neuf de la 0.5.0, sans impact pour un appelant venant de 0.4.x) : `EventConsumer::handle` rend
   `Result<Delivery, String>` (`Delivery::Done`, `Delivery::Deferred { until }`) ; le message d'erreur est journalisé par le dispatcher,
   jamais rendu ailleurs.
-- **Migrations** : six entrées ajoutées en fin de liste selon les features — `m20261124_000001_create_dashboards`
+- **Migrations** : sept entrées ajoutées en fin de liste selon les features — `m20261124_000001_create_dashboards`
   (`miryad_dashboards`), `m20261124_000002_create_events` (`miryad_events`, `miryad_event_deliveries`),
   `m20261124_000003_create_triggers` (`miryad_workflow_triggers`), `m20261127_000001_create_trigger_firings`
   (`miryad_trigger_firings`), `m20261128_000001_create_notifications` (`miryad_notifications`,
   `miryad_notification_mutes`) et `m20261129_000001_create_feeds` (`miryad_feeds`, `miryad_feeds_subscriptions`,
-  `miryad_feeds_entries`, `miryad_feeds_entry_states`). `m20261124_000002` est modifiée en place (exception
+  `miryad_feeds_entries`, `miryad_feeds_entry_states`) et `m20261130_000001_add_feed_entry_embedding` (colonnes
+  d'embedding de `miryad_feeds_entries`, sous `feeds` et `embedding` combinés). `m20261124_000002` est modifiée en place (exception
   actée le 2026-11-26 dans `AGENTS.md` : suivi des essais sur les remises, colonne `dedup_key` unique du journal).
+
+- **`lymaille`, état des sessions** : `lymaille` 0.5 horodate chaque message (format d'état 1.2, illisible par `lymaille` 0.4) et
+  journalise `ToolsetOmitted` ; une fois déployée, la montée ne se défait pas. Un état antérieur se relit, ses messages sans date.
+- **`lymaille`, noms réservés** : `memory_session` et `memory_user` rejoignent `RESERVED_MODULE_NAMES` — un `HostModule` d'application
+  ou un rôle MCP de ce nom est refusé.
+- **`lymaille`, catalogue** : un toolset portant un skill nommé `rhai-pad` (le skill intégré de `lymaille`) est refusé à l'écriture
+  (`check_toolset`, hooks et `put_draft`) ; une ligne déjà en base est omise à l'assemblage avec un avis.
+- **`PurgeReport`** gagne le champ `session_memories` : un littéral hors de la crate ne compile plus.
+- **Sous-agent de workflow** : un tour de batch dispose de huit itérations au lieu d'une, et s'arrête dès que le résultat est conclu
+  (`lymaille` 0.5.2) — le sous-agent peut lire un skill, son contexte ou sa mémoire avant de soumettre.
+- **`lymaille`, modules d'hôte** : `HostModule::functions(&self, subject: &str)` devient `functions(&self, call: &HostCall)` et
+  `mount_host_modules(…, subject, …)` prend `call: &HostCall` ; un module lit `call.subject()` comme il lisait `subject`.
+
+- **`lymaille`, prompt système** : le prompt d'un agent est désormais un **gabarit Handlebars rendu** à chaque assemblage (contexte résolu et
+  métadonnée de session). Un prompt à la syntaxe de gabarit invalide est refusé à l'écriture (hooks des agents du catalogue et privés,
+  `SeaAgentStore::put_agent`). Un gabarit qui cite une variable absente du contexte se découvre à l'assemblage : la session s'ouvre, mais
+  chaque tour se termine en échec visible (`TurnEnded` d'issue `failed`, réponse `session assembly failed`), une reprise échoue par
+  `InvalidDefinition("system prompt template invalid")`, et un step `subagent` échoue sans reprise (détail en trace serveur seulement).
+  Un `{{` littéral doit être échappé.
+- **`lymaille` et `embedding`, dépendances d'assemblage** : `AssembleDeps` et `SubagentDeps` gagnent le champ public `embedding:
+  Option<EmbeddingService>` (sous la feature `embedding`) ; un littéral de struct doit l'initialiser (`None` : pas de recherche
+  sémantique ; `AssembleDeps::new` le pose à `None`).
+- **Migrations, fin de liste centrale** : `m20261204_000001_add_lymaille_memory_embedding` (sous `lymaille` et `embedding`
+  combinés ; PostgreSQL seulement : colonne `memory` de `miryad_lymaille_memories` en `jsonb`, clé `vector_id BIGSERIAL UNIQUE`,
+  colonnes d'embedding) et `m20261205_000001_lymaille_toolset_draft_jsonb` (sous `lymaille` ; PostgreSQL seulement : colonne `draft`
+  des deux tables de toolsets en `jsonb`). Hors PostgreSQL, les deux ne font rien.
 
 ### Ajouts
 
+- **`lymaille`, contexte d'appel des modules d'hôte** (DSD `miryad-core/scripts-hote` `FR-8`, `DEC-7`) : `HostCall` (`subject`, session
+  facultative, extensible) et `HostSession`, émetteur lié à **sa** session, construit par `EventHub::host_session` ; `emit(kind, payload)`
+  publie un événement `host` (rendu en SSE sous le type `host`) dans la seule session qui appelle — jamais dans une autre. Toute session du
+  gestionnaire (web ou pont Matrix) fournit la session ; les scripts (`ScriptRunner`, widgets) n'en fournissent jamais.
+- **`lymaille`, mémoire des sessions** : les sessions interactives et les sous-agents de workflow montent `memory_session` (Memory
+  de la session) et `memory_user` (Memory de l'utilisateur, portée par son `subject`), avec les droits de la table de `lymaille` selon la
+  nature de session — écriture utilisateur en `Config` seulement, lecture partout ; montage commun (`natives`) aux deux chemins.
+- **`lymaille`, outil `skill` et `session_context()`** : la requête annonce `rhai_pad` puis `skill`, qui liste et lit les skills des
+  seuls toolsets présentés (rendus avec le contexte et la session, masqués par le redactor de la session) ; `session_context()` rend le
+  contexte résolu, masqué. Une session reprise reçoit le prompt et les outils courants dans un segment `Restore`.
+- **`lymaille`, recherche sémantique des Memory et des skills** (DSD `miryad-core/memoire-semantique`, second lot) : avec un
+  `EmbeddingService` dans les dépendances d'assemblage, l'outil `skill` (paramètre `query`, `limit` facultatif) cherche par le sens parmi
+  les skills des seuls toolsets présentés ; quand l'hôte a de plus enregistré les Memory sur ce service
+  (`lymaille::store::register_lymaille_memories`), `memory_session::search` et `memory_user::search` cherchent dans la seule portée de
+  l'appelant (sujet, niveau et référence : la session, ou le sujet pour la mémoire utilisateur). Les Memory de la portée sont vectorisées à
+  la demande (au plus 50 lignes par recherche, le reste par le step `embedding_reconcile`) ; les vecteurs des skills sont gardés dans un
+  cache LRU de 1 024 entrées par processus. Fournisseur absent ou en panne : erreur `semantic search unavailable`, jamais de repli par
+  mot-clé ; sans service (ou, pour les Memory, sans cet enregistrement), l'index est absent et la recherche est refusée.
+- **`lymaille`, historique** : chaque événement de l'historique d'une session est daté de l'instant de son message (repli sur la
+  création de la session pour un état antérieur).
+- **`lymaille`, purge** : la purge des sessions retire les Memory de session de chaque session retirée, avant elle, et les compte
+  (`PurgeReport::session_memories`) ; les Memory utilisateur ne sont jamais purgées.
 - **`lymaille`** : `ensure_toolset` — publication par l'hôte des toolsets du catalogue (création, rejeu sans effet, mise à jour sur version
   supérieure, lignes modifiées ou non gérées préservées), sur le modèle de `ensure_agent`.
 - Sous-agents du workflow (`subagent_step`) assemblés sur `Capabilities` et `Presentation`.
@@ -84,9 +136,50 @@ neuves `dashboards`, `events`, `triggers` (lot 1, corrigées par les lots correc
   fait échouer la construction —, `FeedsPollStep` enregistré et `feeds_poll_binding` lié par `TriggersConfig::with_internal`,
   fusion de `feeds_router`, `register_feed_tools` (avec `mcp`) et `FeedsHostModule` (avec `lymaille`). Erreurs
   `MRD-FEEDS-001` à `-006`.
+- **Feature `embedding`** (hors défaut, implique `triggers`, donc `events`, `workflow` et `db`, tire `sea-orm/sqlx-postgres`
+  et active sous `lymaille` la feature `embedder` de celui-ci) : plongaisons sémantiques — une ressource déclare ses colonnes
+  sources du texte à vectoriser (`EmbeddableResource`, texte par défaut leur concaténation, surchargeable) ; le helper de
+  migration `add_embedding_columns` pose sur sa table une colonne `vector` sans dimension ni index, ses colonnes compagnes
+  (modèle, date de vectorisation, révision, échéance de réservation) et un déclencheur PostgreSQL qui marque la ligne à
+  revectoriser sur tout chemin d'écriture ; `drop_embedding_columns` les retire, l'extension jamais. L'`EmbeddingService`
+  construit une fois par l'hôte (base, fournisseur, bornes, entités enregistrées par `register`) est **inerte sans
+  fournisseur** : aucune tâche de fond et recherche en repli mot-clé. Le fournisseur est l'objet dynamique du port
+  `EmbeddingProvider` fourni au montage ; sous `lymaille`, `LymailleProvider` l'adapte de `lymaille::Embedder`. Réconciliation
+  par le step `embedding_reconcile` (`EmbeddingReconcileStep`) et sa liaison interne `embedding_reconcile_binding` (par
+  `TriggersConfig::with_internal`, au rythme du fournisseur) : lignes réservées par bail (`FOR UPDATE SKIP LOCKED`), appel au
+  fournisseur hors de toute transaction, vecteur écrit seulement si la révision n'a pas changé ; un changement de modèle ou de
+  dimension réindexe tout sans migration. Recherche exacte par distance cosinus, **sans index vectoriel**, portant la condition
+  d'accès de la ressource dans la même requête ; paramètres `q`, `limit` (10 par défaut, 50 au plus) et distance maximale
+  `max_distance` facultative ; sans fournisseur ou fournisseur en panne, repli mot-clé à jokers échappés explicitement
+  signalé (`degraded`, seuil ignoré) avec compte des lignes non à jour ; jamais de repli silencieux. Surfaces : REST
+  `search_router` montant `GET /api/v1/{resource_name}/search` **à fusionner à côté de** `resource_router` (composant séparé,
+  sans fragment OpenAPI ni IR), outil MCP `{resource_name}_search` par `register_search_tool` (avec `mcp`) et recherche des
+  agents par `register_search` du module de ressources — fonctions Rhai `search/2` et `search/3`, `searchable` dans `describe`
+  (avec `lymaille`). Sous `feeds`, les entrées de flux stockées sont cherchables dans les seuls flux suivis — texte titre puis
+  contenu (résumé à défaut) retiré de son balisage — par `feeds_search_router` sur `GET /api/v1/feeds/entries/search`, outil
+  MCP `feeds_entries_search` (`register_feed_search_tool`, les sept outils flux intacts) et `FeedsHostModule::with_search` ;
+  colonnes posées sur `miryad_feeds_entries` par `m20261130_000001_add_feed_entry_embedding`. Exige PostgreSQL et l'extension
+  `vector` (créée par un super-utilisateur, son schéma dans le `search_path`) ; aucune nouvelle crate sous la seule feature.
+  Module neuf de la 0.5.0, sans impact pour un appelant venant de 0.4.x. Erreurs `MRD-EMBEDDING-001` à `-005`.
 
 ### Corrections
 
+- **`lymaille`, activation d'un brouillon de toolset sous PostgreSQL** : impossible depuis le lot 2 interactif (« operator does not exist:
+  json = jsonb », réponse 500) — la garde comparait une colonne `json`, sans opérateur d'égalité sous PostgreSQL ; corrigée par
+  `m20261205_000001`. Les tests de `lymaille` tournent désormais sur PostgreSQL dans le job CI `banc-pg`.
+- **`lymaille`, prompt système** : le gabarit du prompt était envoyé brut au modèle ; il est rendu, puis masqué par le redactor de la
+  session (sessions interactives et sous-agents de workflow). Le rendu est déterministe : une reprise sans changement n'ouvre aucun segment.
+- **`lymaille`, compaction** : les deux assemblages branchaient un résumeur qui échouait toujours, de sorte qu'une session atteignant le
+  seuil de contexte échouait à chaque tour ; la compaction passe par le fournisseur et le profil de la session (`ProviderSummarizer`), avec
+  le mode de rejeu du profil.
+- **`lymaille`, tours** : un échec d'assemblage au début d'un tour (gabarit invalide, contexte incompatible…) n'était que tracé ; il publie
+  désormais un `TurnEnded` d'issue `failed` (réponse `session assembly failed`) que le client SSE et le pont Matrix voient, et libère le tour.
+- **`lymaille`, modules d'hôte** : une fonction d'hôte sans argument faisait paniquer l'évaluation Rhai (accès non gardé au premier
+  argument d'une fonction déclarée non pure, Rhai 1.27) ; l'enrobage est désormais pur et volatile, et clone ses arguments.
+- **Sous-agent de workflow** : à une itération par tour, tout appel d'outil autre que la soumission faisait échouer le run ; corrigé
+  avec `lymaille` 0.5.2 (huit itérations, arrêt à la conclusion, sans requête de clôture).
+- **`lymaille`** : une session reprise envoyait le prompt et les définitions d'outils de sa création (`lymaille` 0.4) ; elle reçoit les
+  courants.
 - **`lymaille`** : le contrôle des droits lit la clé `dependencies` d'un toolset ; un préfixe de mauvaise casse (`g_…`/`h_…`) rend
   `InvalidDefinition` ; les hooks des agents privés ne contrôlent plus de droits.
 - **`auth`** : le test du callback de login bornait `Max-Age` à l'envers (course de frontière de seconde, intermittent) ; test seul, aucun changement de comportement.
@@ -96,25 +189,42 @@ neuves `dashboards`, `events`, `triggers` (lot 1, corrigées par les lots correc
   `feeds/1` ne couvre plus `feeds/12`, `feeds/` ne couvre plus `feeds/1`.
 - **`dashboards`** : les schémas d'hôte sont compilés en mode hors ligne (`jsonschema` `offline`, aucune résolution de `$ref` externe) ;
   la borne du nom de type de widget (64 octets) est verrouillée au registre.
+- **`feeds`** (correctifs du lot 3) : l'hôte littéral IPv6 est reconnu typé — `host_str()` le rendait entre crochets, la
+  littérale passait par la résolution de nom et la garde réseau était contournée sur une redirection ; les octets nuls
+  (`U+0000`, que PostgreSQL refuse) sont retirés de tout champ rendu avant le calcul des bornes et de l'identité, et un titre
+  n'est jamais échappé — il s'affiche comme texte ; un `DbErr` de la transaction de succès espace son flux : rollback puis recul
+  hors transaction, et l'erreur d'émission `005` n'espace rien.
+- **`feeds`** (tests des correctifs du lot 3) : les tests d'intégration MCP vérifient d'abord les six variables
+  `MIRYAD_FEEDS_*` (échec les nommant, jamais leurs valeurs) ; les sondes de catalogue des tests de migration sont restreintes
+  au schéma courant ; le miroir DDL des bases de test PostgreSQL est aligné sur les migrations d'`events` (`dedup_key`, index
+  des échéances).
 
 ### Documentation
 
 - Les liens rustdoc vers des items privés sont convertis en texte (cycle I8, `workflow` et `lymaille`) ; limite documentée du rafraîchissement
   de jeton dans `matrix::import_session`.
-- Les cinq Solutions neuves sont documentées par leur DSD (`miryad-core/dashboards`, `miryad-core/events`,
-  `miryad-core/triggers`, `miryad-core/notifications`, `miryad-core/feeds`) et leurs specs de module ; la batterie passe à vingt-quatre combinaisons de test et de clippy
+- Les six Solutions neuves sont documentées par leur DSD (`miryad-core/dashboards`, `miryad-core/events`,
+  `miryad-core/triggers`, `miryad-core/notifications`, `miryad-core/feeds`, `miryad-core/embedding`) et leurs specs de module ; la batterie passe à vingt-quatre combinaisons de test et de clippy
   (amendement 2026-11-24 de `tooling.sdd`) ; la case P0 du 2026-11-27 ramène la batterie aux quatre profils (socle,
   defaut, vanyline, complet) et à la passe `cargo hack --each-feature` (amendement « profils supportés » de `tooling.sdd`).
 
 ### Limites connues
 
+- **Mémoire des sessions** : la recherche sémantique exige PostgreSQL (avec `pgvector`) et un fournisseur d'embedding ; aucune surface d'administration ne lit ni ne purge la mémoire utilisateur d'un autre compte, et les données d'un utilisateur qui disparaît (ses Memory) ne sont pas retirées — la crate ne supprime aucun compte (DSD `OI-10`, dette assumée) ; une
+  session reprise pile entre les deux suppressions d'une purge garde sa ligne mais perd sa mémoire (`DEC-5`).
 - Les relais des features amont (`lymaille-prometheus`, `lymaille-loki`, `lymaille-embedder`, `lymaille-feeds`, `DEC-33`) sont **reportés** à une version suivante.
 - Les tests d'intégration Restate `#[ignore]` (conditions `when` et exports, #84/#85) n'ont jamais tourné contre un vrai `restate-server`.
 - **`feeds`** : les entrées (`miryad_feeds_entries`) ne sont jamais purgées dans cette version — la table ne connait aucune
   rétention (règle reportée après la 0.5.0, DSD `miryad-core/feeds` `OI-5`).
 - **`feeds`** : les scénarios de concurrence PostgreSQL — abonnement/désabonnement simultanés sur une même URL, plafond tenu
-  sous des abonnements simultanés, deux interrogations simultanées qui ne partagent aucun flux — sont écrits `#[ignore]` et
-  restent à jouer au banc : `MIRYAD_TEST_PG_URL=postgres://… cargo test --no-default-features --features feeds -- --ignored`.
+  sous des abonnements simultanés, deux interrogations simultanées qui ne partagent aucun flux — et les bancs d'`embedding`
+  (migration, réconciliation, recherche, parités REST/MCP et module d'agents) ont été **joués** sur le banc `pgvector` du poste
+  pendant le lot 3 ; ils restent `#[ignore]` hors des courses ciblées et sont rejoués par le job CI `banc-pg` (service
+  `pgvector/pgvector:pg17` jetable, extension `vector` créée en `public` avant les tests, garde « aucun test exécuté »).
+- **`embedding`** : la recherche est exacte, sans index vectoriel — coût linéaire, tenable à l'ordre de grandeur visé
+  (10⁴ lignes), **non mesuré** (mesure ouverte en DSD `miryad-core/embedding` `OI-2`).
+- **`embedding`** : un vecteur d'une ressource dont le texte surchargé lit une colonne **non déclarée** comme source reste
+  périmé, sans signal (DSD `miryad-core/embedding` `DEC-6`) ; ajouter une colonne source demande une migration.
 
 ## [0.4.1] — 2026-11-18
 

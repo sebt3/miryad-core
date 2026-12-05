@@ -205,8 +205,8 @@ mod tests {
     //
     // Hôte de test : PostgreSQL uniquement (question de portée des tests SQLite reprise de
     // `../dashboards/migration.sdd` — purge en deux temps et `DROP TABLE` sans `IF EXISTS`
-    // ne se prouvent que là). Chaque test monte un schéma neuf `t_<16 hex>` (pattern
-    // `src/matrix/store/test_support.rs`) pour repartir d'une base vide sans gêner les
+    // ne se prouvent que là). Chaque test monte un schéma neuf `t_<10 chiffres>_<8 hex>` (pattern
+    // `src/test_pg.rs`) pour repartir d'une base vide sans gêner les
     // autres. Le connecteur PostgreSQL vient de la dépendance `sea-orm` du graphe `db`
     // (`sqlx-postgres`, `/Cargo.toml`), jamais d'une dépendance de la feature `events`.
 
@@ -223,8 +223,8 @@ mod tests {
         text.replace(url, "<url>")
     }
 
-    /// Base neuve d'un test : un schéma `t_<16 hex>` créé via une connexion d'amorçage,
-    /// puis un pool dont le `search_path` est ce schéma. Les schémas créés restent : la
+    /// Base neuve d'un test : un schéma `t_<10 chiffres>_<8 hex>` créé via une connexion d'amorçage,
+    /// puis un pool dont le `search_path` est ce schéma. Les schémas sont purgés après quinze minutes (`crate::test_pg`) : la
     /// base de test est jetable.
     async fn pg_schema_db() -> DatabaseConnection {
         let url = pg_url().expect("MIRYAD_TEST_PG_URL posée pour ce test");
@@ -234,15 +234,12 @@ mod tests {
                 scrub_url(&err.to_string(), &url)
             )
         });
-        let schema = format!("t_{:016x}", rand::random::<u64>());
-        boot.execute_unprepared(&format!("CREATE SCHEMA \"{schema}\""))
-            .await
-            .unwrap_or_else(|err| {
-                panic!(
-                    "création du schéma de test impossible : {}",
-                    scrub_url(&err.to_string(), &url)
-                )
-            });
+        let schema = crate::test_pg::fresh_schema(&boot).await.unwrap_or_else(|err| {
+            panic!(
+                "création du schéma de test impossible : {}",
+                scrub_url(&err.to_string(), &url)
+            )
+        });
         boot.close().await.unwrap_or_else(|err| {
             panic!(
                 "fermeture de l'amorçage impossible : {}",
@@ -259,8 +256,9 @@ mod tests {
         })
     }
 
-    /// Index présents sur `table`, interrogés via `pg_indexes` (le `search_path` du pool
-    /// cible le schéma de test), triés.
+    /// Index présents sur `table`, interrogés via `pg_indexes`, restreinte au schéma courant
+    /// (`schemaname = current_schema()` — lot 3 case C5 : sans ce filtre la sonde voit les
+    /// index homonymes des schémas `t_*` résiduels d'autres tests).
     async fn index_names(db: &DatabaseConnection, table: &str, expected: &[&str]) -> Vec<String> {
         let list = expected
             .iter()
@@ -271,8 +269,8 @@ mod tests {
             .query_all_raw(Statement::from_string(
                 db.get_database_backend(),
                 format!(
-                    "SELECT indexname FROM pg_indexes WHERE tablename = '{table}' \
-                     AND indexname = ANY(ARRAY[{list}])"
+                    "SELECT indexname FROM pg_indexes WHERE schemaname = current_schema() \
+                     AND tablename = '{table}' AND indexname = ANY(ARRAY[{list}])"
                 ),
             ))
             .await

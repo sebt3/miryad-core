@@ -117,10 +117,23 @@ Must:
     `socle`, `defaut`, `vanyline` et `complet`, tous bloquants ; un job bloquant lance `cargo hack --each-feature clippy -- -D warnings` (chaque feature seule, bibliothèque seule). Les contrôles de graphe sont inchangés.
 
   **Amendement 2026-11-27 (`feeds`, `../../tooling.sdd` amendement `feeds`)** : le job de preuve de graphe gagne les deux contrôles `feed-rs` (sortie vide sans feature, une ligne avec `--features feeds`).
+  **Amendement 2026-11-29 (banc PostgreSQL, DSD `miryad-core/embedding` `DEC-2`)** : `./ci.yml` gagne un job bloquant `banc-pg` avec un conteneur de service PostgreSQL portant `pgvector` (image `pgvector/pgvector`, tag de version explicite de PostgreSQL 17, vérifié publié à l'implémentation), jetable, à identifiants de service écrits en clair dans le workflow, prêt avant le job (`health-cmd`).
+    `MIRYAD_TEST_PG_URL` pointe ce service pour le seul job `banc-pg`. Il exécute `cargo test --all-features -- --ignored` avec **la liste explicite des filtres** des tests qui n'exigent que PostgreSQL : `banc_pg`, et les modules ou noms des tests PostgreSQL antérieurs (`dashboards::migration::`, `dashboards::resolve::`, `events::migration::`, `triggers::migration::`, `feeds::`, `lymaille::turn_lock::`, `lymaille::store::` (amendé le 2026-12-03, case P4 : couvre `lymaille::store::events::` et le test de `search_path` de `test_support`), `lymaille::interactive::pg_relay::`, `sur_postgres`, `deux_repliques`).
+    Avant les tests, le job crée l'extension **dans `public`** (`CREATE EXTENSION IF NOT EXISTS vector`) : les tests posent un schéma neuf en tête de `search_path` et ne la créent jamais — créée par l'un d'eux, elle vivrait dans son schéma, invisible des autres.
+    Aucun test exigeant Restate, `podman` ou un homeserver Matrix n'y est sélectionné. Le job échoue si aucun test n'est exécuté. La toolchain et le cache suivent les autres jobs.
+  **Amendement 2026-12-03 (lot correctif C4, case P4)** : le job `banc-pg` joue en plus, après la boucle des filtres `--ignored`, une course **sans** `--ignored` : `cargo test --all-features --lib lymaille::store::` — les tests de `src/lymaille/store/` choisissent PostgreSQL quand `MIRYAD_TEST_PG_URL` est posée (`test_support::test_db`) ; leurs « passed » s'ajoutent au total, et un échec fait échouer le job.
+
+  **Amendement 2026-12-04 (lot 7, case Q3 ; arbitrage du développeur principal du même jour)** : la course sans `--ignored` du job
+    `banc-pg` passe de `lymaille::store::` à `lymaille::` — l'activation d'un brouillon de toolset est restée cassée sous PostgreSQL un mois
+    (depuis ff4177e) parce que ses tests, qui choisissent PostgreSQL par `test_support::test_db`, n'étaient joués par aucune course du banc.
+    La boucle `--ignored` gagne le filtre `lymaille::` à la place de `lymaille::turn_lock::`, `lymaille::store::` et
+    `lymaille::interactive::pg_relay::`, et le filtre `workflow::subagent_step::`, **à condition** que l'inventaire
+    `cargo test --all-features -- --ignored --list` de ces deux filtres ne sélectionne aucun test exigeant Restate, `podman` ou un homeserver
+    Matrix ; sinon, filtres explicites par module, inventaire à l'appui.
 
 Must not:
   Publier alors que les tests ou le harnais ont échoué.
-  Dockeriser, déployer, appliquer un chart ou brancher un secret PostgreSQL dans cette CI :
+  Dockeriser, déployer, appliquer un chart ou brancher un secret PostgreSQL dans cette CI (le service jetable du job `banc-pg`, sans secret, n'en est pas un — amendement 2026-11-29) :
     miryad-core est une bibliothèque, la chaîne de déploiement de l'application appartient à
     `miryad`.
   Publier depuis une branche autre qu'un tag `v*`.
@@ -208,6 +221,19 @@ Tasks:
     swagger-ui-db, frontend-swagger-ui, mcp, workflow, systemone, workflow-systemone, matrix, workflow-matrix, all-features) et ajouter le
     job `no-db-graph` (trois commandes `cargo tree … -i sea-orm` dont la sortie standard doit être vide ; le pas échoue si `cargo tree` imprime une ligne ou si cargo
     lui-même échoue ; par exemple `out=$(cargo tree … -i sea-orm) && test -z "$out"`, sans `|| true`).
+  [x] Lot 3, case C7 (après C5 et C6) : le job `banc-pg` dans `./ci.yml`. Accord explicite du développeur principal donné le 2026-11-29 (service pgvector en CI). Preuve : les mêmes commandes jouées sur le banc local, vertes ; la preuve en CI vient au premier push. `banc_pg` ne sélectionne encore aucun test à cette case : les filtres antérieurs suffisent à ce que le job exécute des tests.
+    Validé 2026-11-29 (synthèse validator PASS : job bloquant @banc-pg conforme énoncé par énoncé à l'amendement — @pgvector/@pgvector:@pg17 dont le digest @Docker @Hub concorde avec le commentaire du @YAML, @health-cmd @pg_isready, @identifiants en clair sans @volume, @MIRYAD_TEST_PG_URL au seul job (@grep @2 @occurrences), @CREATE @EXTENSION @vector en @public avant les tests, onze @filtres écrits un par ligne sans ajout, double garde @status/@total contre « aucun test exécuté », @checkout/@toolchain/@cache byte-identiques aux autres jobs ; inventaire @--ignored @--list @75 tests classé : aucun @Restate/@podman/@Matrix sélectionné ; preuve locale verte @33 @passed dont @banc_pg @0 attendu, deux @filtres rejoués par le @validator ; @ci.yml seul touché, @YAML @parse @OK, @specdd @lint @rc @0).
+    [?] Le @job lui-même n'est pas prouvé avant le premier @push (pull de l'image, @healthcheck côté @runner, présence du @client @psql sur @ubuntu-latest — supposée, non vérifiée ici, @runner @GitHub) — conforme à la clause de preuve de la case : la preuve en @CI vient au premier @push. Choix provisoire : pousser la preuve au premier @push, rien de plus à faire ici.
+    [?] Les filtres @dashboards::resolve:: et @sur_postgres chevauchent deux @Scenario (@33 courses pour @31 @tests @distincts) — conséquence de la liste imposée par l'amendement, rejouée telle quelle. Choix provisoire : garder la liste ; tout retrait est un amendement de la présente spec, à arbitrer.
+  [x] Lot correctif C4, case P4 (2026-12-03, accord du développeur principal donné le même jour pour l'amendement de la CI) : après P1 à P3,
+    la course `cargo test --all-features --lib lymaille::store::` sans `--ignored` dans le job `banc-pg` de ./ci.yml, comptée dans le total ;
+    vérifiée localement contre le banc avant le commit.
+    Validé le 2026-12-03 (validator PASS : course `cargo test --all-features --lib lymaille::store::` sans `--ignored`, après la boucle, comptée dans le total, échec bloquant ; YAML valide ; rejeu du job contre le banc miryad-pgvector : 11 filtres 74 passés + course 93 passés, total 167, rc 0 ; aucun test Restate/podman/Matrix sélectionné. Retouche du développeur principal à la clôture : nom de l'étape mis à jour, filtre `--ignored` `lymaille::store::events::` élargi à `lymaille::store::` (2 tests ignorés, verts sur le banc).)
+
+  [x] Lot 7, case Q3 (après ../../src/lymaille/store/draft_migration.sdd Q1, ../../src/lymaille/interactive/hub.sdd Q2 et Q5, et ../../src/test_pg.sdd Q4) : l'amendement
+    du 2026-12-04 dans ./ci.yml ; inventaire `--ignored --list` joint au rapport ; rejeu local du job contre le banc, vert, avant le commit.
+    Validé le 2026-12-04 (validator, Claude Sonnet) : `ci.yml` seul touché, conforme à l'amendement du 2026-12-04 (boucle `--ignored` : `lymaille::` remplace les trois filtres lymaille, `workflow::subagent_step::` ajouté ; course sans `--ignored` passée à `lymaille::` dans la commande, l'echo, le décompte et le message ; nom de l'étape mis à jour ; aucun `--test-threads`) ; YAML valide ; inventaire `--ignored --list` : 29 tests pour les deux filtres, tous « exige PostgreSQL », aucun Restate, podman ou Matrix (les deux tests Restate de /tests/workflow_restate.rs hors filtre) ; 104 courses pour 84 tests distincts ; rejeu contre le banc miryad-pgvector avec `--test-threads=8` : boucle 104, course 612, total 716, rc 0, 0 échec ; extensions du banc inchangées ; specdd lint rc 0. La preuve en CI vient au premier push.
+    [?] Le recouvrement des filtres `banc_pg` et `lymaille::` rejoue 11 tests deux fois (6 nouveaux avec Q3) : quelques secondes de plus, sans effet sur la justesse (un schéma par test) ; à resserrer si le job devient lent.
 
 Done when:
   La CI prouve les tests, le harnais et le formatage sur chaque combinaison de features, et un

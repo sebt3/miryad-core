@@ -19,13 +19,25 @@ use sea_orm::DatabaseConnection;
 use vynil_core::rt::block_on;
 
 use super::error::LymailleError;
+use super::interactive::EventHub;
+use super::interactive::hub::HOST_INVALID;
 use crate::lymaille::identity::caller_of;
+use ::lymaille::SessionId;
 
 /// Noms de modules Rhai réservés par la crate : les modules déjà montés par l'assemblage
 /// (`resources` de `resource_module`, les modules natifs de `lymaille` et de l'inspection des
-/// sessions). Un [`HostModule`] d'hôte ne peut pas les usurper ([`HostModules::register`],
-/// DSD `scripts-hote#FR-1`).
-pub const RESERVED_MODULE_NAMES: &[&str] = &["resources", "result", "contexts", "inspect", "sessions"];
+/// sessions, et les modules de Memory des sessions d'agents, `natives::MEMORY_MODULE_NAMES`). Un
+/// [`HostModule`] d'hôte ne peut pas les usurper ([`HostModules::register`], DSD `scripts-hote#FR-1`,
+/// `memoire-semantique#FR-1`).
+pub const RESERVED_MODULE_NAMES: &[&str] = &[
+    "resources",
+    "result",
+    "contexts",
+    "inspect",
+    "sessions",
+    "memory_session",
+    "memory_user",
+];
 
 /// Politique d'accès d'un [`HostModule`] — énumération fermée (DSD `scripts-hote#OI-1`) : pas de
 /// décision de l'hôte par appel, la politique est relue par l'enrobage central avant chaque appel.
@@ -58,7 +70,88 @@ impl HostCallError {
 
 /// Le corps d'une [`HostFunction`] : les arguments Rhai déjà déballés en [`Dynamic`] en entrée,
 /// la valeur rendue ou un [`HostCallError`] en sortie.
-type HostCall = Arc<dyn Fn(&mut [Dynamic]) -> Result<Dynamic, HostCallError> + Send + Sync>;
+type HostFn = Arc<dyn Fn(&mut [Dynamic]) -> Result<Dynamic, HostCallError> + Send + Sync>;
+
+/// Émetteur lié à **une** session interactive (DSD `scripts-hote#FR-8`, `DEC-7`) : construit par
+/// [`EventHub::host_session`] seulement, il ne publie que dans sa session, jamais dans une autre,
+/// même du même `subject`.
+#[derive(Clone)]
+pub struct HostSession {
+    id: SessionId,
+    hub: EventHub,
+}
+
+impl HostSession {
+    /// Construit par [`EventHub::host_session`] seulement.
+    pub(crate) fn new(id: SessionId, hub: EventHub) -> Self {
+        Self { id, hub }
+    }
+
+    /// L'identifiant de la session liée.
+    #[must_use]
+    pub fn id(&self) -> &str {
+        self.id.as_str()
+    }
+
+    /// Publie `SessionEventKind::Host { kind, payload }` dans la session liée, au travers du hub
+    /// (mêmes bornes que [`EventHub::publish_host`]).
+    ///
+    /// # Errors
+    ///
+    /// [`HostCallError`] au texte fixe `host event invalid` : `kind` vide, ou `payload` au-delà de
+    /// `HOST_PAYLOAD_MAX` octets. Le payload n'apparaît jamais dans l'erreur.
+    pub fn emit(&self, kind: &str, payload: serde_json::Value) -> Result<(), HostCallError> {
+        self.hub
+            .publish_host(&self.id, kind, payload)
+            .map_err(|_| HostCallError::new(HOST_INVALID))
+    }
+}
+
+impl std::fmt::Debug for HostSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HostSession").field("id", &self.id()).finish()
+    }
+}
+
+/// Contexte d'appel d'un [`HostModule`] (DSD `scripts-hote#FR-8`, `DEC-7`) : le `subject` de
+/// l'appelant et, seulement en session interactive, la [`HostSession`] qui l'appelle. Absente
+/// pour un script (`ScriptRunner`) et un sous-agent de workflow.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct HostCall {
+    subject: String,
+    session: Option<HostSession>,
+}
+
+impl HostCall {
+    /// Contexte sans session (script, step batch, sous-agent).
+    #[must_use]
+    pub fn new(subject: impl Into<String>) -> Self {
+        Self {
+            subject: subject.into(),
+            session: None,
+        }
+    }
+
+    /// Le même contexte, lié à la session interactive `session`.
+    #[must_use]
+    pub fn with_session(mut self, session: HostSession) -> Self {
+        self.session = Some(session);
+        self
+    }
+
+    /// Le `subject` de l'appelant.
+    #[must_use]
+    pub fn subject(&self) -> &str {
+        &self.subject
+    }
+
+    /// La session interactive qui appelle, ou `None` hors session.
+    #[must_use]
+    pub fn session(&self) -> Option<&HostSession> {
+        self.session.as_ref()
+    }
+}
 
 /// Une fonction publiée par un [`HostModule`] : `call` reçoit les arguments Rhai déjà déballés
 /// en [`Dynamic`] (taille `params`) et rend une valeur Rhai ou un [`HostCallError`].
@@ -69,7 +162,7 @@ pub struct HostFunction {
     /// Arité contractuelle : un appel d'une arité différente est une fonction inconnue pour Rhai.
     pub params: usize,
     /// Le corps, appelé par l'enrobage seulement la politique satisfaite.
-    pub call: HostCall,
+    pub call: HostFn,
 }
 
 /// Un module d'hôte : nom, politique d'accès et fabrique de ses fonctions pour un `subject`
@@ -85,7 +178,7 @@ pub trait HostModule: Send + Sync {
     fn access(&self) -> HostAccess;
 
     /// Les fonctions publiées pour ce `subject`, appelées au montage uniquement.
-    fn functions(&self, subject: &str) -> Vec<HostFunction>;
+    fn functions(&self, call: &HostCall) -> Vec<HostFunction>;
 }
 
 /// Choix des modules à monter : [`HostSelect::All`] pour une session interactive ou un step
@@ -187,7 +280,7 @@ struct Guarded {
     db: DatabaseConnection,
     subject: String,
     access: HostAccess,
-    call: HostCall,
+    call: HostFn,
 }
 
 impl PluginFunc for Guarded {
@@ -210,7 +303,8 @@ impl PluginFunc for Guarded {
         if self.access == HostAccess::AdminOnly && !principal.is_admin {
             return Err(Box::new(runtime_error("forbidden")));
         }
-        let mut owned: Vec<Dynamic> = args.iter_mut().map(|arg| Dynamic::take(arg)).collect();
+        // Clone, jamais `take` : un appel ne vide aucune variable du script (`host_module.sdd`, amendement arité 0).
+        let mut owned: Vec<Dynamic> = args.iter().map(|arg| (**arg).clone()).collect();
         (self.call)(&mut owned).map_err(|err| Box::new(runtime_error(err.message())))
     }
 
@@ -222,11 +316,15 @@ impl PluginFunc for Guarded {
         false
     }
 
-    /// L'enrobage lit la base et l'appel peut avoir des effets : jamais plié en constante.
+    /// Vrai : l'enrobage ne modifie jamais ses arguments. Sans ce drapeau, Rhai 1.27 lit le premier
+    /// argument de toute fonction non pure (`func_call.rs:1043`) et fait paniquer un appel d'arité 0.
     fn is_pure(&self) -> bool {
-        false
+        true
     }
 
+    /// Vrai, et c'est lui qui compte : l'enrobage lit la base et ses effets ne sont pas constants.
+    /// Seules les fonctions non volatiles sont repliées à la compilation (`non_volatile_only`, rhai
+    /// `func_call.rs:563`) : `is_pure` seul ne suffirait pas à empêcher ce repliement.
     fn is_volatile(&self) -> bool {
         true
     }
@@ -244,7 +342,7 @@ impl PluginFunc for Guarded {
 pub fn mount_host_modules(
     registry: &HostModules,
     db: DatabaseConnection,
-    subject: &str,
+    call: &HostCall,
     select: HostSelect<'_>,
 ) -> Vec<(&'static str, Module)> {
     registry
@@ -256,10 +354,10 @@ pub fn mount_host_modules(
         })
         .map(|(name, module)| {
             let mut rhai_module = Module::new();
-            for function in module.functions(subject) {
+            for function in module.functions(call) {
                 let guarded = Guarded {
                     db: db.clone(),
-                    subject: subject.to_string(),
+                    subject: call.subject().to_string(),
                     access: module.access(),
                     call: function.call,
                 };
@@ -281,15 +379,20 @@ pub fn mount_host_modules(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lymaille::interactive::SessionEventKind;
+    use crate::lymaille::interactive::hub::HOST_PAYLOAD_MAX;
+    use crate::lymaille::resource_module::dynamic_to_json;
     use crate::migration::Migrator;
     use crate::users::membership::{self, sync_group_memberships};
     use crate::users::resolve_user;
     use rhai::{Dynamic, EvalAltResult};
     use sea_orm::{ColumnTrait, ConnectionTrait, Database, DatabaseConnection, EntityTrait, QueryFilter};
     use sea_orm_migration::MigratorTrait;
+    use serde_json::{Value as JsonValue, json};
     use std::collections::BTreeSet;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
 
     /// Module factice `dashboard` (et ses variantes `a`/`b`) : une fonction `show(x)` d'arité 1
     /// qui rend `x` et compte ses exécutions — les Scenario prouvent que l'enrobage décide avant
@@ -307,7 +410,7 @@ mod tests {
         fn access(&self) -> HostAccess {
             self.access
         }
-        fn functions(&self, _subject: &str) -> Vec<HostFunction> {
+        fn functions(&self, _call: &HostCall) -> Vec<HostFunction> {
             let calls = self.calls.clone();
             vec![HostFunction {
                 name: "show",
@@ -344,8 +447,13 @@ mod tests {
     /// Moteur Rhai avec tous les modules du registre montés pour `subject` — exécution de
     /// scripts réels, jamais d'appel Rust contournant l'enrobage.
     fn engine_with(registry: &HostModules, db: DatabaseConnection, subject: &str) -> rhai::Engine {
+        engine_with_call(registry, db, &HostCall::new(subject))
+    }
+
+    /// Moteur Rhai avec tous les modules du registre montés pour le contexte `call`.
+    fn engine_with_call(registry: &HostModules, db: DatabaseConnection, call: &HostCall) -> rhai::Engine {
         let mut engine = rhai::Engine::new();
-        for (name, module) in mount_host_modules(registry, db, subject, HostSelect::All) {
+        for (name, module) in mount_host_modules(registry, db, call, HostSelect::All) {
             let _registered = engine.register_static_module(name, Arc::new(module));
         }
         engine
@@ -446,6 +554,30 @@ mod tests {
                 "`{name}` n'est pas un nom de module valide"
             );
         }
+    }
+
+    // ——— Scenario : « les noms de mémoire sont réservés » ———
+    #[test]
+    fn memory_names_are_reserved() {
+        let mut registry = HostModules::default();
+        for name in ["memory_session", "memory_user"] {
+            let module = fixture(name, HostAccess::Authenticated).0;
+            assert!(
+                matches!(&registry.register(module), Err(LymailleError::Config(message))
+                    if message == &format!("host module name reserved or taken: {name}")),
+                "`{name}` est réservé aux modules de Memory"
+            );
+        }
+        assert!(
+            registry.names().is_empty(),
+            "un nom de mémoire refusé n'entre jamais dans le registre"
+        );
+        assert!(
+            crate::lymaille::natives::MEMORY_MODULE_NAMES
+                .iter()
+                .all(|name| RESERVED_MODULE_NAMES.contains(name)),
+            "les noms de mémoire réservés ici sont ceux que monte `natives`"
+        );
     }
 
     // ——— Scenario : « un module réservé à l'admin est refusé après le retrait du groupe » ———
@@ -561,11 +693,16 @@ mod tests {
         registry.register(b).expect("`b` s'enregistre");
 
         let demandes: BTreeSet<String> = ["a".to_string(), "inconnu".to_string()].into_iter().collect();
-        let mounted = mount_host_modules(&registry, db.clone(), "alice", HostSelect::Named(&demandes));
+        let mounted = mount_host_modules(
+            &registry,
+            db.clone(),
+            &HostCall::new("alice"),
+            HostSelect::Named(&demandes),
+        );
         let names: Vec<&str> = mounted.iter().map(|(name, _)| *name).collect();
         assert_eq!(names, ["a"], "`Named` ne monte que le module demandé et connu");
 
-        let mounted = mount_host_modules(&registry, db, "alice", HostSelect::All);
+        let mounted = mount_host_modules(&registry, db, &HostCall::new("alice"), HostSelect::All);
         let names: Vec<&str> = mounted.iter().map(|(name, _)| *name).collect();
         assert_eq!(
             names,
@@ -613,6 +750,297 @@ mod tests {
             calls.load(Ordering::SeqCst),
             0,
             "la fonction de l'hôte n'est pas exécutée"
+        );
+    }
+
+    /// Module d'hôte `navigation` des Scenario de `DEC-7` : `show(x)` publie `ui.navigate` avec `x`,
+    /// `publish(kind, x)` publie `kind`, `where()` rend l'identifiant de la session ou refuse sans
+    /// session (« no session », choix de l'hôte).
+    struct Navigation;
+
+    impl HostModule for Navigation {
+        fn name(&self) -> &'static str {
+            "navigation"
+        }
+        fn access(&self) -> HostAccess {
+            HostAccess::Authenticated
+        }
+        fn functions(&self, call: &HostCall) -> Vec<HostFunction> {
+            let session = call.session().cloned();
+            let show_session = session.clone();
+            let publish_session = session.clone();
+            vec![
+                HostFunction {
+                    name: "show",
+                    params: 1,
+                    call: Arc::new(move |args: &mut [Dynamic]| {
+                        let Some(session) = &show_session else {
+                            return Err(HostCallError::new("no session"));
+                        };
+                        let payload = args.first().and_then(dynamic_to_json).unwrap_or(JsonValue::Null);
+                        session.emit("ui.navigate", payload)?;
+                        Ok(Dynamic::UNIT)
+                    }),
+                },
+                HostFunction {
+                    name: "publish",
+                    params: 2,
+                    call: Arc::new(move |args: &mut [Dynamic]| {
+                        let Some(session) = &publish_session else {
+                            return Err(HostCallError::new("no session"));
+                        };
+                        let kind = args
+                            .first()
+                            .and_then(|kind| kind.clone().into_string().ok())
+                            .unwrap_or_default();
+                        let payload = args.get(1).and_then(dynamic_to_json).unwrap_or(JsonValue::Null);
+                        session.emit(&kind, payload)?;
+                        Ok(Dynamic::UNIT)
+                    }),
+                },
+                HostFunction {
+                    name: "where",
+                    params: 0,
+                    call: Arc::new(move |_args: &mut [Dynamic]| match &session {
+                        Some(session) => Ok(Dynamic::from(session.id().to_string())),
+                        None => Err(HostCallError::new("no session")),
+                    }),
+                },
+            ]
+        }
+    }
+
+    fn session_id(id: &str) -> SessionId {
+        SessionId::new(id).expect("un texte non vide fait un identifiant de session")
+    }
+
+    // ——— Scenario : « une fonction d'hôte publie dans sa session seule » ———
+    #[tokio::test(flavor = "multi_thread")]
+    async fn host_function_publishes_in_its_own_session_only() {
+        let db = migrated_db().await;
+        resolve_user(&db, "alice", None)
+            .await
+            .expect("le compte local d'alice");
+        let hub = EventHub::new(None, 16);
+        hub.register(&session_id("s1"), "alice");
+        hub.register(&session_id("s2"), "alice");
+        let mut on_s1 = hub.subscribe("alice", &session_id("s1"));
+        let mut on_s2 = hub.subscribe("alice", &session_id("s2"));
+        let call = HostCall::new("alice").with_session(hub.host_session(&session_id("s1")));
+        let mut registry = HostModules::new();
+        registry
+            .register(Arc::new(Navigation))
+            .expect("`navigation` s'enregistre");
+        let engine = engine_with_call(&registry, db, &call);
+
+        let _published = engine
+            .eval::<Dynamic>(r#"navigation::show(#{to: "/projets"})"#)
+            .expect("la fonction publie dans sa session");
+        let received = tokio::time::timeout(Duration::from_millis(500), on_s1.recv())
+            .await
+            .expect("un événement dans le délai")
+            .expect("l'abonné de s1 reçoit");
+        assert_eq!(
+            received.kind,
+            SessionEventKind::Host {
+                kind: "ui.navigate".to_owned(),
+                payload: json!({"to": "/projets"}),
+            },
+            "l'abonné de s1 reçoit l'événement `host` du module"
+        );
+        let quiet = tokio::time::timeout(Duration::from_millis(50), on_s2.recv()).await;
+        assert!(quiet.is_err(), "l'abonné de s2 ne reçoit rien");
+    }
+
+    // ——— Scenario : « un payload invalide est refusé sans fuite » ———
+    #[tokio::test(flavor = "multi_thread")]
+    async fn host_function_refuses_invalid_payload_without_leak() {
+        let db = migrated_db().await;
+        resolve_user(&db, "alice", None)
+            .await
+            .expect("le compte local d'alice");
+        let hub = EventHub::new(None, 16);
+        hub.register(&session_id("s1"), "alice");
+        let mut on_s1 = hub.subscribe("alice", &session_id("s1"));
+        let call = HostCall::new("alice").with_session(hub.host_session(&session_id("s1")));
+        let mut registry = HostModules::new();
+        registry
+            .register(Arc::new(Navigation))
+            .expect("`navigation` s'enregistre");
+        let engine = engine_with_call(&registry, db, &call);
+
+        let empty_kind = engine.eval::<Dynamic>(r#"navigation::publish("", #{to: "/projets"})"#);
+        assert_eq!(
+            error_text(empty_kind),
+            "host event invalid",
+            "un `kind` vide est refusé par le texte fixe"
+        );
+
+        let big = "x".repeat(HOST_PAYLOAD_MAX);
+        let mut scope = rhai::Scope::new();
+        scope.push("big", big);
+        let oversized = engine.eval_with_scope::<Dynamic>(&mut scope, "navigation::show(big)");
+        assert_eq!(
+            error_text(oversized),
+            "host event invalid",
+            "un payload au-delà de `HOST_PAYLOAD_MAX` est refusé par le texte fixe, sans le payload"
+        );
+
+        let quiet = tokio::time::timeout(Duration::from_millis(50), on_s1.recv()).await;
+        assert!(quiet.is_err(), "rien n'est diffusé");
+    }
+
+    // ——— Scenario : « hors session, la fonction le sait » ———
+    #[tokio::test(flavor = "multi_thread")]
+    async fn host_function_without_session_knows_it_and_refuses() {
+        let db = migrated_db().await;
+        resolve_user(&db, "alice", None)
+            .await
+            .expect("le compte local d'alice");
+        let call = HostCall::new("alice");
+        assert!(call.session().is_none(), "sans `with_session`, aucune session");
+        let mut registry = HostModules::new();
+        registry
+            .register(Arc::new(Navigation))
+            .expect("`navigation` s'enregistre");
+        let engine = engine_with_call(&registry, db, &call);
+
+        let outcome = engine.eval::<Dynamic>("navigation::where()");
+        assert_eq!(
+            error_text(outcome),
+            "no session",
+            "la fonction voit l'absence de session et refuse par son `HostCallError`"
+        );
+    }
+
+    /// Module d'hôte `gadget` du Scenario « une fonction sans argument est appelable » : `ping()`
+    /// (arité 0) rend `"pong"` ; `echo(v)` (arité 1) rend `v` sans le modifier.
+    struct Gadget;
+
+    impl HostModule for Gadget {
+        fn name(&self) -> &'static str {
+            "gadget"
+        }
+        fn access(&self) -> HostAccess {
+            HostAccess::Authenticated
+        }
+        fn functions(&self, _call: &HostCall) -> Vec<HostFunction> {
+            vec![
+                HostFunction {
+                    name: "ping",
+                    params: 0,
+                    call: Arc::new(|_args: &mut [Dynamic]| Ok(Dynamic::from("pong".to_string()))),
+                },
+                HostFunction {
+                    name: "echo",
+                    params: 1,
+                    call: Arc::new(|args: &mut [Dynamic]| Ok(args.first().cloned().unwrap_or(Dynamic::UNIT))),
+                },
+            ]
+        }
+    }
+
+    // ——— Scenario : « une fonction sans argument est appelable » ———
+    #[tokio::test(flavor = "multi_thread")]
+    async fn zero_arity_function_is_callable_and_leaves_arguments_intact() {
+        let db = migrated_db().await;
+        resolve_user(&db, "alice", None)
+            .await
+            .expect("le compte local d'alice");
+        let mut registry = HostModules::new();
+        registry
+            .register(Arc::new(Gadget))
+            .expect("`gadget` s'enregistre");
+        let engine = engine_with(&registry, db, "alice");
+
+        let outcome = engine
+            .eval::<String>(
+                r"
+                let x = [1, 2];
+                let p = gadget::ping();
+                gadget::echo(x);
+                p + x.to_string()
+                ",
+            )
+            .expect("`ping()` est appelable et l'appel d'arité 1 ne touche pas `x`");
+        assert_eq!(
+            outcome, "pong[1, 2]",
+            "`ping()` rend `pong` et `x` vaut toujours `[1, 2]` après l'appel"
+        );
+    }
+
+    /// Module d'hôte `compteur` : `tick(x)` (arité 1) compte ses appels et rend `x`. Sert au
+    /// verrou de `is_volatile` : un appel replié à la compilation ne compterait pas à l'exécution.
+    struct Compteur {
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl HostModule for Compteur {
+        fn name(&self) -> &'static str {
+            "compteur"
+        }
+        fn access(&self) -> HostAccess {
+            HostAccess::Authenticated
+        }
+        fn functions(&self, _call: &HostCall) -> Vec<HostFunction> {
+            let calls = self.calls.clone();
+            vec![HostFunction {
+                name: "tick",
+                params: 1,
+                call: Arc::new(move |args: &mut [Dynamic]| {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    Ok(args.first().cloned().unwrap_or(Dynamic::UNIT))
+                }),
+            }]
+        }
+    }
+
+    // ——— Verrou de `is_volatile` : un appel d'hôte n'est jamais replié à la compilation ———
+    #[tokio::test(flavor = "multi_thread")]
+    async fn volatile_host_call_is_never_folded_at_compile_time() {
+        let db = migrated_db().await;
+        resolve_user(&db, "alice", None)
+            .await
+            .expect("le compte local d'alice");
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut registry = HostModules::new();
+        registry
+            .register(Arc::new(Compteur { calls: calls.clone() }))
+            .expect("`compteur` s'enregistre");
+        // Module monté en global : l'appel est non qualifié, donc candidat au repliement.
+        let mounted = mount_host_modules(&registry, db, &HostCall::new("alice"), HostSelect::All);
+        let mut engine = rhai::Engine::new();
+        engine.set_optimization_level(rhai::OptimizationLevel::Full);
+        for (_, module) in mounted {
+            engine.register_global_module(Arc::new(module));
+        }
+
+        let ast = engine.compile("tick(1)").expect("le script compile");
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            0,
+            "la compilation n'appelle jamais la fonction d'hôte"
+        );
+        engine.run_ast(&ast).expect("première exécution");
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "un appel à la première exécution"
+        );
+        engine.run_ast(&ast).expect("seconde exécution");
+        assert_eq!(calls.load(Ordering::SeqCst), 2, "un appel à chaque exécution");
+    }
+
+    // ——— `Debug` de `HostSession` : l'identifiant seul, rien du hub ———
+    #[test]
+    fn host_session_debug_shows_only_the_identifier() {
+        let hub = EventHub::new(None, 16);
+        hub.register(&session_id("s-debug"), "alice");
+        let session = hub.host_session(&session_id("s-debug"));
+        assert_eq!(
+            format!("{session:?}"),
+            "HostSession { id: \"s-debug\" }",
+            "`Debug` ne montre que l'identifiant de la session"
         );
     }
 }

@@ -1,0 +1,60 @@
+Spec: mod — agrégation du module `embedding`, gating
+
+Platform: Rust/miryad-core/lib — feature `embedding` (implique `triggers`, donc `events`, `workflow` et `db`, et `sea-orm/sqlx-postgres`)
+
+Purpose:
+  Contrat d'agrégation de `src/embedding/` (DSD `miryad-core/embedding`) : déclarations, gating et ré-exports plats ; tout le comportement est chez les enfants. Fichier neuf.
+
+Owns:
+  ./mod.rs
+
+References:
+  /dsd/miryad-core/embedding.md ; /src/lib.sdd — gating racine
+  ./error.sdd ./provider.sdd ./lymaille_provider.sdd ./source.sdd ./migration.sdd ./target.sdd ./config.sdd ./reconcile.sdd ./step.sdd ./search.sdd ./rest.sdd ./mcp.sdd ./test_support.sdd — enfants
+
+Can modify:
+  /src/lib.rs
+
+Exposes:
+  Déclarations : `pub mod config; pub mod error; pub mod migration; pub mod provider; pub mod reconcile; pub mod rest; pub mod search; pub mod source; pub mod step;`, `pub(crate) mod target;`, `#[cfg(feature = "lymaille")] pub mod lymaille_provider;`, `#[cfg(feature = "mcp")] pub mod mcp;`, `#[cfg(test)] pub(crate) mod test_support;`.
+  Ré-exports plats : `EmbeddingError`, `EmbeddingFailure` ; `Embedding`, `EmbeddingProvider`, `ProviderError` ; `EmbeddableResource`, `default_text` ; `add_embedding_columns`, `drop_embedding_columns` ; `EmbeddingLimits`, `EmbeddingService` ; `ReconcileReport`, `reconcile` ; `EmbeddingReconcileStep`, `embedding_reconcile_binding` ;
+    `SearchParams`, `SearchHit`, `SearchResults`, `search`, `DEFAULT_SEARCH_LIMIT`, `MAX_SEARCH_LIMIT`, `MAX_QUERY_BYTES` ; `search_router` ; sous `lymaille`, `LymailleProvider` ; sous `mcp`, `register_search_tool`.
+  La doc de module dit le câblage de l'hôte : écrire la migration qui appelle `add_embedding_columns` ; implémenter `EmbeddableResource` ; construire `EmbeddingService` avec son fournisseur et `register` ; enregistrer `EmbeddingReconcileStep` et la liaison ; fusionner `search_router` ; appeler `register_search_tool` ; `register_search` du module d'agents.
+    Elle dit aussi les exigences : PostgreSQL, extension `vector` créée par un super-utilisateur, son schéma dans le `search_path` ; la recherche est exacte, sans index, au coût linéaire.
+
+Must:
+  Ne contenir aucune logique. Ne jamais rendre `pub` le module `target`.
+  Pendant les cases E1 à E16, un `allow(dead_code)` ou `allow(unused_imports)` commenté citant la case consommatrice est admis sur ce qui n'a pas encore d'appelant ; la case E17 les retire tous, sauf sur ce que ../feeds/ consommera aux cases V5 et suivantes (retirés alors).
+
+Must not:
+  Se compiler sans la feature `embedding`.
+
+Depends on:
+  les enfants listés en `References`.
+
+Tasks:
+  [x] Lot 3, case E17 : tests d'abord (témoin de compilation nommant chaque ré-export plat, et surface de la racine de /src/lib.sdd), puis ./mod.rs, la doc de crate et les tests de surface de /src/lib.rs (modifiable pour cette case).
+      Validé 2026-11-30 (synthèse validator PASS au deuxième passage — le premier était
+      FAIL, les livrables /src/lib.rs manquaient : ligne `embedding` du tableau des
+      features, témoin racine `embedding_gated_surface`, `witness_embedding` de
+      `all_features_surface` — livrés depuis, conformes à l'amendement 2026-11-29 de
+      lib.sdd ; surface plate nommément verrouillée sous les bonnes features, dix-sept
+      allows provisoires retirés avec appelants vérifiés un par un, la garde de config.rs
+      reconfirmée comme allow contractuel permanent).
+      [!] `Comportement::Unavailable` (test_support.rs) : exigée par l'`Exposes` de
+          test_support.sdd, jouée par aucun test — les pannes `Unavailable` passent par
+          le chemin global `en_panne`, jamais par le texte programmé ; un
+          `allow(dead_code)` restreint à la variante subsiste, hors de l'exception
+          littérale du `Must` qui n'admet que les allows citant une case V. À trancher :
+          test programmant un texte `Unavailable`, ou variante retirée de la spec et du
+          code.
+          Arbitré le 2026-11-30 par le développeur principal : écrire le test (case K3 de
+          ./reconcile.sdd et ./test_support.sdd), qui retire le `allow`.
+
+Done when:
+  Le témoin compile sous `embedding`, `--features embedding,mcp`, `--features embedding,lymaille` et `--all-features`.
+
+Scenario: la surface plate existe sous embedding
+  Given les profils `vanyline` et `complet` et la seule feature `embedding`
+  When le témoin nomme chaque ré-export plat disponible
+  Then il compile

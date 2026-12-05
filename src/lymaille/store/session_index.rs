@@ -179,7 +179,8 @@ impl SessionIndex for SeaSessionIndex {
             .map_err(|err| SessionError::Store(db_text(&err)))?;
         rows.iter()
             .map(|row| {
-                let turn: Option<i64> = row
+                // `turn` est `INTEGER` (int4 sous PostgreSQL) : lecture au type de la colonne.
+                let turn: Option<i32> = row
                     .try_get("", "turn")
                     .map_err(|err| SessionError::Store(db_text(&err)))?;
                 let class: Option<String> = row
@@ -188,8 +189,15 @@ impl SessionIndex for SeaSessionIndex {
                 let text: Option<String> = row
                     .try_get("", "text")
                     .map_err(|err| SessionError::Store(db_text(&err)))?;
+                let turn = match turn {
+                    None => 0,
+                    Some(turn) => u64::try_from(turn).unwrap_or_else(|_| {
+                        tracing::warn!("lymaille script_errors: tour négatif en base, ramené à 0");
+                        0
+                    }),
+                };
                 Ok(ScriptError::new(
-                    TurnId::new(turn.and_then(|turn| u64::try_from(turn).ok()).unwrap_or(0)),
+                    TurnId::new(turn),
                     error_class(class.as_deref()),
                     text.unwrap_or_default(),
                 ))
@@ -427,5 +435,30 @@ mod tests {
             .await
             .expect("la lecture de l'admin réussit");
         assert_eq!(all.len(), 2, "l'admin voit les erreurs de la session");
+    }
+
+    /// `Scenario` « `script_errors` se relit sous PostgreSQL » : deux erreurs aux tours 1 et 3 d'une
+    /// session d'`alice` reviennent dans l'ordre des tours, sans erreur de décodage (colonne
+    /// `turn` `INTEGER`, int4 sous PostgreSQL).
+    #[tokio::test]
+    async fn script_errors_reads_back_under_postgresql() {
+        let db = test_db().await;
+        user(&db, "alice", false).await;
+        insert_session(&db, "alice", "s-pg", "work", "2026-11-01T00:00:01Z").await;
+        insert_script_error(&db, "alice", "s-pg", 3, "runtime", "erreur masque t3").await;
+        insert_script_error(&db, "alice", "s-pg", 1, "syntax", "erreur masque t1").await;
+
+        let errors = index(&db, "alice")
+            .script_errors(&session("s-pg"))
+            .await
+            .expect("la relecture réussit sans erreur de décodage");
+        assert_eq!(
+            errors,
+            vec![
+                ScriptError::new(TurnId::new(1), ScriptErrorClass::Syntax, "erreur masque t1"),
+                ScriptError::new(TurnId::new(3), ScriptErrorClass::Runtime, "erreur masque t3"),
+            ],
+            "tours 1 puis 3, texte masqué stocké"
+        );
     }
 }

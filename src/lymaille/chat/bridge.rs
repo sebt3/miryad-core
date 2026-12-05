@@ -1368,6 +1368,8 @@ mod tests {
                 hub,
                 clock: Arc::new(::lymaille::SystemClock::new()),
                 host: None,
+                #[cfg(feature = "embedding")]
+                embedding: None,
                 inference,
                 mcp: Arc::new(NoMcp),
             },

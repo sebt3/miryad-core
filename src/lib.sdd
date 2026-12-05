@@ -112,6 +112,8 @@ Must:
     **sept** features (`db` ajoutée, effet « entités, comptes, RBAC, migrations, tokens API ; active `sea-orm` »), la doc
     présente le profil sans base et ne promet aucune route pour lui hors `/auth/*`, `/api/openapi.json` et `/api/swagger-ui`.
     Les features `mcp`, `workflow`, `matrix` apparaissent dans le tableau comme « implique `db` ».
+  **Amendement 2026-11-29 (`embedding`)** : la racine déclare un module gated de plus, `#[cfg(feature = "embedding")] pub mod embedding;` (./embedding/mod.sdd) ; le tableau de la doc de crate nomme la feature `embedding` (hors `default`, implique `triggers`, exige PostgreSQL et `pgvector`).
+    Sans elle, aucune colonne ni migration d'embedding. Déclaration livrée par la case E1 de ./embedding/error.sdd, documentation par la case E17 de ./embedding/mod.sdd.
 
 Must not:
   Héberger du code de runtime, une implémentation de trait ou un `pub use` de racine : la

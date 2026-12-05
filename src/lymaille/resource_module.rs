@@ -7,7 +7,10 @@
 //! `Identity::resolve`, jamais mis en cache. Fonctions Rhai synchrones, pont `async` par
 //! `vynil_core::rt::block_on` (précédent : les modules de `lymaille`). En step batch
 //! (`scope = Some(WriteScope)`), les écritures sont idempotentes au rejeu par le journal
-//! d'écritures (`store/write_journal.sdd`) : `replay`, sinon écrire, puis `record`.
+//! d'écritures (`store/write_journal.sdd`) : `replay`, sinon écrire, puis `record`. Sous la
+//! feature `embedding`, le module ouvre aussi la recherche sémantique par `search(ressource,
+//! requête[, options])`, déléguée à `embedding::search` (amendement 2026-11-29, DSD
+//! `miryad-core/embedding` `FR-7`, `DEC-9`).
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -29,6 +32,15 @@ use crate::rest::RestEntity;
 use crate::rest::core;
 use crate::rest::error::RestError;
 use crate::users::user;
+
+#[cfg(feature = "embedding")]
+use crate::embedding::config::EmbeddingService;
+#[cfg(feature = "embedding")]
+use crate::embedding::error::{EmbeddingError, EmbeddingFailure};
+#[cfg(feature = "embedding")]
+use crate::embedding::search::SearchParams;
+#[cfg(feature = "embedding")]
+use crate::embedding::source::EmbeddableResource;
 
 use super::error::LymailleError;
 use crate::lymaille::identity::Identity;
@@ -68,6 +80,11 @@ enum Failure {
     HookRefused(String),
     /// Plafond [`MAX_WRITES_PER_RUN`] atteint pour la session ou le step (amendement lot 2).
     WriteLimit,
+    /// Requête ou option de recherche refusée (amendement 2026-11-29, DSD
+    /// `miryad-core/embedding` `FR-7`) : clé d'option inconnue, type faux, ou
+    /// `EmbeddingError::InvalidQuery` délégué — jamais la valeur fautive.
+    #[cfg(feature = "embedding")]
+    InvalidArguments,
     /// Toute autre cause (détail déjà expédié en `warn!` par [`Failure::log`]).
     Internal,
 }
@@ -110,6 +127,8 @@ impl Failure {
             Self::Conflict | Self::UniqueViolation => "conflict".to_string(),
             Self::HookRefused(message) => format!("hook refused: {message}"),
             Self::WriteLimit => "write limit reached".to_string(),
+            #[cfg(feature = "embedding")]
+            Self::InvalidArguments => "invalid arguments".to_string(),
             Self::Internal => "internal error".to_string(),
         }
     }
@@ -155,6 +174,21 @@ impl From<LymailleError> for Failure {
 impl From<sea_orm::DbErr> for Failure {
     fn from(err: sea_orm::DbErr) -> Self {
         Self::log(err)
+    }
+}
+
+/// Traduction des échecs d'`embedding::search` (amendement 2026-11-29) : messages **fixes** —
+/// `Forbidden` délégué tel quel, refus de paramètre (`InvalidQuery`) rendu `invalid arguments`
+/// sans nommer la borne, toute autre cause en trace et `internal error`.
+#[cfg(feature = "embedding")]
+impl From<EmbeddingFailure> for Failure {
+    fn from(err: EmbeddingFailure) -> Self {
+        match err {
+            EmbeddingFailure::Db(err) => Self::log(err),
+            EmbeddingFailure::Invalid(EmbeddingError::Forbidden) => Self::Forbidden,
+            EmbeddingFailure::Invalid(EmbeddingError::InvalidQuery(_)) => Self::InvalidArguments,
+            other => Self::log(other),
+        }
     }
 }
 
@@ -397,11 +431,56 @@ impl<E: RestEntity> Writer for WriterImpl<E> {
     }
 }
 
+/// Trait privé d'accès en recherche sémantique à une entité enregistrée (amendement
+/// 2026-11-29, DSD `miryad-core/embedding` `FR-7`, `DEC-9`) — enveloppe type-érasée de
+/// `E: EmbeddableResource`, déléguant intégralement à `embedding::search` (mêmes politiques de
+/// lecture que REST et MCP, aucune décision d'accès ici).
+#[cfg(feature = "embedding")]
+#[async_trait::async_trait]
+trait Searcher: Send + Sync {
+    /// Recherche déléguée : `embedding::search::<E>` sur la base du service, rendue en JSON
+    /// (`#{ items: [#{ item, distance }], degraded, not_up_to_date }`, `distance` nul en repli).
+    async fn search(
+        &self,
+        service: &EmbeddingService,
+        principal: &AuthPrincipal,
+        params: SearchParams,
+    ) -> Result<JsonValue, Failure>;
+}
+
+#[cfg(feature = "embedding")]
+struct SearcherImpl<E>(std::marker::PhantomData<E>);
+
+#[cfg(feature = "embedding")]
+#[async_trait::async_trait]
+impl<E: EmbeddableResource> Searcher for SearcherImpl<E> {
+    async fn search(
+        &self,
+        service: &EmbeddingService,
+        principal: &AuthPrincipal,
+        params: SearchParams,
+    ) -> Result<JsonValue, Failure> {
+        let results = crate::embedding::search::search::<E>(service, principal, params).await?;
+        serde_json::to_value(results).map_err(Failure::log)
+    }
+}
+
+/// La partie recherche d'une entrée du registre (amendement 2026-11-29) : le service monté par
+/// l'hôte (base, fournisseur, cible de la table) et l'enveloppe de délégation de l'entité.
+#[cfg(feature = "embedding")]
+struct SearchSlot {
+    service: EmbeddingService,
+    searcher: Box<dyn Searcher>,
+}
+
 /// Ce que le module expose d'une entité enregistrée : la lecture toujours, l'écriture seulement
-/// si `register` (et non `register_read_only`) l'a ouverte.
+/// si `register` (et non `register_read_only`) l'a ouverte, la recherche seulement si
+/// `register_search` l'a ouverte (amendement 2026-11-29).
 struct Entry {
     reader: Box<dyn Reader>,
     writer: Option<Box<dyn Writer>>,
+    #[cfg(feature = "embedding")]
+    search: Option<SearchSlot>,
 }
 
 /// Registre type-érasé des entités lues et écrites par les agents (précédent :
@@ -446,6 +525,8 @@ impl ResourceRegistry {
             Entry {
                 reader: Box::new(ReaderImpl::<E>(std::marker::PhantomData)),
                 writer: Some(Box::new(WriterImpl::<E>(std::marker::PhantomData))),
+                #[cfg(feature = "embedding")]
+                search: None,
             },
         );
         self
@@ -473,8 +554,50 @@ impl ResourceRegistry {
             Entry {
                 reader: Box::new(ReaderImpl::<E>(std::marker::PhantomData)),
                 writer: None,
+                #[cfg(feature = "embedding")]
+                search: None,
             },
         );
+        self
+    }
+
+    /// Ouvre la recherche sémantique de `E` (amendement 2026-11-29, DSD
+    /// `miryad-core/embedding` `FR-7`, `DEC-9`), **déjà enregistrée** par [`Self::register`] ou
+    /// [`Self::register_read_only`] : le verbe `search` délègue à `embedding::search::<E>` sur la
+    /// base du `service`, principal reconstruit à chaque appel, sans décision d'accès propre.
+    /// Une recherche ne consomme aucun crédit d'écriture.
+    ///
+    /// # Panics
+    ///
+    /// Erreur de programmation détectée au démarrage, comme une collision (`assert!` explicite) :
+    /// `E` absente du registre, ou sa table absente du `service` (déclaration d'embedding
+    /// invalide comprise).
+    #[cfg(feature = "embedding")]
+    pub fn register_search<E: EmbeddableResource>(&mut self, service: EmbeddingService) -> &mut Self {
+        let name = E::resource_name();
+        assert!(
+            self.entries.contains_key(name),
+            "`{name}` is not registered in the agent resource registry — `register_search` only \
+             opens the search of an entity already registered by `register` or \
+             `register_read_only`; register it first"
+        );
+        let table = crate::embedding::source::declaration::<E>()
+            .ok()
+            .map(|declaration| declaration.table);
+        assert!(
+            table
+                .as_ref()
+                .is_some_and(|table| service.target(table).is_some()),
+            "`{name}` has no embedding target registered in the `EmbeddingService` given to \
+             `register_search` — declare a valid embedding and register the entity's table in \
+             the service (`EmbeddingService::register`) first"
+        );
+        if let Some(entry) = self.entries.get_mut(name) {
+            entry.search = Some(SearchSlot {
+                service,
+                searcher: Box::new(SearcherImpl::<E>(std::marker::PhantomData)),
+            });
+        }
         self
     }
 }
@@ -547,6 +670,30 @@ fn rhai_map<const N: usize>(fields: [(&str, Dynamic); N]) -> Dynamic {
             .map(|(key, value)| (key.into(), value))
             .collect::<Map>(),
     )
+}
+
+/// Options `#{ limit, max_distance }` de `search` (amendement 2026-11-29) : une clé autre que
+/// ces deux-là, un `limit` non entier ou un `max_distance` non numérique est
+/// `invalid arguments`, sans que la valeur fautive paraisse ; les bornes des valeurs lues
+/// relèvent de `embedding::search::validate`, pas d'ici.
+#[cfg(feature = "embedding")]
+fn search_options(options: Option<JsonValue>) -> Result<(Option<u64>, Option<f64>), Failure> {
+    let Some(options) = options else {
+        return Ok((None, None));
+    };
+    let JsonValue::Object(options) = options else {
+        return Err(Failure::InvalidArguments);
+    };
+    let mut limit = None;
+    let mut max_distance = None;
+    for (key, value) in options {
+        match key.as_str() {
+            "limit" => limit = Some(value.as_u64().ok_or(Failure::InvalidArguments)?),
+            "max_distance" => max_distance = Some(value.as_f64().ok_or(Failure::InvalidArguments)?),
+            _ => return Err(Failure::InvalidArguments),
+        }
+    }
+    Ok((limit, max_distance))
 }
 
 /// Entrée `#{ name, filter_column, fields, writable }` de `describe()` — `filter_column` vaut
@@ -628,7 +775,8 @@ impl Handle {
     /// `describe()` : une entrée par ressource enregistrée dont `list_access` ≠ `Forbidden`,
     /// triées par nom (`entries` est un `BTreeMap`) ; `writable` est le droit d'écrire du
     /// principal d'après `rbac`, sans lire de ligne — une ressource non ouverte à l'écriture
-    /// (`register_read_only`) n'y est jamais inscriptible.
+    /// (`register_read_only`) n'y est jamais inscriptible. Sous `embedding`, `searchable` dit si
+    /// `register_search` a ouvert la recherche de la ressource (amendement 2026-11-29).
     async fn describe(&self) -> Result<Array, Failure> {
         let caller = Identity::new(self.db.clone()).resolve(&self.subject).await?;
         let account = user::Entity::find_by_id(caller.user_id)
@@ -642,7 +790,18 @@ impl Handle {
                     Some(writer) => writer.writable(&self.db, &account).await?,
                     None => false,
                 };
-                entries.push(describe_entry(name, entry.reader.ir(), writable));
+                #[cfg(feature = "embedding")]
+                let described = {
+                    let mut described = describe_entry(name, entry.reader.ir(), writable);
+                    if let Ok(mut map) = described.as_map_mut() {
+                        let _searchable =
+                            map.insert("searchable".into(), Dynamic::from(entry.search.is_some()));
+                    }
+                    described
+                };
+                #[cfg(not(feature = "embedding"))]
+                let described = describe_entry(name, entry.reader.ir(), writable);
+                entries.push(described);
             }
         }
         Ok(entries)
@@ -682,6 +841,42 @@ impl Handle {
             .ok_or_else(|| Failure::UnknownResource(resource.to_owned()))?;
         let id = i32::try_from(id).map_err(|_| Failure::log("get id out of the i32 range"))?;
         let value = entry.reader.get(&self.db, &principal, id).await?;
+        Ok(json_to_dynamic(value))
+    }
+
+    /// `search()` (amendement 2026-11-29, DSD `miryad-core/embedding` `FR-7`) : principal
+    /// reconstruit à chaque appel, ressource cherchée dans la partie recherche du registre
+    /// (absente du registre **ou sans recherche** : `unknown resource: <nom>`), options triées
+    /// avant toute délégation (`invalid arguments`), puis recherche déléguée à
+    /// `embedding::search` sur la base du service — mêmes politiques que REST et MCP, aucune
+    /// décision d'accès propre, aucun crédit d'écriture consommé.
+    #[cfg(feature = "embedding")]
+    async fn search(
+        &self,
+        resource: &str,
+        query: String,
+        options: Option<JsonValue>,
+    ) -> Result<Dynamic, Failure> {
+        let principal = self.resolve_principal().await?;
+        let slot = self
+            .registry
+            .entries
+            .get(resource)
+            .and_then(|entry| entry.search.as_ref())
+            .ok_or_else(|| Failure::UnknownResource(resource.to_owned()))?;
+        let (limit, max_distance) = search_options(options)?;
+        let value = slot
+            .searcher
+            .search(
+                &slot.service,
+                &principal,
+                SearchParams {
+                    query,
+                    limit,
+                    max_distance,
+                },
+            )
+            .await?;
         Ok(json_to_dynamic(value))
     }
 
@@ -772,8 +967,10 @@ fn drive<T>(future: impl Future<Output = Result<T, Failure>>) -> Result<T, Box<E
 /// Construit le module Rhai `resources` : `describe()`, `list(ressource, filtre)`,
 /// `list(ressource, filtre, page, par_page)`, `get(ressource, id)`, et les verbes d'écriture
 /// `create(ressource, corps)`, `update(ressource, id, corps)`, `delete(ressource, id)`
-/// (amendement lot 2). `scope = None` : session interactive, pas de journal ; `scope = Some` :
-/// step batch idempotent par `store/write_journal.sdd`.
+/// (amendement lot 2). Sous `embedding`, aussi `search(ressource, requête)` et
+/// `search(ressource, requête, options)` (amendement 2026-11-29). `scope = None` : session
+/// interactive, pas de journal ; `scope = Some` : step batch idempotent par
+/// `store/write_journal.sdd`.
 #[must_use]
 pub fn resources_module(
     registry: Arc<ResourceRegistry>,
@@ -834,6 +1031,8 @@ pub fn resources_module(
             drive(get_handle.get(resource.as_str(), id))
         },
     );
+    #[cfg(feature = "embedding")]
+    register_search_functions(&mut module, &handle);
     let create_handle = handle.clone();
     let _create = module.set_native_fn(
         "create",
@@ -862,6 +1061,36 @@ pub fn resources_module(
         },
     );
     module
+}
+
+/// Enregistre les deux arités de `search` sur le module (amendement 2026-11-29, DSD
+/// `miryad-core/embedding` `FR-7`) : `search(ressource, requête)` et
+/// `search(ressource, requête, #{ limit, max_distance })` — options converties en JSON, la forme
+/// non convertible étant refusée `invalid arguments` avant tout appel.
+#[cfg(feature = "embedding")]
+fn register_search_functions(module: &mut Module, handle: &Handle) {
+    let search_handle = handle.clone();
+    let _search_2 = module.set_native_fn(
+        "search",
+        move |resource: ImmutableString, query: ImmutableString| -> Result<Dynamic, Box<EvalAltResult>> {
+            drive(search_handle.search(resource.as_str(), query.to_string(), None))
+        },
+    );
+    let options_search_handle = handle.clone();
+    let _search_3 = module.set_native_fn(
+        "search",
+        move |resource: ImmutableString,
+              query: ImmutableString,
+              options: Map|
+              -> Result<Dynamic, Box<EvalAltResult>> {
+            match dynamic_to_json(&Dynamic::from(options)) {
+                Some(options) => {
+                    drive(options_search_handle.search(resource.as_str(), query.to_string(), Some(options)))
+                }
+                None => Err(Failure::InvalidArguments.into()),
+            }
+        },
+    );
 }
 
 #[cfg(test)]
@@ -1944,4 +2173,485 @@ mod tests {
 
     // ——— Lot 1, contrat amendé par `DEC-21` : le test « aucune écriture n'existe » est retiré —
     // les verbes d'écriture existent et sont verrouillés par les Scenario lot 2 ci-dessus.
+
+    // ——— Lot 3, case E16 (amendement 2026-11-29, DSD `miryad-core/embedding` `FR-7`, `DEC-9`) ———
+
+    /// Ressource `Public` vectorisable — fixture du `searchable = true` de `describe()` et du
+    /// refus d'option sans base réelle (Scenario « les refus de recherche sont fixes »).
+    #[cfg(feature = "embedding")]
+    mod public_embedded {
+        use super::*;
+        use crate::embedding::source::EmbeddableResource;
+
+        #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, DeriveEntityModel)]
+        #[sea_orm(table_name = "llm_public_embeddings")]
+        pub struct Model {
+            #[sea_orm(primary_key)]
+            pub id: i32,
+            pub title: String,
+        }
+
+        #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+        pub enum Relation {}
+
+        impl ActiveModelBehavior for ActiveModel {}
+
+        impl MiryadResource for Entity {
+            fn resource_name() -> &'static str {
+                "public_embedded"
+            }
+            fn read_policy() -> AccessPolicy {
+                AccessPolicy::Public
+            }
+            fn write_policy() -> AccessPolicy {
+                AccessPolicy::Public
+            }
+            fn owner_column() -> Option<Column> {
+                None
+            }
+        }
+
+        impl EmbeddableResource for Entity {
+            fn embedding_columns() -> Vec<Column> {
+                vec![Column::Title]
+            }
+        }
+    }
+
+    /// Ressource `AdminOnly` vectorisable — la seconde ressource du `Given` du Scenario
+    /// « les refus de recherche sont fixes » : ouverte à la recherche, interdite au non-admin.
+    #[cfg(feature = "embedding")]
+    mod admin_embedded {
+        use super::*;
+        use crate::embedding::source::EmbeddableResource;
+
+        #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, DeriveEntityModel)]
+        #[sea_orm(table_name = "llm_admin_embeddings")]
+        pub struct Model {
+            #[sea_orm(primary_key)]
+            pub id: i32,
+            pub title: String,
+        }
+
+        #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+        pub enum Relation {}
+
+        impl ActiveModelBehavior for ActiveModel {}
+
+        impl MiryadResource for Entity {
+            fn resource_name() -> &'static str {
+                "admin_embedded"
+            }
+            fn read_policy() -> AccessPolicy {
+                AccessPolicy::AdminOnly
+            }
+            fn write_policy() -> AccessPolicy {
+                AccessPolicy::AdminOnly
+            }
+            fn owner_column() -> Option<Column> {
+                None
+            }
+        }
+
+        impl EmbeddableResource for Entity {
+            fn embedding_columns() -> Vec<Column> {
+                vec![Column::Title]
+            }
+        }
+    }
+
+    // ——— Scenario : « les refus de recherche sont fixes » (partie sans banc) ———
+    // Les trois refus qui ne consultent aucune base d'embedding : ressource enregistrée sans
+    // recherche et ressource inconnue rendent `unknown resource: <nom>` ; l'option refusée
+    // (`offset`) rend `invalid arguments` avant toute délégation — le `MockDatabase` PostgreSQL
+    // du service reste intact, preuve que le refus ne lit rien. Le refus `forbidden` du même
+    // `Given` exige un `EmbeddingService` monté sur une base réelle (`EmbeddingService::new`
+    // refuse tout backend non-PostgreSQL et le contrôle d'accès délégué lit `users` et `rbac`) :
+    // il est verrouillé sur le banc, `les_refus_de_recherche_sont_fixes_banc_pg`.
+    #[tokio::test(flavor = "multi_thread")]
+    #[cfg(feature = "embedding")]
+    async fn les_refus_de_recherche_sont_fixes_sans_banc() {
+        use crate::embedding::config::EmbeddingService;
+        use sea_orm::DbBackend;
+        use sea_orm::MockDatabase;
+
+        let db = migrated_db().await;
+        create_entity_table(&db, public_res::Entity).await;
+        create_entity_table(&db, public_embedded::Entity).await;
+        create_entity_table(&db, admin_embedded::Entity).await;
+        crate::users::resolve_user(&db, "alice", None)
+            .await
+            .expect("le compte local d'alice");
+        let base = MockDatabase::new(DbBackend::Postgres);
+        let temoin = base.into_connection();
+        let service = EmbeddingService::new(temoin.clone())
+            .expect("la base PostgreSQL fictive se monte")
+            .register::<public_embedded::Entity>()
+            .expect("la table publique s'enregistre")
+            .register::<admin_embedded::Entity>()
+            .expect("la table admin s'enregistre");
+        let mut registry = ResourceRegistry::new();
+        registry
+            .register::<public_res::Entity>()
+            .register::<public_embedded::Entity>()
+            .register::<admin_embedded::Entity>()
+            .register_search::<public_embedded::Entity>(service.clone())
+            .register_search::<admin_embedded::Entity>(service);
+        let engine = engine(registry, db.clone(), "alice");
+
+        // Ressource enregistrée sans recherche : le verbe n'est pas exposé pour elle.
+        let message = error_text(engine.eval::<Dynamic>(r#"resources::search("public_res", "recherche")"#));
+        assert_eq!(message, "unknown resource: public_res");
+
+        // Ressource `AdminOnly` avec recherche, option inconnue : `invalid arguments` — le refus
+        // des options précède la délégation, donc la politique (et la base).
+        let message = error_text(
+            engine.eval::<Dynamic>(r#"resources::search("admin_embedded", "recherche", #{ offset: 1 })"#),
+        );
+        assert_eq!(message, "invalid arguments");
+
+        // Ressource absente du registre.
+        let message = error_text(engine.eval::<Dynamic>(r#"resources::search("n_existe_pas", "recherche")"#));
+        assert_eq!(message, "unknown resource: n_existe_pas");
+
+        assert!(
+            temoin.into_transaction_log().is_empty(),
+            "aucun de ces refus ne consulte la base d'embedding"
+        );
+
+        // `describe()` gagne `searchable` : vrai pour la ressource ouverte à la recherche, faux
+        // pour celle qui ne l'est pas ; la ressource `AdminOnly` n'apparaît pas pour un non-admin.
+        let described = engine
+            .eval::<Array>(r"resources::describe()")
+            .expect("describe réussit");
+        let searchable_of = |name: &str| -> Option<bool> {
+            described
+                .iter()
+                .map(|entry| as_map(entry.clone()))
+                .find(|entry| text(entry, "name") == name)
+                .map(|entry| boolean(&entry, "searchable"))
+        };
+        assert_eq!(
+            searchable_of("public_res"),
+            Some(false),
+            "une ressource sans recherche est rendue searchable = false"
+        );
+        assert_eq!(
+            searchable_of("public_embedded"),
+            Some(true),
+            "une ressource ouverte à la recherche est rendue searchable = true"
+        );
+        assert_eq!(
+            searchable_of("admin_embedded"),
+            None,
+            "la ressource `AdminOnly` n'apparaît pas pour un non-admin"
+        );
+    }
+
+    /// Tests exigeant PostgreSQL + pgvector : convention de `../../embedding/test_support.sdd`,
+    /// banc `MIRYAD_TEST_PG_URL=… cargo test --all-features -- --ignored banc_pg`.
+    #[cfg(feature = "embedding")]
+    mod banc_pg {
+        use super::*;
+        use crate::embedding::config::EmbeddingService;
+        use crate::embedding::migration::add_embedding_columns;
+        use crate::embedding::reconcile::reconcile;
+        use crate::embedding::search::SearchParams;
+        use crate::embedding::search::search;
+        use crate::embedding::test_support::ScriptedProvider;
+        use crate::embedding::test_support::pg_db;
+
+        /// Ressource `OwnerOnly` nommée `res`, vectorisable — fixture du Scenario « un agent
+        /// cherche sous les mêmes politiques » : table `res_rows(id, title, owner_id)`.
+        mod searched {
+            use super::*;
+            use crate::embedding::source::EmbeddableResource;
+
+            #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, DeriveEntityModel)]
+            #[sea_orm(table_name = "res_rows")]
+            pub struct Model {
+                #[sea_orm(primary_key)]
+                pub id: i32,
+                pub title: String,
+                pub owner_id: i32,
+            }
+
+            #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+            pub enum Relation {}
+
+            impl ActiveModelBehavior for ActiveModel {}
+
+            impl MiryadResource for Entity {
+                fn resource_name() -> &'static str {
+                    "res"
+                }
+                fn read_policy() -> AccessPolicy {
+                    AccessPolicy::OwnerOnly
+                }
+                fn write_policy() -> AccessPolicy {
+                    AccessPolicy::OwnerOnly
+                }
+                fn owner_column() -> Option<Column> {
+                    Some(Column::OwnerId)
+                }
+            }
+
+            impl EmbeddableResource for Entity {
+                fn embedding_columns() -> Vec<Column> {
+                    vec![Column::Title]
+                }
+            }
+        }
+
+        /// Principal d'agent comme le module en reconstruit un (parité de la référence directe
+        /// avec ce que `resources::search` délègue).
+        fn agent_principal(subject: &str) -> AuthPrincipal {
+            AuthPrincipal {
+                subject: subject.to_string(),
+                email: None,
+                preferred_username: None,
+                source: PrincipalSource::Agent,
+            }
+        }
+
+        /// Monte le banc de la ressource `res` : schéma neuf, table `OwnerOnly` vectorisée — la
+        /// clé est `GENERATED BY DEFAULT AS IDENTITY` car `rest::core::create` retire la PK du
+        /// corps (`create_ignore_la_pk_du_corps`) et que le contrôle de crédit écrit via le
+        /// module —, une ligne par compte, chaque insertion posant sa clé explicitement
+        /// (convention des bancs de `../../embedding/search.rs`) ; la plus proche du sujet est
+        /// celle d'autrui (`a autrui`, distance 0.05, contre 0.5 pour `a moi`) — service
+        /// vectorisé par `reconcile`, registre ouvert à la recherche par `register_search` et
+        /// moteur Rhai d'alice. Rend le service, l'identifiant
+        /// du compte d'alice, la clé de la ligne d'autrui et le moteur.
+        async fn monter_res() -> (EmbeddingService, i32, i32, rhai::Engine) {
+            let db = pg_db().await;
+            Migrator::up(&db, None)
+                .await
+                .expect("les tables de la crate se posent sur le banc");
+            db.execute_unprepared(
+                "CREATE TABLE res_rows (id integer GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, title text NOT NULL, owner_id integer NOT NULL)",
+            )
+            .await
+            .expect("la table de la ressource `res` se pose");
+            add_embedding_columns(&db, "res_rows", &["title"])
+                .await
+                .expect("les colonnes d'embedding se posent");
+            let script = ScriptedProvider::nouveau("m1", 3)
+                .avec_vecteur("recherche", vec![1.0, 0.0, 0.0])
+                .avec_vecteur("a moi", vec![1.0, 0.5, 0.0])
+                .avec_vecteur("a autrui", vec![1.0, 0.05, 0.0]);
+            let fournisseur: std::sync::Arc<dyn crate::embedding::provider::EmbeddingProvider> =
+                std::sync::Arc::new(script);
+            let alice = crate::users::resolve_user(&db, "alice", None)
+                .await
+                .expect("le compte local d'alice");
+            let bob = crate::users::resolve_user(&db, "bob", None)
+                .await
+                .expect("le compte local de bob");
+            searched::Entity::insert(searched::ActiveModel {
+                id: Set(1),
+                title: Set("a moi".to_string()),
+                owner_id: Set(alice.id),
+            })
+            .exec(&db)
+            .await
+            .expect("la ligne d'alice est insérée");
+            let ligne_autrui = searched::Entity::insert(searched::ActiveModel {
+                id: Set(2),
+                title: Set("a autrui".to_string()),
+                owner_id: Set(bob.id),
+            })
+            .exec(&db)
+            .await
+            .expect("la ligne de bob est insérée")
+            .last_insert_id;
+            // Piège PostgreSQL : une identité `GENERATED BY DEFAULT` ne consomme pas les clés
+            // posées explicitement ci-dessus — la suite serait encore à 1 et le `create` du
+            // contrôle de crédit (qui retire sa PK, `rest::core::create`) buterait sur la
+            // PRIMARY KEY en `conflict`. On la remonte au-delà des clés de fixture.
+            db.execute_unprepared("ALTER TABLE res_rows ALTER COLUMN id RESTART WITH 100")
+                .await
+                .expect("la suite d'identité est remontée au-delà des clés de fixture");
+            let service = EmbeddingService::new(db.clone())
+                .expect("la base PostgreSQL se monte")
+                .with_provider(fournisseur)
+                .expect("le fournisseur se monte")
+                .register::<searched::Entity>()
+                .expect("la table de `res` s'enregistre dans le service");
+            let rapport = reconcile(&service)
+                .await
+                .expect("la vectorisation des deux lignes réussit");
+            assert_eq!(rapport.embedded, 2, "les deux lignes sont vectorisées");
+            let mut registry = ResourceRegistry::new();
+            registry
+                .register::<searched::Entity>()
+                .register_search::<searched::Entity>(service.clone());
+            let engine = engine(registry, db.clone(), "alice");
+            (service, alice.id, ligne_autrui, engine)
+        }
+
+        /// Verrouille résultat par résultat la parité du script avec la référence directe :
+        /// mêmes lignes dans le même ordre, propriétaire appelant, même distance — ou `()` en
+        /// repli. Rend les clés rendues, dans l'ordre.
+        fn parite_items(
+            items: &[Dynamic],
+            direct: &crate::embedding::search::SearchResults<searched::Model>,
+            alice_id: i32,
+        ) -> Vec<i64> {
+            assert_eq!(
+                items.len(),
+                direct.items.len(),
+                "les mêmes lignes qu'`embedding::search`, ni plus ni moins"
+            );
+            let mut cles = Vec::with_capacity(items.len());
+            for (hit, direct_hit) in items.iter().zip(direct.items.iter()) {
+                let hit = as_map(hit.clone());
+                let item = as_map(hit.get("item").expect("la clé item").clone());
+                assert_eq!(
+                    integer(&item, "id"),
+                    i64::from(direct_hit.item.id),
+                    "dans l'ordre d'`embedding::search`"
+                );
+                assert_eq!(
+                    integer(&item, "owner_id"),
+                    i64::from(alice_id),
+                    "ses seules lignes : jamais celles d'autrui"
+                );
+                let distance = hit.get("distance").expect("la clé distance");
+                match direct_hit.distance {
+                    Some(attendu) => assert!(
+                        distance
+                            .clone()
+                            .as_float()
+                            .is_ok_and(|obtenu| (obtenu - attendu).abs() < 1e-9),
+                        "à la distance d'`embedding::search` : attendu {attendu}, rendu {distance:?}"
+                    ),
+                    None => assert!(
+                        distance.is_unit(),
+                        "en repli, `distance` vaut `()` : rendu {distance:?}"
+                    ),
+                }
+                cles.push(integer(&item, "id"));
+            }
+            cles
+        }
+
+        // ——— Scenario : « un agent cherche sous les mêmes politiques » ———
+        // Sur le banc : la ressource `OwnerOnly` `res`, ouverte à la recherche par
+        // `register_search`, porte des lignes de deux comptes dont la plus proche du sujet
+        // appartient à autrui. Le script `search("res", "…", #{limit: 5})` doit rendre les
+        // seules lignes de l'appelant, dans l'ordre et aux distances d'`embedding::search`
+        // direct sous le même principal, et ne consommer aucun crédit d'écriture.
+        #[tokio::test(flavor = "multi_thread")]
+        #[ignore = "exige PostgreSQL (MIRYAD_TEST_PG_URL)"]
+        async fn un_agent_cherche_sous_les_memes_policies_banc_pg() {
+            let (service, alice_id, ligne_autrui, engine) = monter_res().await;
+
+            // La référence : `embedding::search` direct sous le principal que le module
+            // reconstruirait — mêmes paramètres, même service.
+            let direct = search::<searched::Entity>(
+                &service,
+                &agent_principal("alice"),
+                SearchParams {
+                    query: "recherche".to_string(),
+                    limit: Some(5),
+                    max_distance: None,
+                },
+            )
+            .await
+            .expect("la recherche directe réussit");
+
+            let rendu = as_map(
+                engine
+                    .eval::<Dynamic>(r#"resources::search("res", "recherche", #{ limit: 5 })"#)
+                    .expect("le script de recherche réussit"),
+            );
+            let items = as_array(rendu.get("items").expect("la clé items"));
+            assert!(
+                !items.is_empty(),
+                "la recherche rend les lignes de l'appelant, pas une liste vide"
+            );
+            let cles = parite_items(&items, &direct, alice_id);
+            assert!(
+                !cles.contains(&i64::from(ligne_autrui)),
+                "jamais la ligne d'autrui, même la plus proche : {cles:?}"
+            );
+            assert_eq!(
+                boolean(&rendu, "degraded"),
+                direct.degraded,
+                "`degraded` est celui d'`embedding::search`"
+            );
+            assert_eq!(
+                integer(&rendu, "not_up_to_date"),
+                i64::try_from(direct.not_up_to_date).expect("le compte tient en i64"),
+                "`not_up_to_date` est celui d'`embedding::search`"
+            );
+
+            // Aucune recherche ne consomme de crédit d'écriture : après 101 recherches, la
+            // première écriture passe encore (`write limit reached` trahirait un crédit brûlé).
+            engine
+                .eval::<()>(r#"for n in 1..=101 { resources::search("res", "recherche") }"#)
+                .expect("cent une recherches réussissent");
+            let create_script =
+                format!("resources::create(\"res\", #{{ id: 0, title: \"tarte\", owner_id: {alice_id} }})");
+            let _created = engine.eval::<Dynamic>(&create_script).expect(
+                "la première écriture passe après 101 recherches : la recherche ne consomme \
+                 aucun crédit d'écriture",
+            );
+        }
+
+        // ——— Scenario : « les refus de recherche sont fixes » (partie `forbidden`, sur banc) ———
+        // Le refus `Forbidden` vient d'`embedding::search` lui-même (politique de lecture lue
+        // sous `rbac`) : il exige un service monté sur une base réelle — `EmbeddingService::new`
+        // refuse tout backend non-PostgreSQL. Les autres refus du même `Given` sont verrouillés
+        // par `les_refus_de_recherche_sont_fixes_sans_banc`.
+        #[tokio::test(flavor = "multi_thread")]
+        #[ignore = "exige PostgreSQL (MIRYAD_TEST_PG_URL)"]
+        async fn les_refus_de_recherche_sont_fixes_banc_pg() {
+            let db = pg_db().await;
+            Migrator::up(&db, None)
+                .await
+                .expect("les tables de la crate se posent sur le banc");
+            db.execute_unprepared(
+                "CREATE TABLE llm_admin_embeddings (id integer PRIMARY KEY, title text NOT NULL)",
+            )
+            .await
+            .expect("la table `AdminOnly` se pose");
+            add_embedding_columns(&db, "llm_admin_embeddings", &["title"])
+                .await
+                .expect("les colonnes d'embedding se posent");
+            let fournisseur = std::sync::Arc::new(
+                ScriptedProvider::nouveau("m1", 3).avec_vecteur("recherche", vec![1.0, 0.0, 0.0]),
+            );
+            crate::users::resolve_user(&db, "alice", None)
+                .await
+                .expect("le compte local d'alice");
+            admin_embedded::Entity::insert(admin_embedded::ActiveModel {
+                id: Set(1),
+                title: Set("sous administration".to_string()),
+            })
+            .exec(&db)
+            .await
+            .expect("la ligne admin est insérée");
+            let service = EmbeddingService::new(db.clone())
+                .expect("la base PostgreSQL se monte")
+                .with_provider(fournisseur)
+                .expect("le fournisseur se monte")
+                .register::<admin_embedded::Entity>()
+                .expect("la table admin s'enregistre");
+            let mut registry = ResourceRegistry::new();
+            registry
+                .register::<admin_embedded::Entity>()
+                .register_search::<admin_embedded::Entity>(service);
+            let engine = engine(registry, db, "alice");
+
+            let message =
+                error_text(engine.eval::<Dynamic>(r#"resources::search("admin_embedded", "recherche")"#));
+            assert_eq!(message, "forbidden", "l'`AdminOnly` refuse le non-admin");
+            assert!(
+                !message.contains("MRD-"),
+                "jamais de code MRD-* au script : {message}"
+            );
+        }
+    }
 }

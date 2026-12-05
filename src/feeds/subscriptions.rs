@@ -1375,9 +1375,9 @@ mod tests {
     // ── Scénarios PostgreSQL (`#[ignore]`, banc `MIRYAD_TEST_PG_URL`) ────────────────
     //
     // Patron des tests pg de la crate (`../events/migration.rs`, `../dashboards/migration.rs`) :
-    // schéma neuf `t_<16 hex>` par test via une connexion d'amorçage, pool dont le
-    // `search_path` est ce schéma, `Migrator::up` ensuite. Les messages d'échec ne
-    // contiennent jamais l'URL (elle porte un mot de passe).
+    // schéma neuf `t_<10 chiffres>_<8 hex>` par test via une connexion d'amorçage, pool dont le
+    // `search_path` est ce schéma **puis `public`**, `Migrator::up` ensuite. Les messages
+    // d'échec ne contiennent jamais l'URL (elle porte un mot de passe).
 
     /// Variable d'environnement portant l'URL PostgreSQL de test (jamais affichée).
     const PG_URL_VAR: &str = "MIRYAD_TEST_PG_URL";
@@ -1392,8 +1392,10 @@ mod tests {
         texte.replace(url, "<url>")
     }
 
-    /// Base neuve d'un test pg : schéma `t_<16 hex>` créé via une connexion d'amorçage,
-    /// pool dont le `search_path` est ce schéma.
+    /// Base neuve d'un test pg : schéma `t_<10 chiffres>_<8 hex>` créé via une connexion d'amorçage,
+    /// pool dont le `search_path` est ce schéma **puis `public`** (case V1,
+    /// `../vector_migration.sdd` : sans `public`, le type `vector` de l'extension `pgvector`
+    /// du banc est introuvable).
     async fn pg_schema_db() -> DatabaseConnection {
         let url = pg_url().expect("MIRYAD_TEST_PG_URL posée pour ce test");
         let amorcage = Database::connect(url.as_str()).await.unwrap_or_else(|err| {
@@ -1402,9 +1404,7 @@ mod tests {
                 scrub_url(&err.to_string(), &url)
             )
         });
-        let schema = format!("t_{:016x}", rand::random::<u64>());
-        amorcage
-            .execute_unprepared(&format!("CREATE SCHEMA \"{schema}\""))
+        let schema = crate::test_pg::fresh_schema(&amorcage)
             .await
             .unwrap_or_else(|err| {
                 panic!(
@@ -1419,7 +1419,7 @@ mod tests {
             )
         });
         let mut opts = ConnectOptions::new(url.clone());
-        opts.set_schema_search_path(schema);
+        opts.set_schema_search_path(format!("{schema},public"));
         Database::connect(opts).await.unwrap_or_else(|err| {
             panic!(
                 "pool sur le schéma de test impossible : {}",
@@ -1584,5 +1584,39 @@ mod tests {
                 .expect("les abonnés du flux se comptent");
             assert!(abonnes > 0, "aucun flux sans abonné ne subsiste");
         }
+    }
+
+    /// Scenario (case V1, `../vector_migration.sdd`) : le `search_path` posé par
+    /// `pg_schema_db` porte le schéma neuf **puis `public`** — sans ce `public`, le type
+    /// `vector` de l'extension `pgvector` (qui vit dans `public` sur le banc) serait
+    /// introuvable dès que la liste centrale des migrations portera des colonnes `vector`.
+    /// Banc : `MIRYAD_TEST_PG_URL=… cargo test --all-features -- --ignored`.
+    #[tokio::test]
+    #[ignore = "exige PostgreSQL (MIRYAD_TEST_PG_URL)"]
+    async fn le_search_path_de_test_resout_le_type_vector() {
+        let db = pg_schema_db().await;
+        let ligne = db
+            .query_one_raw(sea_orm::Statement::from_string(
+                db.get_database_backend(),
+                "SELECT current_schema() AS sch, (to_regtype('vector') IS NOT NULL)::text AS connu"
+                    .to_owned(),
+            ))
+            .await
+            .expect("la sonde de search_path réussit")
+            .expect("la sonde rend une ligne");
+        let schema: String = ligne
+            .try_get::<String>("", "sch")
+            .expect("current_schema() est une chaîne");
+        assert!(
+            schema.starts_with("t_"),
+            "le schéma courant est un schéma de test neuf : {schema}"
+        );
+        let connu: String = ligne
+            .try_get::<String>("", "connu")
+            .expect("la sonde to_regtype est une chaîne");
+        assert_eq!(
+            connu, "true",
+            "le type vector se résout dans le search_path : celui-ci doit porter public après le schéma de test"
+        );
     }
 }

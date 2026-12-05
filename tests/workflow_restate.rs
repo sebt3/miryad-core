@@ -2339,7 +2339,10 @@ async fn pg_schema_miryad_events(url: &str) -> sea_orm::DatabaseConnection {
     let amorçage = sea_orm::Database::connect(url)
         .await
         .unwrap_or_else(|err| panic!("connexion PostgreSQL impossible : {err}"));
-    let schema = format!("t_{:016x}", rand::random::<u64>());
+    let maintenant = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |duree| duree.as_secs());
+    let schema = format!("t_{maintenant:010}_{:08x}", rand::random::<u32>());
     amorçage
         .execute_unprepared(&format!("CREATE SCHEMA \"{schema}\""))
         .await

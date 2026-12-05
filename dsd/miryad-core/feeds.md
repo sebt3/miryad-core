@@ -6,7 +6,7 @@ Permettre à des utilisateurs de s'abonner à des flux Atom ou RSS (releases amo
 
 ## Scope and Non-goals
 
-- **Ouverte le 2026-11-24** (user instruction), arbitrages du 2026-11-27 inscrits, specs rédigées le même jour (`SpecDD Realization`) ; implémentée le 2026-11-29 (bancs PostgreSQL à jouer). Besoin de l'application `vanyline` : instrumenter les événements de release des composants amont.
+- **Ouverte le 2026-11-24** (user instruction), arbitrages du 2026-11-27 inscrits, specs rédigées le même jour (`SpecDD Realization`) ; implémentée le 2026-11-29 (ses trois scénarios PostgreSQL verts au banc le même jour). Besoin de l'application `vanyline` : instrumenter les événements de release des composants amont.
 - Couvre : le modèle de données (flux global, abonnements, entrées, état par utilisateur), la récupération sous garde-fous réseau, l'interrogation périodique, l'exposition REST/MCP, la rétention.
 - **Non-goal :** les modules amont `prometheus` et `loki` ; le module Rhai de lecture par URL de `lymaille` (`miryad-core/lymaille#DEC-34`), qui reste distinct (`DEC-7`) ; la livraison d'un événement « nouvelle entrée » à un consommateur, qui relève de `miryad-core/events`, `miryad-core/triggers` et `miryad-core/notifications` ; l'émission est portée ici (`FR-9`).
 
@@ -120,9 +120,10 @@ Permettre à des utilisateurs de s'abonner à des flux Atom ou RSS (releases amo
 
 - **DEC-8 - Identité d'entrée calculée par la crate, HTML assaini** (2026-11-27)
     - **Context:** `feed-rs` 3.0 remplit un identifiant absent par un condensé du lien et du titre, ou par un UUID aléatoire ; une entrée serait réinsérée à chaque lecture. Le contenu d'un flux est du HTML tiers.
-    - **Decision:** générateur d'identifiant neutralisé, identité de `FR-6` calculée par la crate ; résumé et contenu stockés sous forme de HTML sûr (feature `sanitize`).
-    - **Consequences:** dépendance `ammonia` ; un titre se rend comme texte.
-    - **Source:** user instruction, 2026-11-27 (approbation des specs) ; Observed in: `feed-rs` 3.0.0 `src/parser/mod.rs`, `generate_id`
+    - **Decision:** générateur d'identifiant neutralisé, identité de `FR-6` calculée par la crate ; résumé et contenu stockés sous forme de HTML sûr. La crate assainit elle-même (`ammonia`) tout HTML qu'elle garde, quoi que `feed-rs` ait fait (feature `sanitize`, toujours activée).
+    - **Alternatives:** s'en remettre au seul assainissement de `feed-rs`, en ne gardant que les types écrits exactement comme il les reconnaît (écarté le 2026-11-30 : la garantie dépendrait d'une règle interne de l'amont).
+    - **Consequences:** dépendance directe `ammonia`, à tenir sur la majeure qu'exige `feed-rs` ; un titre se rend comme texte. Les entrées stockées avant l'assainissement par la crate ne sont pas reprises par une migration.
+    - **Source:** user instruction, 2026-11-27 (approbation des specs) ; user instruction, 2026-11-30 (assainissement par la crate) ; Observed in: `feed-rs` 3.0.0 `src/parser/mod.rs`, `generate_id` ; Observed in: `feed-rs` 3.1.0 `src/model/mod.rs`, `Content::sanitize` (comparaison du type à la casse exacte, contournée par `type="TEXT/HTML"` en Atom, reproduit le 2026-11-30)
 
 - **DEC-9 - Un seul code pour toute récupération en échec** (2026-11-27)
     - **Decision:** adresse refusée, panne, statut, dépassement et document qui n'est pas un flux rendent la même erreur ; seule une URL mal formée a la sienne.
@@ -181,8 +182,9 @@ Permettre à des utilisateurs de s'abonner à des flux Atom ou RSS (releases amo
 
 - **OI-2:** **Chemin sans `workflow`** (boucle `tokio` partageant le corps idempotent du step) : retiré de la 0.5.0 par l'arbitrage du 2026-11-24. **TBD :** à construire, ou à ne jamais construire si aucun hôte sans `workflow` n'apparaît.
 - **OI-5:** **Rétention et volumétrie** (F6) : reportée après la 0.5.0 (`DEC-5`). **TBD :** règle sans réinsertion, plafond par flux, intervalle de récupération par flux.
-- **OI-6:** **Entrées sans vecteur utile :** longueur du contenu à vectoriser (résumé ou texte complet), voir `miryad-core/embedding#OI-1`. **TBD.**
+- **OI-6:** **Soldé le 2026-11-29 (user instruction)** : texte vectorisé d'une entrée et surfaces de recherche, `miryad-core/embedding#FR-8`, `DEC-12`.
 - **OI-8:** **Hôte IPv6 littéral** (revue du lot 2, 2026-11-29, reproduit avec `url` 2.5.8) : `host_str()` rend l'adresse entre crochets, qui n'est pas lue comme une adresse puis échoue à la résolution. Toute URL ou redirection IPv6 littérale est refusée et `allowed_cidrs` ne s'y applique pas, contre `SpecDD /src/feeds/fetch.sdd`. **Arbitré 2026-11-29 :** à corriger en tête du lot `embedding`.
-- **OI-9:** **Octet nul dans un flux** (revue du lot 2, 2026-11-29) : `feed-rs` 3.1.0 le rend tel quel (JSON Feed, Atom en octet brut) et l'analyse ne le retire pas. PostgreSQL doit le refuser (**ASSUMPTION**, non joué sur banc) ; le `DbErr` interrompt alors le cycle sans recul pour le flux fautif, repris à chaque fin de bail. **Arbitré 2026-11-29**, en tête du lot `embedding` : l'analyse retire les octets nuls **et** un `DbErr` de la transaction de succès espace le flux avant de remonter.
-- **OI-10:** **Retouches de specs arbitrées le 2026-11-29**, en tête du lot `embedding` : le test MCP des flux nettoie ou injecte les variables `MIRYAD_FEEDS_*` au lieu de compter sur les runners (`SpecDD /src/feeds/mcp.sdd`) ; le `Must` de comparaison des dates se lit « à la microseconde, les deux côtés tronqués » (`SpecDD /src/feeds/ingest.sdd`).
+- **OI-9:** **Octet nul dans un flux** (revue du lot 2, 2026-11-29) : `feed-rs` 3.1.0 le rend tel quel (JSON Feed, Atom en octet brut) et l'analyse ne le retire pas. PostgreSQL le refuse (`invalid byte sequence for encoding "UTF8": 0x00`, constaté sur 17.10 le 2026-11-29) ; le `DbErr` interrompt alors le cycle sans recul pour le flux fautif, repris à chaque fin de bail. **Arbitré 2026-11-29**, en tête du lot `embedding` : l'analyse retire les octets nuls **et** un `DbErr` de la transaction de succès espace le flux avant de remonter.
+- **OI-10:** **Retouches de specs arbitrées le 2026-11-29**, en tête du lot `embedding` : le test MCP des flux vérifie qu'aucune variable `MIRYAD_FEEDS_*` n'est posée et échoue en les nommant (effacer une variable est `unsafe`, l'injecter élargirait l'API ; précisé le même jour) (`SpecDD /src/feeds/mcp.sdd`) ; le `Must` de comparaison des dates se lit « à la microseconde, les deux côtés tronqués » (`SpecDD /src/feeds/ingest.sdd`).
 - **OI-11:** **`DbErr` porteur d'une URL :** une violation de contrainte peut faire remonter du texte SQL contenant une URL de flux ; le comportement est commun à toute la crate. **TBD :** masquage transverse.
+- **OI-12:** **Titres échappés** (constaté à la rédaction du lot 3, 2026-11-29, par lecture) : l'analyse échappe en HTML les titres `text/plain` alors qu'ils sont destinés à être affichés comme texte, et `&`, `<`, les guillemets s'affichent alors en entités. **Arbitré 2026-11-29 :** corrigé en tête du lot `embedding` avec `OI-9` (`SpecDD /src/feeds/parse.sdd`).

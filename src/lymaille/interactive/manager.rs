@@ -38,6 +38,10 @@ use ::lymaille::AgentStore as _;
 use ::lymaille::CancelHandle;
 use ::lymaille::ContextStore as _;
 use ::lymaille::ContextType;
+use ::lymaille::Event;
+use ::lymaille::EventKind;
+use ::lymaille::EventSink as _;
+use ::lymaille::Outcome;
 use ::lymaille::Redactor;
 use ::lymaille::SessionError;
 use ::lymaille::SessionFilter;
@@ -50,6 +54,7 @@ use ::lymaille::SessionSummary;
 use ::lymaille::ToolsetContext;
 use ::lymaille::ToolsetStore as _;
 use ::lymaille::TurnGate;
+use ::lymaille::TurnId;
 use ::lymaille::select_toolsets;
 
 use crate::lymaille::error::LymailleError;
@@ -80,6 +85,8 @@ const CATALOG_CONTEXT_TYPES_TABLE: &str = "miryad_lymaille_catalog_context_types
 /// Texte de `NotFound` des sessions : absent et invisible rendent le **même** texte, l'existence
 /// d'une session d'un autre n'est jamais révélée (`Must not` de `./manager.sdd`).
 const SESSION_NOT_FOUND: &str = "session not found";
+/// Réponse fixe du `TurnEnded` d'échec d'assemblage : le détail de l'erreur ne sort pas du serveur.
+const ASSEMBLY_FAILED_TEXT: &str = "session assembly failed";
 /// Texte de `NotFound` des contextes à l'ouverture — même indiscernabilité (absent ou invisible).
 const CONTEXT_NOT_FOUND: &str = "context not found";
 /// Texte de `Forbidden` d'un agent hors de l'ensemble autorisé du type (`MRD-LYMAILLE-002`,
@@ -412,6 +419,13 @@ impl SessionManager {
         entry.cancel_requested.store(false, Ordering::SeqCst);
         let kind = state.kind();
         let agent_id = state.agent().name().to_owned();
+        // Rang du tour tenté, comme le `TurnRunner` le numérote (dernier rang de signaux + 1) :
+        // il sert au `TurnEnded` d'échec d'assemblage (amendement du 2026-12-03, case A7).
+        let turn = state
+            .signals()
+            .keys()
+            .next_back()
+            .map_or(TurnId::new(1), |last| last.next());
         let inner = Arc::clone(&self.inner);
         let session = id.clone();
         // Le tour est une tâche **détachée** : ni la requête ni l'abonné SSE ne l'annulent ;
@@ -433,7 +447,18 @@ impl SessionManager {
             {
                 Ok(assembled) => assembled,
                 Err(error) => {
+                    // Le détail reste dans la trace serveur ; le client ne voit que le texte fixe.
                     tracing::warn!(error = %error, "lymaille manager: assembly failed, turn abandoned");
+                    let at = inner.deps.assemble.clock.now();
+                    inner.deps.assemble.hub.emit(Event::new(
+                        session.clone(),
+                        at,
+                        EventKind::TurnEnded {
+                            turn,
+                            outcome: Outcome::Failed,
+                            response: ASSEMBLY_FAILED_TEXT.to_owned(),
+                        },
+                    ));
                     return;
                 }
             };
@@ -1296,6 +1321,8 @@ mod tests {
                 hub: Arc::new(EventHub::new(None, 256)),
                 clock: Arc::new(SystemClock::new()),
                 host,
+                #[cfg(feature = "embedding")]
+                embedding: None,
                 inference,
                 mcp: Arc::new(NoMcp),
             },
@@ -1323,6 +1350,8 @@ mod tests {
                 hub: Arc::new(EventHub::new(None, 256)),
                 clock: Arc::new(SystemClock::new()),
                 host: None,
+                #[cfg(feature = "embedding")]
+                embedding: None,
                 inference,
                 mcp: Arc::new(NoMcp),
             },
@@ -1559,6 +1588,40 @@ mod tests {
         alice
     }
 
+    /// Insertion brute d'une définition privée, sans contrôle d'écriture (fixture de test, motif
+    /// de `./assemble.rs` : `put_agent` refuse un gabarit invalide).
+    async fn inserer_agent_brut(db: &DatabaseConnection, owner_id: i32, definition: &AgentDefinition) {
+        let value = serde_json::to_value(definition).expect("la définition se sérialise");
+        let kind = serde_json::to_value(definition.kind())
+            .expect("la nature se sérialise")
+            .as_str()
+            .expect("la nature est un texte")
+            .to_owned();
+        let mut insert = Query::insert();
+        insert
+            .into_table(Alias::new("miryad_lymaille_agents"))
+            .columns([
+                Alias::new("owner_id"),
+                Alias::new("agent_id"),
+                Alias::new("kind"),
+                Alias::new("profile"),
+                Alias::new("definition"),
+                Alias::new("created_at"),
+            ])
+            .values(vec![
+                Expr::val(owner_id),
+                Expr::val(definition.id().to_owned()),
+                Expr::val(kind),
+                Expr::val(definition.profile().unwrap_or_default().to_owned()),
+                Expr::val(value),
+                Expr::val(chrono::Utc::now()),
+            ])
+            .expect("les colonnes et valeurs de fixture correspondent");
+        db.execute(&insert)
+            .await
+            .expect("ligne d'agent insérée à la main");
+    }
+
     /// Draine les événements jusqu'à `TurnEnded` (ou 5 s) ; la liste des kinds reçus.
     async fn drain(sub: &mut Subscription) -> Vec<SessionEventKind> {
         let mut kinds = Vec::new();
@@ -1701,6 +1764,68 @@ mod tests {
             "le tour se termine par TurnEnded : {kinds:?}"
         );
         wait_state(&db, "alice", &handle.id, |etat| etat.contains("bonjour")).await;
+    }
+
+    /// Scenario « un échec d'assemblage termine le tour en échec visible » (amendement du
+    /// 2026-12-03, lot 6 case A7) : le gabarit de l'agent est invalide (ligne posée à la main,
+    /// `put_agent` le refuse). L'abonné reçoit `TurnEnded` `Failed` au texte fixe, sans détail
+    /// d'erreur, et un second envoi n'est pas refusé « turn active ».
+    #[tokio::test(flavor = "multi_thread")]
+    async fn un_echec_dassemblage_termine_le_tour_en_echec_visible() {
+        let db = test_db().await;
+        wire_catalog(&db).await;
+        let alice = compte(&db, "alice", false).await;
+        let gabarit = AgentDefinition::new(
+            "dev".to_owned(),
+            AgentKind::Work,
+            "Cluster {{context.params.inconnu}}".to_owned(),
+        )
+        .with_profile("qwen".to_owned());
+        inserer_agent_brut(&db, alice.user_id, &gabarit).await;
+        put_type(&db, "t", Some(SessionKind::Work), Some("dev"), &["dev"]).await;
+        inserer_contexte_prive(&db, alice.user_id, "c1", Some("t")).await;
+
+        let provider = Arc::new(ScriptedProvider::new(vec![Ok(final_text("jamais rendu"))]));
+        let manager = SessionManager::new(deps_with(
+            db.clone(),
+            Arc::new(ScriptFactory(Arc::clone(&provider))),
+            None,
+            Limits::default(),
+        ));
+        let handle = manager
+            .open("alice", "c1", None)
+            .await
+            .expect("l'ouverture n'assemble pas : la session s'ouvre");
+        let mut sub = manager
+            .subscribe("alice", &handle.id)
+            .await
+            .expect("l'abonnement de la proprietaire reussit");
+
+        for message in ["bonjour", "encore"] {
+            manager
+                .send("alice", &handle.id, message.to_owned(), None)
+                .await
+                .expect("le tour est lance et le tour suivant n'est pas refuse « turn active »");
+            let kinds = drain(&mut sub).await;
+            match kinds.last() {
+                Some(SessionEventKind::TurnEnded {
+                    turn,
+                    outcome: crate::lymaille::interactive::event::SessionOutcome::Failed,
+                    response,
+                }) => {
+                    assert_eq!(*turn, 1, "le rang du tour tente est 1 : {kinds:?}");
+                    assert_eq!(
+                        response, "session assembly failed",
+                        "la reponse est le texte fixe, sans detail d'erreur"
+                    );
+                }
+                autre => panic!("TurnEnded failed attendu en dernier : {autre:?} ({kinds:?})"),
+            }
+        }
+        assert!(
+            provider.requests().is_empty(),
+            "le fournisseur n'est jamais appele : l'assemblage a echoue"
+        );
     }
 
     /// Scenario « un second tour est refusé » : `Conflict("turn active")` pendant que le premier
@@ -3050,6 +3175,8 @@ mod tests {
                 hub,
                 clock: Arc::new(SystemClock::new()),
                 host: None,
+                #[cfg(feature = "embedding")]
+                embedding: None,
                 inference,
                 mcp: Arc::new(NoMcp),
             },

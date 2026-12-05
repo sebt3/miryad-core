@@ -14,12 +14,25 @@ Owns:
 
 References:
   /dsd/miryad-core/lymaille.md — `FR-4`, `FR-9`, `FR-11`, `DEC-2`, `DEC-16`, `DEC-20`, `DEC-24`, `AC-8`, `AC-12`
+  ../natives.sdd — `memory_modules`, `register_modules`, `SessionSkills`, `MEMORY_MODULE_NAMES`
   ../identity.sdd — `Identity`, `check_grants` ; ../mcp_access.sdd — `server_for`, `build_auth` ; ../resource_module.sdd — `resources_module`
   ../store/mod.sdd (`LymailleStores`), ../store/draft.sdd, ../store/session_index.sdd ; ./hub.sdd (le `EventSink`) ; ./activation.sdd
   ../../workflow/subagent_step.sdd — `InferenceFactory`, montage du moteur batch (même `ScratchpadEngine::builder`)
   `lymaille::{ScratchpadEngine, EngineBuilder, assemble, TurnRunner, TurnConfig, config_registration, ConfigStores, ConfigEnv, InspectionSlot}`
 
 Must:
+  **Amendement du 2026-12-03 (lot 7, DSD `memoire-semantique`)**, sous `embedding` : `AssembleDeps` gagne `pub embedding: Option<EmbeddingService>` (rupture du littéral, notée au CHANGELOG) ; il est passé à `MemoryEnv` et à `SessionSkills::into_tool` (../natives.sdd ou ../lymaille/natives.sdd).
+  **Amendement du 2026-12-03 (lot 6 « assemblage », DSD `lymaille` `OI-17`, `OI-18`)** :
+    (a) prompt système : le `SegmentContext` porte `redactor.redact(render_prompt(gabarit de la définition, contexte résolu, session_meta))`, où
+      `session_meta` vient de `SessionSkills::session_meta(identifiant de l'agent, state.created_at())` (../natives.sdd) et le `redactor` est
+      celui de la session (clé du fournisseur, jeton). Rendu à chaque assemblage, ouverture et reprise ; déterministe pour une session donnée.
+      Un échec du rendu (variable absente, gabarit illisible) fait échouer l'assemblage par `LymailleError::InvalidDefinition("system prompt
+      template invalid")`, texte **fixe** : le message de `lymaille` (qui, pour une erreur de syntaxe de Handlebars, cite jusqu'à sept lignes du
+      gabarit — relevé à la case A2, 2026-12-03) part seulement dans un `tracing::warn!` côté serveur, avec l'identifiant de l'agent ; jamais une
+      valeur du contexte.
+    (b) compaction : la stratégie est `DefaultStrategy::new(ProviderSummarizer::new(fournisseur de la session, profil de la session),
+      profil.replay())` ; `NoSummarizer` disparaît. Le fournisseur est celui des tours (`DynProvider`, rendu `Clone`).
+  **Amendement du 2026-12-03 (DSD `scripts-hote#DEC-7`)** — étape 5 : les modules d'hôte sont montés avec `HostCall::new(subject).with_session(deps.hub.host_session(session))` : toute session assemblée ici (web ou pont Matrix) donne aux fonctions d'hôte l'émetteur de **sa** session.
   `pub async fn assemble_session(deps: &AssembleDeps, caller: &CallerPrincipal, kind: SessionKind, agent_id: &str, session: &SessionId, token:
     Option<Zeroizing<String>>) -> Result<AssembledSession, LymailleError>` où `AssembledSession` porte le `TurnRunner` prêt, le `CancelHandle` racine
     et les avis de provenance :
@@ -42,13 +55,31 @@ Must:
     (`SharedHost`) ; les stores `Sea*` sont dérivés de la connexion et du `subject` à l'assemblage, non portés par la structure.
   Le jeton `forward` n'est transmis qu'à `mount_role` (donc à `build_auth`, ./../mcp_mount.sdd) et n'est conservé que dans le `SeaMcpAuth` du tour ; il disparaît avec le tour.
   Compiler sous `#[cfg(feature = "lymaille")]`.
+  **Amendement du 2026-12-01 (DSD `miryad-core/memoire-semantique`, `FR-1`, `FR-2`, `FR-8`)** — mémoire, outil `skill` et `session_context()` :
+    (a) étape 4 ter : `taken` porte en plus `natives::MEMORY_MODULE_NAMES` — un rôle MCP nommé `memory_session` ou `memory_user` est refusé comme
+      tout nom déjà pris, avant tout montage ;
+    (b) fin d'étape 5 : `SessionSkills::collect(toolsets, présentation, contexte résolu)` (../natives.sdd), lu **avant** que la présentation ne soit
+      donnée au moteur. Depuis `lymaille` 0.5.0 (`sebt3/lymaille#24`), un toolset portant un skill nommé `rhai-pad` tombe à l'assemblage
+      (`failures()`, raison `a skill name is reserved`) et donne l'avis « toolset omitted » habituel : il n'est pas présenté, `collect` ne le voit pas ;
+    (c) fin d'étape 5 : le moteur reçoit les modules de `memory_modules(nature d'agent, env)` par `register_modules`, et
+      `session_context_registration(contexte résolu, redactor)`, le `redactor` étant celui de la session (secrets du provider et du jeton). La nature
+      d'agent est celle de la **session** : `Work` → `Work`, `Config` → `Config`, toute autre → `Sub` (la plus restreinte) ; la session `Config`
+      reçoit donc la mémoire utilisateur en écriture, les autres en lecture seule ;
+    (d) étape 6 : une fois l'état connu, `into_tool(identifiant de l'agent, state.created_at(), limites, redactor de la session)` construit l'outil
+      `skill` ; les définitions d'outils du segment sont `rhai_pad_definition()` puis la définition de cet outil ; l'outil est enregistré sur le
+      `TurnRunner` par `with_native_tool` (refus → l'erreur de session habituelle).
+  Session reprise (`lymaille` 0.5.0, `sebt3/lymaille#23`) : le gestionnaire reprend la session à chaque tour ; `TurnRunner::new` ouvre un segment
+    `Restore` quand le prompt ou les définitions d'outils fournis diffèrent du dernier segment persisté, et la requête porte alors les courants. Une
+    session ouverte avant cet amendement se voit donc annoncer `skill` dès sa reprise. Le prompt et les définitions d'outils doivent être
+    **déterministes** d'un tour à l'autre (définitions dans l'ordre fixe `rhai_pad` puis `skill`, aucune valeur dépendant de l'instant) : sinon un
+    segment s'ajoute à chaque tour.
 
 Must not:
   Monter un client MCP pour une session `Config` ; accorder un module que `check_grants` refuse ; utiliser un brouillon comme version active ;
     lire un contexte d'un autre utilisateur ; garder le jeton hors du tour ; inclure un prompt, un secret ou une URL dans une erreur.
 
 Depends on:
-  ../identity.rs, ../host_module.rs, ../mcp_access.rs, ../mcp_mount.rs, ../resource_module.rs, ../store/*.rs, ./hub.rs, ../secret.rs, @zeroize, `lymaille`
+  ../natives.rs, ../identity.rs, ../host_module.rs, ../mcp_access.rs, ../mcp_mount.rs, ../resource_module.rs, ../store/*.rs, ./hub.rs, ../secret.rs, @zeroize, `lymaille`
 
 Exposes:
   `assemble_session`, `AssembleDeps`, `AssembledSession`
@@ -72,6 +103,18 @@ Tasks:
     Ratifié 2026-11-11 : les lignes `host_modules: Arc::new(HostModules::new())` ajoutées aux littéraux `#[cfg(test)]` de ./manager.rs, ../http/sse.rs, ../http/routes.rs et ../chat/bridge.rs (hors `Owns`, aucune assertion touchée) sont acceptées.
   [x] Amendement du 2026-11-11 (consolidation de `ADMIN_ONLY_MODULES`) : retirer la déclaration locale de ./assemble.rs, importer `identity::ADMIN_ONLY_MODULES` ; `assemble_with` garde sa liste en paramètre ; tests verts.
     Validé 2026-11-11 (batterie ciblée `lymaille` et `workflow,lymaille` verte).
+  [x] Lot 5, case H2 (contexte d'hôte, DSD `scripts-hote#FR-8`, `AC-7`) : test d'abord (`Scenario` « une fonction d'hôte d'une session
+    publie dans son flux SSE »), puis la session fournie au montage des modules d'hôte dans ./assemble.rs. Après ../host_module.sdd (H1).
+    Validé le 2026-12-03 (validator PASS : étape 5 montée avec HostCall::new(caller.subject).with_session(deps.hub.host_session(session)), session = paramètre de assemble_session, suivi jusqu'à manager.rs au tour et à la reprise (open n'assemble pas ; build_capabilities avant restore, indépendant de l'état) ; subject = appelant vérifié par readable ; pont Matrix : collecte ne garde que TurnEnded, host ignoré sans erreur ; test une_fonction_dhote_dune_session_publie_dans_son_flux (par un toolset qui dépend de `ui`, DEC-32) asserte le host ui.navigate sur la première session et l'absence sur la seconde ; mutation session fixe rouge ; batterie complète verte.)
+  [x] Lot 6, case A2 (prompt rendu, DSD `lymaille` `OI-17`) : tests d'abord (`Scenario` « le prompt système est rendu et masqué », « une variable
+    absente du gabarit refuse l'ouverture », « une reprise sans changement n'ouvre aucun segment »), puis le point (a) dans ./assemble.rs. Après
+    ../natives.sdd (A1).
+    Validé le 2026-12-03 (validator PASS : SegmentContext porte redact(render_prompt(gabarit, contexte de la portée, session_meta(definition.id(), state.created_at()))), redactor de session, rendu à chaque assemblage (ouverture et reprise) ; échec → InvalidDefinition("system prompt template invalid") fixe, warn! avec l'agent et le message de lymaille seulement ; 4 tests ; mutations agent différent, redactor vide, début = horloge, erreur dynamique, rendu non masqué et contexte vide toutes rouges ; batterie de case verte. Effets de bord relevés : aucun contrôle du gabarit à l'écriture d'un agent ; `open` n'assemble pas, un échec d'assemblage au premier tour n'est que tracé.)
+  [x] Lot 6, case A3 (compaction, DSD `lymaille` `OI-18`) : test d'abord (`Scenario` « une session au seuil de contexte compacte et continue »),
+    puis le point (b) dans ./assemble.rs. Après A2.
+    Validé le 2026-12-03 (validator PASS : strategie_de_session = DefaultStrategy::new(ProviderSummarizer::new(fournisseur des tours, resolved.profile), profile.replay()), NoSummarizer retiré, DynProvider Clone ; tests une_session_au_seuil_de_contexte_compacte_et_continue (résumé par le fournisseur et le profil de la session — assertion du profil ajoutée par le développeur principal après la validation, portant la transcription, historique repartant du résumé, bornes [Start, Compaction], tour Valid) et le_raisonnement_rejoue_entre_dans_le_resume ; mutations résumeur en échec et ReplayMode::None rouges ; batterie de case verte. Effets de bord amont relevés : un échec du résumé termine le tour en Failed sans trace ni reprise sur Transient (TurnRunner::compact), la requête de résumé n'est pas comptée dans TokenUsage.)
+  [x] Lot 7, case S7 (avec ../../workflow/subagent_step.sdd) : test d'abord (une session et un sous-agent montés avec un service cherchent une Memory écrite dans la même session, sous le banc PostgreSQL), puis le champ et son passage dans ./assemble.rs et ../../workflow/subagent_step.rs. Après ../natives.sdd (S6).
+    Validé le 2026-12-04 (validator, Claude Sonnet) : champ embedding de AssembleDeps et SubagentDeps (None par défaut, ajout mécanique dans les constructeurs existants) passé à MemoryEnv et à into_tool ; session et sous-agent retrouvent sous PG la Memory écrite dans la même session et cherchent un skill par le sens ; mutations champ non transmis à MemoryEnv et à into_tool (assemble, subagent_step) rouges ; signature privée de skill_tool_de_session changée (deps, state) pour la largeur rustfmt, comportement identique ; batterie de case et banc workflow:: verts ; banc lymaille:: rouge sur 4 tests déjà en échec avant le lot 7 (json = jsonb de l'activation depuis ff4177e, test hub mono-connexion), corrigés par des cases distinctes du lot 7.
 
   [x] Amendement du 2026-11-11 (étape 4 ter, arbitrage du développeur principal : « oui, tâche 1 ») : test d'abord (`Scenario` « un rôle du nom d'un module d'hôte monté est refusé »), puis ./assemble.rs ; ne passe à `[x]` qu'avec le `validator` en vert.
     Validé 2026-11-12 (validator PASS : `taken` = modules de base + intersection définition ∩ registre (exactement ce que l'étape 5 monte, parité avec ./script_runner.rs vérifiée), garde avant tout montage, collision fatale même pour un rôle optionnel ; test `un_role_du_nom_dun_module_hote_monte_est_refuse` (rouge d'abord prouvé), batteries ciblées `lymaille` et `workflow,lymaille` vertes, clippy `-D warnings` et `fmt` verts ; le `[?]` ligne 69 n'est pas aggravé).
@@ -110,6 +153,22 @@ Tasks:
 
   [ ] Scenarios d'omission (arbitré le 2026-11-23, DSD `lymaille` `DEC-32`) : tests d'abord — (1) extraire le volet admin de `un_module_hote_reserve_refuse_assemblage` en un test distinct `un_toolset_a_dependance_absente_est_omis_en_avis_pour_un_admin` (même fixtures `G_fantome`, mêmes assertions, le test d'origine garde le refus et le montage) ; (2) écrire `un_toolset_a_dependance_absente_est_omis_en_avis_pour_un_non_admin` : non-admin dont le contexte liste `G_fantome` (dépendance `fantome` absente du registre, non réservée) → l'assemblage **réussit**, `notices` nomme `G_fantome`, aucun `Forbidden`, le toolset n'est pas présenté. Si (2) échoue (le code refuse en fait), **STOP et question** : la spec se trompe ou le code a une asymétrie. Puis, si besoin, ./assemble.rs. Fichier : ./assemble.rs (`mod tests` d'abord).
   [ ] Modules amont `prometheus`, `loki` et `feeds` (arbitré le 2026-11-23, DSD `lymaille` `DEC-34`) : `AssembleDeps` gagne un champ `pub upstream: Arc<UpstreamModules>` (`Default` : aucun client) ; `build_capabilities` enregistre dans cet ordre `Capabilities::compiled()`, **`upstream.apply(…)`**, `resources`, puis les modules d'hôte (voir le `Must` de ./../upstream.sdd) ; `gather_capabilities` augmente la liste réservée de `check_grants` de `upstream.reserved_names()` (en plus de `ADMIN_ONLY_MODULES` et de `HostModules::admin_only_names()`). Tests d'abord : les trois `Scenario` « modules amont » ci-dessous (clients de test, aucune connexion), puis ./assemble.rs. Après ./../upstream.sdd. Fichier : ./assemble.rs ; les littéraux `AssembleDeps { … }` de tests de ./manager.rs, ./../chat/bridge.rs, ./../http/routes.rs et ./../http/sse.rs (relevés par `grep -rn 'AssembleDeps {' src tests`) gagnent `upstream: Arc::default()` — mécanique, **une tâche littéraux dans chacune de ces quatre specs** (même modèle que celle de ./../../workflow/client.sdd pour `on_failure`), à créer à l'exécution si leur spec n'a pas de `Can modify` sur ces lignes — **branche `feat/upstream`, un seul commit vert à la fin**.
+  [x] Lot 4, case M4 : mémoire dans les sessions interactives — tests d'abord (`Scenario` « la mémoire utilisateur passe d'une session Config à une
+    session de travail », « la mémoire de session reste dans sa session », « un rôle au nom d'un module de mémoire est refusé »), puis les points (a)
+    et (c, mémoire) de l'amendement du 2026-12-01 dans ./assemble.rs. Après ../natives.sdd (M1).
+    Validé le 2026-12-02 (validator PASS : fmt, test + clippy complet/defaut/vanyline --all-targets, clippy lymaille seule verts (2162 tests complet après compléments) ; trois Scenario assertés au Then ; portée utilisateur = subject de l'appelant (stores de resolve_inference) ; compléments demandés à la validation : `MemoryChanged` reçu par le hub de la session sans le corps, et relecture d'une Memory de session après réassemblage réel sur le même `SessionId` ; mutations Work→Config, Config→Work, session fixe, subject constant, taken sans MEMORY_MODULE_NAMES, sink NullSink et SessionId neuf au réassemblage toutes rouges ; nature inconnue→Work non observable (même mémoire pour Work et Sub dans lymaille 0.5.1), accepté ; quatre #[allow(dead_code)] retirés de ../natives.rs).
+  [x] Lot 4, case M5 : outil `skill` et `session_context()` — tests d'abord (`Scenario` « l'outil skill est annoncé et lit un skill », « un skill
+    réservé est écarté avec un avis », « session_context() rend le contexte masqué », « une session reprise répond à skill »), puis les points (b),
+    (c, `session_context()`) et (d) dans ./assemble.rs. Les assertions existantes sur la liste des outils annoncés suivent. Après ../natives.sdd (M2)
+    et M4.
+    Validé le 2026-12-02 (validator PASS après un FAIL corrigé : fmt, test + clippy complet (2221/0) et vanyline (2162/0) --all-targets, clippy lymaille seule verts ; quatre Scenario assertés au Then, second tour de reprise sur réassemblage réel (ManualClock +60 s) ; compléments `le_skill_masque_la_cle_du_provider` (appel direct de `skill_tool_de_session`, le masquage du tour couvrant déjà le résultat d'outil, lymaille 0.5.1 turn.rs:1186) et `le_skill_donne_le_debut_de_session_apres_reprise` ; mutations prompt instable à la reprise, redactor par défaut sur session_context et sur skill_tool_de_session, started_at = instant courant, collect hors présentation, with_native_tool retiré toutes rouges ; contournement de `skill_tool_de_session` au site d'appel non observable (le tour masque avec le même redactor), accepté avec un commentaire de garde ; quatre #[allow(dead_code)] retirés de ../natives.rs ; ../script_runner.rs hors périmètre, ../../workflow/subagent_step.rs laissé à M7).
+  [x] Lot 4, case M0c — liaisons de rôles lues par l'API (`lymaille` 0.5.0, `sebt3/lymaille#27`) : `toolset_context_roles` de ./assemble.rs rend
+    `ToolsetContext::role_references()` en `BTreeMap`, sans passer par la forme sérialisée ; même signature, mêmes appelants. Dans le même
+    changement, `context_roles` de ../../workflow/subagent_step.rs (sa copie, ../../workflow/subagent_step.sdd) devient un appel à
+    `toolset_context_roles` ou à `role_references()`. Test d'abord : un contexte à deux rôles rend les deux couples, y compris après un
+    aller-retour JSON. Après M0a.
+    Validé le 2026-12-02 (validator PASS : fmt OK ; test --all-features 2147/0 ; clippy --all-features --all-targets, clippy lymaille seule et vanyline (test 2097/0 + clippy --all-targets) à zéro warning ; mutations `take(1)` sur `toolset_context_roles` (2 rouges) et `Vec::new()` sur `context_roles` (9 rouges) détectées ; comportement identique à l'ancienne lecture JSON (même tri, aucun filtrage possible)).
+
 Done when:
   Les `Scenario` sont verts sous `lymaille` ; la spec est relue et approuvée avant ./assemble.rs.
 
@@ -212,3 +271,67 @@ Scenario: un module d'hôte du nom d'un module amont échoue fermé (2026-11-23,
   Given `with_prometheus(client, …)` et un `HostModule` de l'hôte enregistré sous le nom `prometheus`
   When `assemble_session` est appelé
   Then l'assemblage échoue en « host module name invalid or taken: prometheus » — le module amont n'est pas remplacé en silence
+
+Scenario: la mémoire utilisateur passe d'une session Config à une session de travail
+  Given une session `Config` d'`alice` dont le script crée la Memory utilisateur `m`, puis une session `Work` d'`alice` et une de `bob`
+  When chacune lit `m` et tente d'écrire en mémoire utilisateur
+  Then `alice` lit `m` en `Work` et son écriture y échoue ; `bob` ne la voit pas
+
+Scenario: la mémoire de session reste dans sa session
+  Given une session `Work` qui crée la Memory de session `n`
+  When elle la relit au tour suivant, puis une autre session du même utilisateur liste sa mémoire de session
+  Then la première la relit ; la seconde liste vide
+
+Scenario: un rôle au nom d'un module de mémoire est refusé
+  Given un toolset actif qui requiert un rôle MCP `memory_user` lié à un serveur valide
+  When la session s'ouvre
+  Then l'ouverture échoue comme pour un nom déjà pris, sans montage de connecteur
+
+Scenario: l'outil skill est annoncé et lit un skill
+  Given un contexte dont le toolset actif porte le skill `deploy`, et un `ScriptedProvider` qui appelle `skill` sans argument puis avec `deploy`
+  When un tour est joué
+  Then la requête annonce `rhai_pad` puis `skill` ; les résultats d'outil portent la liste (avec `deploy`) puis le corps rendu du skill
+
+Scenario: un skill réservé est écarté avec un avis
+  Given un toolset actif, enregistré avant la règle, portant un skill nommé `rhai-pad`, et un second toolset actif sain
+  When la session s'ouvre et `skill` lit `rhai-pad`
+  Then les avis portent « toolset omitted » pour le premier, avec la raison `a skill name is reserved` ; le second est présenté ; le texte rendu
+    est celui du skill intégré
+
+Scenario: session_context() rend le contexte masqué
+  Given un contexte lié portant un paramètre `cluster` et un paramètre dont la valeur est la clé du provider
+  When un script appelle `session_context()`
+  Then `params.cluster` a sa valeur, la clé n'apparaît pas
+
+Scenario: une session reprise répond à skill
+  Given une session persistée dont le segment n'annonce que `rhai_pad`
+  When elle est rouverte et le modèle appelle `skill`
+  Then la requête annonce `rhai_pad` puis `skill`, l'état gagne un segment `Restore`, et l'outil répond la liste des skills, jamais « unknown tool » ;
+    un second tour n'ajoute aucun segment
+
+Scenario: une fonction d'hôte d'une session publie dans son flux SSE
+  Given un registre d'hôte portant un module `ui` dont `navigate(to)` émet `ui.navigate` sur sa session, et deux sessions `Work` d'`alice` abonnées au hub
+  When un tour de la première session exécute, par `rhai_pad`, la fonction d'un toolset qui dépend de `ui` et relaie `navigate` (un module brut n'est
+    jamais présenté au LLM, DSD `miryad-core/lymaille#DEC-32`)
+  Then l'abonné de la première session reçoit l'événement `host` `ui.navigate` avec `{"to": "/projets"}` (ou la forme que le module construit), la seconde rien
+
+Scenario: le prompt système est rendu et masqué
+  Given un agent dont le prompt est `Cluster {{context.params.cluster}}, agent {{session.agent_id}}, clé {{context.params.cle}}`, un contexte où `cluster` vaut `prod-1` et `cle` la valeur de la clé du fournisseur
+  When un tour est joué
+  Then la requête porte `Cluster prod-1, agent <id de l'agent>` et jamais la clé ; aucun `{{` n'y figure
+
+Scenario: une variable absente du gabarit refuse l'ouverture
+  Given un agent dont le prompt cite `{{context.params.inconnu}}`
+  When la session est assemblée
+  Then l'erreur est exactement `InvalidDefinition("system prompt template invalid")`, et aucun tour n'est joué ; un gabarit à la syntaxe invalide
+    (`{{#if}}` non fermé) donne la même erreur, sans aucune ligne du gabarit
+
+Scenario: une reprise sans changement n'ouvre aucun segment
+  Given une session au prompt rendu, jouée puis reprise deux fois sans changement de définition ni de contexte
+  When chaque reprise joue un tour
+  Then l'état n'a toujours qu'un segment
+
+Scenario: une session au seuil de contexte compacte et continue
+  Given un profil au budget de contexte réduit, et un fournisseur scripté qui rend un résumé à la demande de compaction puis une réponse
+  When un tour dépasse le seuil
+  Then la compaction a lieu par le fournisseur de la session (la requête de résumé porte la transcription), l'historique repart du résumé, et le tour est `Valid` au lieu d'échouer

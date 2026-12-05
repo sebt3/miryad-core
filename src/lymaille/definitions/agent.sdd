@@ -18,6 +18,7 @@ References:
   ../../workflow/definition.sdd — précédent d'une entité à hooks de validation
 
 Must:
+  **Amendement du 2026-12-03 (lot 6, case A6 ; DSD `lymaille` `OI-17`)** : à l'écriture (création et mise à jour), le prompt de la définition est contrôlé comme gabarit par `lymaille::check_template("system prompt", prompt)` (syntaxe seulement : une variable inconnue ne se détecte qu'au rendu, le contexte dépendant de la session) ; un refus rend la `HookError` « invalid agent: system prompt template invalid », texte fixe, sans ligne du gabarit.
   `Entity`/`Model`/`ActiveModel` via `DeriveEntityModel`, `#[sea_orm(table_name = "miryad_lymaille_catalog_agents")]`, `Model` : `id: i32`
     (`primary_key`), `agent_id: String`, `kind: String`, `profile: String`, `definition: serde_json::Value`
     (colonne `Json`), `created_at: DateTimeUtc`. Mêmes noms que la migration ./../migration.sdd.
@@ -61,6 +62,8 @@ Exposes:
 Tasks:
   [x] Tests d'abord (hooks purs sur des `ActiveModel` construits en test, politiques), puis ./agent.rs. Validé
     2026-11-02 (validator PASS, batterie ciblée).
+  [x] Lot 6, case A6 (contrôle du gabarit à l'écriture, arbitré le 2026-12-03) : test d'abord (`Scenario` « un prompt au gabarit invalide est refusé à l'écriture », « un agent au prompt invalide déjà en base se corrige »), puis le contrôle dans le hook ; les deux fichiers de définitions d'agents (catalogue et privé) dans la même case.
+    Validé le 2026-12-03 (validator PASS après un FAIL corrigé : fmt, test --all-features 2262/0/111, clippy --all-features --all-targets et --features lymaille verts ; mutations contrôle neutralisé, contrôle limité à la création, cause recopiée dans le message rouges ; tous les chemins d'écriture (REST, MCP, Rhai `resources`, `ensure_agent`, `SeaAgentStore::put_agent`) passent par le contrôle ; verrou `un_agent_au_prompt_invalide_deja_en_base_se_corrige` vert).
 
   [x] Amendement du 2026-11-11 (hooks asynchrones, DSD `hooks-async` `DEC-2` à `DEC-6`, réécriture totale `DEC-4`) : les hooks de ./agent.rs passent à la signature asynchrone (`db` ignoré : la validation reste pure, aucune lecture en base ajoutée par cette tâche) ; les tests `before_*` du fichier passent à `.await` avec une connexion simulée, assertions inchangées. Le contrôle à la sauvegarde que la connexion rend possible (DSD `hooks-async` `FR-3`) n'est **pas** dans cette tâche : il fera l'objet d'un amendement de spec distinct. Dépend de /src/resource.sdd (même amendement).
     Validé 2026-11-11 (cycle hooks-async : batterie ciblée 6 combinaisons tests+clippy `-D warnings` + fmt, verte).
@@ -130,3 +133,13 @@ Scenario: une définition sans profil donne une colonne profile vide
   Given une définition `G_triage` de nature `sub` sans profil explicite, avec une colonne `profile` fausse dans l'`ActiveModel`
   When `before_create`
   Then `Ok`, `agent_id = "G_triage"` et `profile = ""` ; une définition avec profil `qwen` donne `profile = "qwen"` (inchangé) ; la définition JSON n'est pas modifiée
+
+Scenario: un prompt au gabarit invalide est refusé à l'écriture
+  Given une définition d'agent dont le prompt contient `Bonjour {{#if cluster}} sans fin`
+  When le hook de création puis celui de mise à jour sont appelés
+  Then chacun refuse par la `HookError` « invalid agent: system prompt template invalid », sans ligne du gabarit, et rien n'est écrit ; un prompt sans `{{` ou au gabarit valide est accepté
+
+Scenario: un agent au prompt invalide déjà en base se corrige
+  Given une ligne d'agent existante dont le prompt est au gabarit invalide (posée par une insertion brute)
+  When le hook de mise à jour reçoit la même définition avec un prompt corrigé
+  Then la mise à jour est acceptée ; la même mise à jour qui garde l'ancien prompt est refusée

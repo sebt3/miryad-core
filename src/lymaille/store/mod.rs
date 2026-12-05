@@ -47,6 +47,21 @@ pub mod session_index;
 pub mod toolset;
 pub mod write_journal;
 
+/// Migration des brouillons de toolsets en `jsonb` sous PostgreSQL (`./draft_migration.sdd`).
+pub(crate) mod draft_migration;
+pub(crate) use draft_migration::draft_migrations;
+/// Migration de vectorisation des Memory (`./vector_migration.sdd`), compilée seulement sous
+/// `embedding` en plus de `lymaille`.
+#[cfg(feature = "embedding")]
+pub(crate) mod vector_migration;
+#[cfg(feature = "embedding")]
+pub(crate) use vector_migration::vector_migrations;
+/// Memory comme table vectorisée (`./vector.sdd`), compilée seulement sous `embedding`.
+#[cfg(feature = "embedding")]
+pub mod vector;
+#[cfg(feature = "embedding")]
+pub use vector::register_lymaille_memories;
+
 pub use audit::AuditWriter;
 pub use catalog::{SeaAgentStore, SeaProfileStore, SeaProviderStore};
 pub use draft::SeaDraftStore;
@@ -223,8 +238,9 @@ pub(crate) mod test_support {
     /// Base neuve et migrée (migrations de l'hôte, `lymaille` comprises sous la feature).
     ///
     /// Sans `MIRYAD_TEST_PG_URL` : SQLite mémoire, une seule connexion (sinon chaque connexion
-    /// du pool verrait sa propre base). Avec : un schéma neuf `t_<hex>` sur la base PostgreSQL,
-    /// et un pool dont le `search_path` est ce schéma. Les messages d'échec ne citent jamais
+    /// du pool verrait sa propre base). Avec : un schéma neuf `t_<10 chiffres>_<8 hex>` sur la base PostgreSQL,
+    /// et un pool dont le `search_path` est ce schéma **puis `public`** (case V1,
+    /// `/src/feeds/vector_migration.sdd`). Les messages d'échec ne citent jamais
     /// l'URL (elle porte un mot de passe).
     pub(crate) async fn test_db() -> DatabaseConnection {
         let db = match pg_url() {
@@ -235,7 +251,7 @@ pub(crate) mod test_support {
                     .await
                     .expect("base SQLite mémoire de test : connexion impossible")
             }
-            Some(url) => pg_schema_db(url).await,
+            Some(url) => pg_schema_db(url, false).await,
         };
         crate::migration::Migrator::up(&db, None)
             .await
@@ -243,27 +259,43 @@ pub(crate) mod test_support {
         db
     }
 
-    /// Crée un schéma `t_<16 hex>` via une connexion d'amorçage, puis rend un pool dont le
-    /// `search_path` est ce schéma. La base de test est jetable : les schémas créés restent.
-    async fn pg_schema_db(url: String) -> DatabaseConnection {
+    /// Base PostgreSQL neuve, migrée, dont le pool n'a qu'**une** connexion (`hub.sdd`, case Q2, `DEC-4`) :
+    /// le sémaphore FIFO d'un pool à une connexion sert de recette déterministe. Pas de repli : sans
+    /// `MIRYAD_TEST_PG_URL`, le test échoue en nommant la variable.
+    pub(crate) async fn test_db_pg_une_connexion() -> DatabaseConnection {
+        let url = pg_url().expect("exige PostgreSQL (MIRYAD_TEST_PG_URL)");
+        let db = pg_schema_db(url, true).await;
+        crate::migration::Migrator::up(&db, None)
+            .await
+            .expect("migrations de l'hôte appliquées sur la base de test");
+        db
+    }
+
+    /// Crée un schéma `t_<10 chiffres>_<8 hex>` via une connexion d'amorçage, puis rend un pool dont le
+    /// `search_path` est ce schéma **puis `public`** (case V1, `/src/feeds/vector_migration.sdd` :
+    /// sans `public`, le type `vector` de l'extension `pgvector` du banc est introuvable). La
+    /// base de test est jetable : les schémas sont purgés après quinze minutes (`crate::test_pg`).
+    async fn pg_schema_db(url: String, une_connexion: bool) -> DatabaseConnection {
         let scrub = |what: &str, err: sea_orm::DbErr| -> String {
             format!(
                 "PostgreSQL de test : {what} : {}",
                 err.to_string().replace(url.as_str(), "<url>")
             )
         };
-        let schema = format!("t_{:016x}", rand::random::<u64>());
         let boot = Database::connect(url.as_str())
             .await
             .unwrap_or_else(|err| panic!("{}", scrub("connexion d'amorçage impossible", err)));
-        boot.execute_unprepared(&format!("CREATE SCHEMA \"{schema}\""))
+        let schema = crate::test_pg::fresh_schema(&boot)
             .await
             .unwrap_or_else(|err| panic!("{}", scrub("création du schéma de test impossible", err)));
         boot.close()
             .await
             .unwrap_or_else(|err| panic!("{}", scrub("fermeture de l'amorçage impossible", err)));
         let mut opts = ConnectOptions::new(url.clone());
-        opts.set_schema_search_path(schema);
+        opts.set_schema_search_path(format!("{schema},public"));
+        if une_connexion {
+            opts.max_connections(1).min_connections(1);
+        }
         Database::connect(opts)
             .await
             .unwrap_or_else(|err| panic!("{}", scrub("pool sur le schéma de test impossible", err)))
@@ -432,6 +464,44 @@ pub(crate) mod test_support {
         };
         actif.insert(db).await.expect("ligne mcp_servers de test");
     }
+
+    /// Scenario (case V1, `/src/feeds/vector_migration.sdd`) : le `search_path` posé par
+    /// `test_db` porte le schéma neuf **puis `public`** — `test_db` applique le migrateur
+    /// central et sans ce `public`, le type `vector` de l'extension `pgvector` (qui vit dans
+    /// `public` sur le banc) serait introuvable dès que la liste centrale portera des colonnes
+    /// `vector`. Banc : `MIRYAD_TEST_PG_URL=… cargo test --all-features -- --ignored`.
+    #[tokio::test]
+    #[ignore = "exige PostgreSQL (MIRYAD_TEST_PG_URL)"]
+    async fn le_search_path_de_test_resout_le_type_vector() {
+        assert!(
+            pg_url().is_some(),
+            "MIRYAD_TEST_PG_URL absente : ce test exige le banc PostgreSQL"
+        );
+        let db = test_db().await;
+        let ligne = db
+            .query_one_raw(sea_orm::Statement::from_string(
+                db.get_database_backend(),
+                "SELECT current_schema() AS sch, (to_regtype('vector') IS NOT NULL)::text AS connu"
+                    .to_owned(),
+            ))
+            .await
+            .expect("la sonde de search_path réussit")
+            .expect("la sonde rend une ligne");
+        let schema: String = ligne
+            .try_get::<String>("", "sch")
+            .expect("current_schema() est une chaîne");
+        assert!(
+            schema.starts_with("t_"),
+            "le schéma courant est un schéma de test neuf : {schema}"
+        );
+        let connu: String = ligne
+            .try_get::<String>("", "connu")
+            .expect("la sonde to_regtype est une chaîne");
+        assert_eq!(
+            connu, "true",
+            "le type vector se résout dans le search_path : celui-ci doit porter public après le schéma de test"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -517,6 +587,7 @@ mod tests {
                 script_errors: 0,
                 write_journal: 0,
                 session_events: 0,
+                session_memories: 0,
             },
             "`purge_sessions` ré-exporté rend un rapport à zéro sur une base neuve"
         );

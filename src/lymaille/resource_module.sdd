@@ -66,6 +66,12 @@ Must:
   La taille d'une réponse est bornée par la pagination (`LLM_MAX_PER_PAGE`) et par le plafond de rendu d'une sortie du bac à sable de
     `lymaille` (`SandboxLimits`), pas par un second plafond ici (DSD `OI-6` : arbitrage de fond, reste ouvert pour le lot 2).
   Compiler sous `#[cfg(feature = "lymaille")]`.
+  **Amendement 2026-11-29 (DSD `miryad-core/embedding` `FR-7`, `DEC-9`)** — sous `#[cfg(feature = "embedding")]` :
+    `ResourceRegistry::register_search<E: EmbeddableResource>(&mut self, service: EmbeddingService) -> &mut Self` ouvre la recherche sémantique d'une entité **déjà enregistrée** (`register` ou `register_read_only`) ; entité absente du registre, ou table absente du service : `assert!` explicite, comme une collision.
+    Fonctions ajoutées : `search(resource, query) -> Map` et `search(resource, query, options) -> Map`, `options` = `#{ limit, max_distance }` (clés facultatives). Rend `#{ items: [#{ item, distance }], degraded, not_up_to_date }`, `distance` valant `()` en repli.
+    Délégation à `embedding::search` avec le principal reconstruit à chaque appel, **sans décision d'accès propre**. `describe()` gagne `searchable: bool`.
+    Erreurs fixes : ressource non enregistrée ou sans recherche → `unknown resource: <nom>` ; requête ou option refusée (clé inconnue, type faux, `InvalidQuery`) → `invalid arguments` ; `Forbidden` → `forbidden` ; compte absent → `no account for this session` ; autre → `internal error`.
+    Une recherche ne consomme aucun crédit d'écriture.
 
 Must not:
   Exposer une écriture qui ne passe pas par `rest::core` ; décider d'un accès par une règle propre au lieu de déléguer à `rest::core` ;
@@ -110,6 +116,23 @@ Tasks:
     - [?] (validator, pour mémoire) : `users::resolve_user` peut théoriquement propager un `DbErr` d'unicité de la table `users`
       dans `RestError::Database` (course « insert-then-vanish ») ; hors du contrat fenêtre de crash, l'ancienne garde l'aurait de
       toute façon mal routée. Rien à faire sauf avis du développeur principal.
+  [x] Lot 3, case E16 : tests d'abord (les deux `Scenario` neufs, scripts Rhai réels, `banc_pg`), puis ./resource_module.rs.
+      Validé 2026-11-30 (synthèse validator PASS : deux bancs joués par le primary —
+      2 passed rc 0 après deux corrections de fixtures (clés explicites, `ALTER…RESTART`
+      puisque PostgreSQL ne consomme pas les clés posées sur une identité : le `create`
+      final est bien une ligne neuve, contrat crédit démontré et non affirmé) ; refus
+      fixes joués sur Mock journal vide ; parité items/ordre/distances avec
+      `embedding::search` direct, exclusion d'autrui qui est la plus proche ; délégation
+      sans décision propre, principal reconstruit, `searchable` sous feature).
+      [?] L'`Exposes` de resource_module.sdd n'a pas été amendé : `register_search` y
+          manque alors que le `Must` amendé l'expose. Choix provisoire : rien —
+          l'amendement approuvé vaut contrat, l'`Exposes` attend un amendement.
+      [?] `distance` valant `()` n'est exercé que par la conversion de rendu, jamais via
+          le module en repli (la recherche du banc est vectorielle). Choix provisoire :
+          la couverture amont de search.sdd suffit.
+      [?] Option non-Map hors `#{}` : message « function not found » de Rhai, pas
+          `invalid arguments` — le « type faux » est lu comme valeur fautive dans la
+          carte. Choix provisoire : cette lecture, non testée hors ce cadre.
 
 Done when:
   Les `Scenario` sont verts sous `lymaille` ; la spec est relue et approuvée avant ./resource_module.rs.
@@ -183,3 +206,13 @@ Scenario: une écriture batch sans subject échoue
   Given un `WriteScope` dont le déclencheur n'a pas de `subject`
   When le script appelle `create` sur une ressource en écriture
   Then l'erreur est `no account for this session` et aucune ligne n'est créée
+
+Scenario: un agent cherche sous les mêmes politiques
+  Given sur le banc une ressource `OwnerOnly` ouverte à la recherche, des lignes de deux comptes
+  When le script de l'un appelle `search("res", "…", #{limit: 5})`
+  Then ses seules lignes, dans l'ordre et aux distances d'`embedding::search`
+
+Scenario: les refus de recherche sont fixes
+  Given une ressource sans recherche et une ressource `AdminOnly` avec
+  When un non-admin cherche dans chacune, dans une inconnue, puis avec l'option `offset`
+  Then `unknown resource: …`, `forbidden`, `unknown resource: …`, `invalid arguments`

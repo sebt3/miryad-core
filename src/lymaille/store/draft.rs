@@ -439,11 +439,22 @@ mod tests {
 
     async fn row_count(db: &DatabaseConnection, table: &str, conditions: &[(&str, &str)]) -> usize {
         let mut select = Query::select();
-        select.columns([Alias::new("*")]).from(Alias::new(table));
+        select
+            .expr_as(Expr::cust("COUNT(*)"), Alias::new("n"))
+            .from(Alias::new(table));
         for (column, value) in conditions {
             select.and_where(Expr::col(Alias::new(*column)).eq(*value));
         }
-        db.query_all(&select).await.expect("comptage des lignes").len()
+        let row = db
+            .query_one(&select)
+            .await
+            .expect("comptage des lignes")
+            .expect("COUNT(*) rend une ligne");
+        let n = row
+            .try_get::<i64>("", "n")
+            .or_else(|_| row.try_get::<i32>("", "n").map(i64::from))
+            .expect("le comptage est un entier");
+        usize::try_from(n).expect("un comptage est positif")
     }
 
     /// `Scenario` « on ne liste que ses brouillons » : `alice` et `bob` ont chacun un brouillon

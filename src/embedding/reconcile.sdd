@@ -1,0 +1,150 @@
+Spec: reconcile — maintenir les vecteurs à jour
+
+Platform: Rust/miryad-core/lib — SeaORM, PostgreSQL ; feature `embedding`
+
+Purpose:
+  Le corps idempotent de la réconciliation (DSD `miryad-core/embedding`, `FR-4`, `FR-5`, `FR-9`, `DEC-7`) : réserver les lignes à traiter par une requête courte, vectoriser hors de toute transaction, écrire seulement si la ligne n'a pas changé, espacer ce qui échoue sans bloquer le reste. ./step.sdd en fait un step. Fichier neuf.
+
+Owns:
+  ./reconcile.rs
+
+References:
+  /dsd/miryad-core/embedding.md — `FR-5`, `DEC-7`, `AC-4`, `AC-5`, `AC-9`, `AC-11` ; ./config.sdd, ./target.sdd, ./provider.sdd, ./migration.sdd (colonnes), ./test_support.sdd
+
+Exposes:
+  `ReconcileReport` — `pub struct { claimed: u64, embedded: u64, empty: u64, failed: u64, superseded: u64, truncated: u64 }`, `Clone`, `Copy`, `Debug`, `Default`, `PartialEq`, `Eq`, `serde::Serialize`.
+  `pub async fn reconcile(service: &EmbeddingService) -> Result<ReconcileReport, EmbeddingFailure>` — appelle la couture avec l'horloge système.
+  `pub(crate) async fn reconcile_with(service, clock: &(dyn Fn() -> DateTimeUtc + Send + Sync)) -> Result<ReconcileReport, EmbeddingFailure>`.
+  `pub(crate) fn backoff_secs(limits: &EmbeddingLimits, attempts: i32) -> u64`.
+  `pub(crate) fn needs_work_sql(...)` — le prédicat « à traiter », une seule écriture, repris par ./search.sdd pour son compte (signature libre, paramètres liés).
+
+Must:
+  **Amendement du 2026-12-03 (lot 7, DSD `embedding` `DEC-14`, `memoire-semantique#OI-12`)** : `pub(crate) async fn reconcile_scope(service: &EmbeddingService, table: &str, scope: &[(&'static str, String)], max_rows: u64) -> Result<ReconcileReport, EmbeddingFailure>` exécute le corps de `reconcile` sur la **seule** cible `table`, la réservation restreinte à la conjonction des égalités `scope` (noms de colonnes **statiques**, fixés par le code appelant — jamais une donnée — ; valeurs liées en paramètres, numérotés à la suite de ceux du prédicat « à traiter » ; précisé le 2026-12-03 à la case S1 : la réservation est du SQL brut à paramètres numérotés, une `Condition` sea_query n'y entre pas sans réécriture) et à au plus `max_rows` lignes, en **un** lot ; mêmes bail, écriture conditionnée et espacement. Sans fournisseur : rapport nul, aucune requête. Cible non enregistrée : `InvalidDeclaration("not_registered")`.
+  Sans fournisseur : rapport nul, **aucune requête**.
+  Prédicat « à traiter » d'une ligne, modèle `m` et dimension `d` courants : `embedding_stale OR embedding_model IS DISTINCT FROM m OR (embedding IS NOT NULL AND vector_dims(embedding) <> d)`.
+  Pour chaque cible, par table croissante, au plus `max_batches_per_run` lots ; passer à la suivante dès qu'une réservation ne rend rien.
+  Réservation : **une seule instruction** `UPDATE … SET embedding_claimed_until = now + lease_secs WHERE <clé> IN (SELECT <clé> … WHERE <à traiter> AND (embedding_claimed_until IS NULL OR embedding_claimed_until <= now) ORDER BY embedding_attempts, <clé> LIMIT batch_size FOR UPDATE SKIP LOCKED) RETURNING <clé>::bigint, embedding_revision, embedding_attempts`.
+    `now` est relu à l'horloge **à chaque lot** : le bail court depuis la réservation, pas depuis le début du run.
+  Lire les textes par la cible ; un identifiant disparu est ignoré.
+  **Aucune transaction ouverte pendant l'appel au fournisseur.**
+  Toute écriture d'une ligne est conditionnée à `<clé> = id AND embedding_revision = <révision réservée>` ; zéro ligne touchée : compter `superseded`, sans autre effet.
+  Texte vide ou blanc : écrire `embedding = NULL`, `embedding_model = m`, `embedded_at = now`, `embedding_stale = false`, `embedding_attempts = 0`, `embedding_claimed_until = NULL` ; compter `empty` ; il n'est pas envoyé au fournisseur.
+  Succès : écrire `embedding = <vecteur>::vector`, `embedding_model`, `embedded_at`, `embedding_stale = false`, `embedding_attempts = 0`, `embedding_claimed_until = NULL` ; compter `embedded` ; un `truncated` est compté et tracé en `tracing::warn!` avec la table et l'identifiant, **sans le texte**.
+  Les textes d'un lot partent en un seul appel par `embed_checked`.
+  « Espacer » une ligne : `embedding_attempts = attempts + 1`, `embedding_claimed_until = now + backoff_secs(attempts + 1)`, sous la même condition de révision ; compter `failed`. `embedding_stale` et le vecteur restent.
+  `Rejected` sur un lot de plus d'une ligne : renvoyer les textes **un par un** ; chaque succès s'écrit, chaque `Rejected` s'espace ; un `Rejected` sur un lot d'une ligne l'espace. Le run continue.
+  `Unavailable` (lot ou envoi unitaire) : espacer toutes les lignes réservées non encore écrites, **arrêter le run** et rendre le rapport en `Ok`.
+  `backoff_secs` : `retry_base_secs × 2^min(max(attempts, 1) − 1, 16)`, saturé, plafonné à `retry_max_secs`.
+  Un `DbErr` à l'écriture d'une ligne : tenter d'espacer cette ligne (échec de cette tentative tracé et ignoré), puis rendre l'erreur d'origine. Tout autre `DbErr` remonte tel quel ; les réservations expirent d'elles-mêmes.
+  Tracer au plus la table, l'identifiant, les compteurs et une catégorie fixe.
+
+Must not:
+  Tenir un verrou ou une transaction pendant un appel au fournisseur. Écrire un vecteur sur une ligne dont la révision a changé. Effacer un vecteur pour un échec. Boucler ou dormir au-delà des bornes. Tracer un texte ou un vecteur.
+
+Raises:
+  `EmbeddingFailure::Db`.
+
+Depends on:
+  ./config.sdd, ./target.sdd, ./provider.sdd, ./error.sdd, @sea_orm, @chrono, @serde, @tracing.
+
+Tasks:
+  [x] Lot 3, case E9 : réservation, succès, texte vide, révision et concurrence — tests d'abord (`Scenario` 1 à 6), puis ./reconcile.rs ; déclarer `pub mod reconcile;` dans ./mod.rs. Dans cette case, tout échec du fournisseur peut encore remonter sans espacement.
+    Validé 2026-11-29 (synthèse validator PASS : réservation UNE seule instruction @UPDATE…@IN(@SELECT…@FOR @UPDATE @SKIP @LOCKED) @RETURNING au @source, aucune @transaction du fichier, @clock() relu à chaque lot, bail depuis la réservation ; @écritures conditionnées @clé+@révision, @superseded sans autre effet ; texte vide → @NULL+suivi sans @fournisseur ; un seul @embed_checked par lot ; @needs_work_sql écriture @unique avec offset de paramètres ; @backoff_secs formule exacte (morsure due à @E10) ; traces @table/@clé/@compteurs/@catégorie seulement ; six @tests fidèles — @S1 @journal @vide, @S5 @multiset exact des vingt textes sur @deux @connexions ; @banc rejoué par le @validator @11 @passed rc @0 ; batterie ciblée rc @0).
+    [?] @Échec du @fournisseur en @E9 : @EmbeddingFailure n'a pas de variante @Provider et le @Raises ne nomme que @Db — repli provisoire @Err(@Invalid(@ExtensionUnavailable)) tracé catégorie fixe, sans espacement ni repli, commentaire `[?]` dans le code. Le @validator conditionne @E10 : la branche doit disparaître (@espacement, repli unitaire, @Ok(@rapport) sur @Unavailable, @Must l.35) ; sinon écart à la clôture @E10. Choix provisoire : ce repli, la tâche dit « peut encore remonter ».
+    [?] @Scenario @4 verrouillé avec @max_batches_per_run:@1 : avec les @défauts (@20 lots), la boucle contractuelle re-réserverait la ligne modifiée dans le @MÊME @run et le @Then « le run suivant vectorise » serait inobservable — @tranché fidèle par le @validator (@déclencheur met @bail @NULL + @stale ; l'@invariant @AC-9 est asserté indépendamment). @Option @B : amender le @wording en « la réconciliation suivante ». Choix provisoire : @A, rien au contrat.
+  [x] Lot 3, case E10 : échecs — tests d'abord (`Scenario` 7 à 10), puis l'espacement,
+      le repli unitaire et l'arrêt du run.
+      Validé 2026-11-29 (synthèse validator PASS au deuxième passage : S8/S9/S10
+      joués sur le banc, stop milieu de run
+      rejoué deux fois, S7 run 2 rejoué deux fois, banc complet rejoué après la
+      retouche de S8 ; la branche de repli `ExtensionUnavailable` d'E9 a disparu de
+      @reconcile.rs, échec → @Ok(@rapport) avec @espacement ; le tri « @tentatives puis
+      @clé » est mordu par la composition attendue du @lot du @run @2 de @S7, la
+      @durée_de_referencement du lot ne bouge pas entre les deux runs).
+      [?] @S8 dit « servie @après les autres, @jamais perdue » : le @test l'affirme par la
+          @composition exacte du @lot du @run @2 (elle y est, une perte comme un
+          placement hors @lot la feraient échouer), sans redémontrer l'ordre
+          d'enregistrement lui-même, déjà couvert par la case D. @Choix provisoire : la
+          @composition attendue suffit, le « @jamais perdue » est mordu.
+      [?] @Le @Must @35 (@unitaire = une @invocation par @source) et le @Must @37 (chemin
+          @unique par @source en @unitaire) n'ont pas de @Scenario : non démontré. @Choix
+          provisoire : la @branche @unitaire n'est exercée que par
+          `scenario_un_texte_refuse_n_empeche_pas_les_autres` (refus seuls), sans
+          @assertion d'aucune @invocation parasite.
+      [?] « @Le @vecteur @reste » (@contrat @transversal) n'est mordu par aucun @test
+          d'échec. @Choix provisoire : couvert par le @test de non-régression d'E9 ; banc
+          complet rejoué après la retouche de S8.
+      Correctif 2026-11-30 (relecture du lot) : la synthèse d'E10 et le `[?]` sur la
+      branche unitaire citaient deux tests qui n'existent pas ; les mentions sont
+      retirées. Le recul est mordu par `scenario_le_recul_croit_et_plafonne` ; la panne
+      pendant le renvoi un par un n'était jouée par aucun test (case K3).
+  [x] Lot correctif C3, case K3 (avec ./test_support.sdd) : `Scenario` « une panne pendant le renvoi un par un arrête le run », sur le banc, banc joué. Le comportement est déjà livré : le test naît vert et sa morsure se prouve en neutralisant temporairement l'espacement des lignes restantes (rouge), puis en restaurant ./reconcile.rs, qui ne change pas. L'ordre des envois unitaires est celui que rend la réservation, non contractuel : sur une table neuve c'est l'ordre d'insertion, et le test l'asserte en précondition ; s'il en va autrement sur le banc : `[?]`, aucun tri ajouté au code.
+      Validé 2026-11-30 (relecture et vérification par le primary, hors de l'implémenteur) :
+      scénario neuf asserté en entier, appels compris ; `banc_pg` 32 passés, 0 échec ; deux
+      mutations rouges (lignes restantes non espacées, run non arrêté) ; ./reconcile.rs de
+      production inchangé.
+  [x] Lot 7, case S1 (`DEC-14`) : tests d'abord (`Scenario` « la réconciliation d'une portée ne touche qu'elle »), puis `reconcile_scope` dans ./reconcile.rs.
+    Validé le 2026-12-03 (validator PASS : fichier reconstruit après une troncature conforme à HEAD, les 11 tests existants présents et identiques, seule la fixture `table_posee` reçoit une colonne `owner` par défaut `'a'` ; production limitée à `reserver` paramétré par la portée et la limite, `Decor` étendu, extraction à l'identique de `traiter_reservations`, ajout de `reconcile_scope` ; chemin global inchangé ; colonnes `&'static str` passées par `quote`, valeurs liées, paramètres numérotés à la suite du prédicat, un seul lot `LIMIT max_rows`, sans fournisseur aucune requête, cible absente `not_registered` ; mutations portée ignorée et max_rows ignoré rouges ; module 14 passés sous le banc, `banc_pg` 33 passés ; batterie de case verte ; `#[allow(dead_code)]` provisoire citant ../lymaille/semantic.sdd S4).
+
+Done when:
+  Les `Scenario` sont verts sur `embedding` et `--all-features`, banc joué.
+
+Scenario: sans fournisseur rien n'est fait
+  Given un service sans fournisseur sur un `MockDatabase` sans attente
+  When `reconcile` est appelée
+  Then un rapport nul
+
+Scenario: les lignes neuves sont vectorisées par lots
+  Given sur le banc cinq lignes dont une au texte vide, un lot de 2
+  When `reconcile_with` est appelée
+  Then quatre `embedded`, un `empty`, les colonnes décrites, aucun lot de plus de deux textes, et un second run rend un rapport nul
+
+Scenario: un changement de modèle ou de dimension réindexe tout
+  Given des lignes vectorisées par `m1` en dimension 3
+  When le run suivant a le modèle `m2`, puis `m2` en dimension 5
+  Then toutes les lignes sont revectorisées à chaque fois, sans migration
+
+Scenario: une écriture pendant l'appel n'est ni bloquée ni écrasée
+  Given un fournisseur à porte fermée et une ligne réservée
+  When le texte de la ligne est modifié par un `UPDATE` ordinaire pendant l'appel, puis la porte ouverte
+  Then l'`UPDATE` aboutit avant l'ouverture (délai de garde), aucun vecteur n'est écrit, `superseded` vaut 1, et le run suivant vectorise le nouveau texte
+
+Scenario: deux réplicas ne réservent pas la même ligne
+  Given vingt lignes et deux services sur deux connexions, un lot de 20, les portes fermées
+  When les deux runs sont lancés ensemble puis les portes ouvertes
+  Then chaque ligne est envoyée au fournisseur exactement une fois
+
+Scenario: un bail expiré est repris
+  Given des lignes réservées par un run abandonné pendant l'appel
+  When un run a lieu avant l'expiration, puis après (horloge injectée)
+  Then rien d'abord, puis les lignes sont vectorisées
+
+Scenario: une panne arrête le run et ne perd rien
+  Given cinq lignes, un lot de 2, un fournisseur indisponible puis rétabli
+  When un run a lieu, puis un autre à l'échéance du recul
+  Then au premier un seul appel, `failed` 2, aucun vecteur effacé ; au second les cinq lignes sont vectorisées et `attempts` revient à 0
+
+Scenario: un texte refusé n'empêche pas les autres
+  Given un lot de trois lignes dont une au texte `Rejected`
+  When un run a lieu
+  Then un appel groupé puis trois unitaires, deux `embedded`, un `failed`, la ligne refusée à `attempts` 1 avec son échéance, servie après les autres au run suivant
+
+Scenario: une panne pendant le renvoi un par un arrête le run
+  Given sur le banc cinq lignes insérées dans cet ordre — ordinaire, texte `Rejected`, texte `Unavailable`, deux ordinaires — et un lot de 4
+  When un run a lieu
+  Then un appel groupé puis trois unitaires dans l'ordre d'insertion et aucun autre ; la première ligne est écrite ; la deuxième, la troisième et la quatrième, jamais renvoyée, sont à `attempts` 1 avec leur échéance et sans vecteur ; le rapport compte `claimed` 4, `embedded` 1, `failed` 3 ; la cinquième n'est ni réservée ni touchée
+
+Scenario: le recul croît et plafonne
+  Given les bornes par défaut
+  When `backoff_secs` reçoit 1, 2, 3 puis `i32::MAX`
+  Then 60, 120, 240, 3600
+
+Scenario: une troncature se signale sans le texte
+  Given un fournisseur qui tronque un texte contenant `secret`
+  When un run a lieu
+  Then `truncated` 1, une trace portant la table et l'identifiant, jamais `secret`
+
+Scenario: la réconciliation d'une portée ne touche qu'elle
+  Given une cible de test et des lignes à traiter dans deux portées, trois dans la première
+  When `reconcile_scope` est appelée sur la première avec `max_rows` 2
+  Then deux lignes de la première sont vectorisées, la troisième et celles de l'autre portée restent à traiter

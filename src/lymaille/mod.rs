@@ -101,6 +101,10 @@ pub(crate) mod mcp_mount;
 /// ré-export `migrations` ci-dessous, assemblé par `crate::migration::Migrator` sous `lymaille`.
 mod migration;
 
+/// Montage commun des modules natifs de Memory d'une session (`src/lymaille/natives.sdd`) :
+/// `memory_session` et `memory_user` avec leurs droits par nature d'agent, `pub(crate)`.
+pub(crate) mod natives;
+
 /// Module Rhai `resources` : lecture seule des `MiryadResource` par les agents, délégation
 /// intégrale à `rest::core` (`src/lymaille/resource_module.sdd`).
 pub mod resource_module;
@@ -113,6 +117,11 @@ pub mod secret;
 /// sous plafonds de durée, d'opérations et de taille (`ScriptLimits`). Ré-exports à plat :
 /// `ScriptRunner`, `ScriptLimits` (amendement 2026-11-11, DSD `scripts-hote`, de ./mod.sdd).
 pub mod script_runner;
+
+/// Index sémantiques des Memory (`src/lymaille/semantic.sdd`, feature `embedding`) : les
+/// implémentations du port `SemanticSearch` posées sur les niveaux de mémoire.
+#[cfg(feature = "embedding")]
+pub(crate) mod semantic;
 
 /// Stores SeaORM des traits hôte de `lymaille` : huit stores liés à un `subject`, fabriqués par
 /// `LymailleStores` (`src/lymaille/store/mod.sdd`).
@@ -137,7 +146,9 @@ pub mod turn_lock;
 // de noms).
 pub use error::LymailleError;
 pub use host::{HostError, LymailleHost, McpDecision, McpGrant, McpRequest, SharedHost};
-pub use host_module::{HostAccess, HostCallError, HostFunction, HostModule, HostModules, HostSelect};
+pub use host_module::{
+    HostAccess, HostCall, HostCallError, HostFunction, HostModule, HostModules, HostSelect, HostSession,
+};
 pub use http::conversations_router;
 pub use identity::{CallerPrincipal, Identity};
 pub use interactive::{

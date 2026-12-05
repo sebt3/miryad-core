@@ -17,6 +17,7 @@ References:
   ./definitions/context_type.sdd — colonne `script_grants`
 
 Must:
+  **Amendement du 2026-12-03 (DSD `scripts-hote#DEC-7`)** : les modules d'hôte d'un script sont montés avec `HostCall::new(subject)` — **jamais** de session : un script de widget n'a pas d'interface à piloter. Adaptation faite par la case H1 de ./host_module.sdd ; le `Scenario` « un script ne reçoit aucune session » la verrouille.
   `pub struct ScriptLimits { pub max_duration: Duration, pub max_operations: u64, pub max_result_bytes: usize }`, `Default` = 5 s, 1 000 000 opérations, 256 KiB (`FR-7`, arbitrage 2026-11-11) ;
     `Clone`, `Debug`. L'application les relève ou les resserre.
   `pub struct ScriptRunner` : `new(deps: ScriptDeps) -> Self`, `ScriptDeps` regroupant ce que regroupe `AssembleDeps` pour le montage (connexion, `Arc<ResourceRegistry>`, `Arc<HostModules>`, hôte optionnel
@@ -165,3 +166,8 @@ Scenario: un rôle forward est monté avec le jeton de l'hôte
   Given un serveur en mode `forward` lié au rôle d'un toolset accordé, un hôte factice dont `forward_token` rend `Some(jeton)`, un connecteur espion, et `token = None`
   When `run` appelle le rôle
   Then le connecteur reçoit un en-tête d'authentification qui n'atteint que ce serveur ; sans fournisseur ou avec `Ok(None)`, `Forbidden("forward auth needs an interactive session")` ; l'erreur ne cite ni jeton ni URL
+
+Scenario: un script ne reçoit aucune session
+  Given un module d'hôte accordé dont la fonction `where()` rend `"none"` sans session et l'identifiant sinon
+  When un script l'appelle par `ScriptRunner::run`
+  Then le résultat est `"none"`

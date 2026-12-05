@@ -132,6 +132,10 @@ arguments (`FR-6` à `FR-9`).
     - **Consequences:** `jsonschema` entre dans le graphe de `--features mcp` (jusqu'ici seulement sous `lymaille`) ; la
       batterie de `tooling.sdd` gagne un contrôle `cargo tree` correspondant, à définir avec la spec.
     - **Source:** user instruction, 2026-11-16 (arbitrage de `OI-1`)
+    - **Note du 2026-12-02 (montée `lymaille` 0.5.1, lot 4 M0a) :** `lymaille` tire désormais `jsonschema` 0.61 et la crate garde 0.60 :
+      deux exemplaires dans le graphe, sans unification de features. Le piège des features `resolve-*` est donc inactif tant que les
+      versions divergent ; le récupérateur qui refuse tout reste en place, et le piège redevient réel dès que les deux versions se
+      rejoignent.
 
 - **DEC-4 - Le gestionnaire rend `Result<Value, McpError>`, `McpError` devient `#[non_exhaustive]`**
     - **Decision:** aucun type d'erreur nouveau ; l'hôte exprime un refus métier par `McpError::Application(HookError)`

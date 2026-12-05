@@ -15,17 +15,32 @@ References:
   ./identity.sdd — `caller_of`, `CallerPrincipal` ; ./resource_module.sdd — précédent (pont `block_on`, erreurs Rhai à message fixe) ; ./host.sdd — `LymailleHost` (distinct)
 
 Must:
+  **Amendement du 2026-12-03 (DSD `scripts-hote#FR-8`, `DEC-7`) — contexte d'appel :**
+    `#[derive(Debug, Clone)] #[non_exhaustive] pub struct HostCall` : `HostCall::new(subject: impl Into<String>) -> Self` (session absente),
+      `with_session(self, session: HostSession) -> Self`, `subject(&self) -> &str`, `session(&self) -> Option<&HostSession>`.
+    `#[derive(Clone)] pub struct HostSession` (`Debug` ne montre que l'identifiant) : construit par `EventHub::host_session` seulement
+      (../interactive/hub.sdd) ; `id(&self) -> &str` ; `emit(&self, kind: &str, payload: serde_json::Value) -> Result<(), HostCallError>`
+      délègue à `EventHub::publish_host` pour **sa** session ; un refus du hub (`kind` vide, payload au-delà de `HOST_PAYLOAD_MAX`) rend
+      `HostCallError` au texte fixe `host event invalid`, sans le payload. Aucun moyen de publier dans une autre session.
+    L'enrobage central passe `call.subject()` là où il prenait `subject` (relecture du principal avant chaque appel, inchangée).
+    L'alias privé du corps d'une fonction, qui s'appelait `HostCall`, est renommé (`HostFn`) : aucun effet hors du fichier.
+    ../mod.rs ré-exporte `HostCall` et `HostSession` à côté de `HostModule`.
+    **Arité 0 (relevé à la case H1, 2026-12-03)** : Rhai 1.27 lit le premier argument de toute fonction déclarée non pure sans le garder
+      (`func_call.rs:1043`) : une `HostFunction` de `params == 0` faisait paniquer l'évaluation. L'enrobage déclare `is_pure() = true` —
+      il ne modifie jamais ses arguments — et garde `is_volatile() = true`, qui seul empêche le repliement d'un appel à la compilation
+      (`non_volatile_only` de l'optimiseur) ; il **clone** les arguments reçus au lieu de les vider, de sorte qu'aucune variable du script
+      n'est jamais altérée par un appel. Une fonction d'hôte sans argument est donc appelable (`module::where()`).
   `pub fn is_module_name(name: &str) -> bool` (pure) : `[A-Za-z_][A-Za-z0-9_]*` ASCII, non vide — grammaire **volontairement plus stricte** que celle de Rhai (unicode-aware ; `rhai::is_valid_identifier` n'est public que sous la feature `internals`,
     absente du graphe) ; **seule copie** de la crate : ./definitions/context_type.sdd (noms de `modules` de `script_grants`) l'appelle, elle n'est pas réimplémentée.
   Ordre des refus à l'appel : le `subject` est résolu **avant** la politique (`AdminOnly`) ; un `subject` sans compte reçoit `no account for this session` quelle que soit la politique (le sujet est celui de l'appelant : aucune fuite).
   `#[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum HostAccess { Authenticated, AdminOnly }` — énumération fermée : pas de décision de l'hôte par appel.
-  `pub trait HostModule: Send + Sync` : `fn name(&self) -> &'static str` (nom de module valide, `is_module_name`) ; `fn access(&self) -> HostAccess` ; `fn functions(&self, subject: &str) -> Vec<HostFunction>` (appelée au montage, pour un `subject`).
+  `pub trait HostModule: Send + Sync` : `fn name(&self) -> &'static str` (nom de module valide, `is_module_name`) ; `fn access(&self) -> HostAccess` ; `fn functions(&self, call: &HostCall) -> Vec<HostFunction>` (appelée au montage ; amendement du 2026-12-03, DSD `scripts-hote#FR-8`, `DEC-7`).
   `pub struct HostFunction { pub name: &'static str, pub params: usize, pub call: Arc<dyn Fn(&mut [rhai::Dynamic]) -> Result<rhai::Dynamic, HostCallError> + Send + Sync> }` ;
     `pub struct HostCallError(String)` avec `HostCallError::new(impl Into<String>)` : texte applicatif rendu tel quel, sans contenu secret (responsabilité de l'hôte).
   `pub struct HostModules` : `new()`, `register(&mut self, module: Arc<dyn HostModule>) -> Result<&mut Self, LymailleError>` ; échec `LymailleError::Config("host module name reserved or taken: <nom>")` si
-    le nom est dans `RESERVED_MODULE_NAMES` (`resources`, `result`, `contexts`, `inspect`, `sessions`), déjà enregistré, ou n'est pas un nom de module valide (`is_module_name`). `get(name)`, `names()` (triés),
+    le nom est dans `RESERVED_MODULE_NAMES` (`resources`, `result`, `contexts`, `inspect`, `sessions`, et depuis le 2026-12-01 `memory_session`, `memory_user` : les sessions d'agents montent ces modules sous ces noms, ./natives.sdd), déjà enregistré, ou n'est pas un nom de module valide (`is_module_name`). `get(name)`, `names()` (triés),
     `admin_only_names() -> Vec<&'static str>`. `Default` = registre vide.
-  `pub fn mount_host_modules(registry: &HostModules, db: DatabaseConnection, subject: &str, select: HostSelect<'_>) -> Vec<(&'static str, rhai::Module)>` où
+  `pub fn mount_host_modules(registry: &HostModules, db: DatabaseConnection, call: &HostCall, select: HostSelect<'_>) -> Vec<(&'static str, rhai::Module)>` où
     `pub enum HostSelect<'a> { All, Named(&'a BTreeSet<String>) }` : `All` monte tous les modules enregistrés (session interactive et steps batch, `FR-3`) ; `Named(noms)` ne monte que ceux
     qui sont dans `noms` (scripts, `script_grants.modules`). Un nom inconnu du registre est ignoré.
   Enrobage central (`FR-2`) : chaque fonction est enregistrée par `FuncRegistration::set_into_module_raw` et, **avant chaque appel**, `caller_of(db, subject)` relit le principal (via `vynil_core::rt::block_on`, pont de
@@ -44,16 +59,26 @@ Depends on:
   ./identity.rs, ./error.rs, @vynil_core, @rhai, @sea_orm
 
 Exposes:
-  `is_module_name`, `HostAccess`, `HostModule`, `HostFunction`, `HostCallError`, `HostModules`, `HostSelect`, `mount_host_modules`, `RESERVED_MODULE_NAMES`
+  `is_module_name`, `HostAccess`, `HostModule`, `HostFunction`, `HostCallError`, `HostModules`, `HostSelect`, `HostCall`, `HostSession`, `mount_host_modules`, `RESERVED_MODULE_NAMES`
 
 Tasks:
   [x] Tests d'abord (SQLite mémoire, module factice `dashboard`), puis ./host_module.rs.
     Validé 2026-11-11 : 5 tests ↔ 5 `Scenario`, rouge d'abord démontré (34 symboles absents), batterie ciblée `lymaille` tests+clippy et clippy `--all-features` + fmt verts.
     Soldé 2026-11-11 : `Module::set_raw_fn` n'existe pas dans `rhai` 1.27 ; le `Must` nomme désormais l'API réelle, `FuncRegistration::set_into_module_raw` (contrat identique).
+  [x] Lot 5, case H1 (contexte d'hôte, DSD `scripts-hote#DEC-7`) : tests d'abord (`Scenario` « une fonction d'hôte publie dans sa session
+    seule », « un payload invalide est refusé sans fuite », « hors session, la fonction le sait », « une fonction sans argument est appelable », et « un script ne reçoit aucune session » de
+    ./script_runner.sdd), puis `HostCall`, `HostSession`, la nouvelle signature de `functions` et de
+    `mount_host_modules` dans ./host_module.rs, `EventHub::host_session` dans ./interactive/hub.rs, les ré-exports de ./mod.rs ; adaptation
+    **mécanique** des appelants et implémentations (`HostCall::new(subject)`, session absente partout) : ./script_runner.rs, ./interactive/assemble.rs,
+    ../feeds/host.rs et les tests. Aucune session n'est encore fournie en production (case H2).
+    Validé le 2026-12-03 (validator PASS : HostCall non_exhaustive (new, with_session, subject, session), HostSession construite par EventHub::host_session seule (new pub(crate), champs privés), Debug réduit à l'id (test `host_session_debug_shows_only_the_identifier`), emit → publish_host de sa session, refus au texte fixe host event invalid ; enrobage sur call.subject() ; ré-exports ../mod.rs ; aucune session fournie en production ; 5 tests ↔ 5 Scenario ; arité 0 : enrobage pur et volatile, arguments clonés, non-repliement verrouillé (`volatile_host_call_is_never_folded_at_compile_time`, rouge si is_volatile=false) ; mutations rouges : emit vers une autre session, ScriptRunner avec session, is_pure=false (panique rhai func_call.rs:1043) ; take au lieu de clone non observable (Rhai copie déjà les arguments), accepté ; fmt, test et clippy complet, vanyline, défaut, socle verts ; clippy lymaille et feeds seuls verts).
 
   [x] Amendement du 2026-11-11 (arbitrage du développeur principal) : `is_module_name` exposée (test d'abord : `a`, `_a`, `a1` valides ; `1a`, `a b`, `a-b`, ``, `é` refusés), le `register` de ./host_module.rs l'utilise ; ne passe à `[x]` qu'avec le `validator` en vert. Avant ../definitions/context_type.sdd.
     Validé 2026-11-11 (validator PASS : `pub fn is_module_name` ASCII strict `[A-Za-z_][A-Za-z0-9_]*`, `register` branché dessus, copie unicode-aware `is_valid_rhai_identifier` supprimée, docs reprises au contrat ASCII ; 2 tests ajoutés dont le verrou du resserrement `register_refuses_a_non_ascii_module_name` (`café` → `Config`, rouge d'abord prouvé) ; batterie ciblée `lymaille` verte, `check` hors `lymaille` vert).
     Ratifié 2026-11-12 (arbitrage du développeur principal) — garder le chemin du module. (validator, cycle du 2026-11-11) : le contrat de ré-exports plats de ../mod.sdd ne liste pas `is_module_name` (exposée au chemin `lymaille::host_module::is_module_name`, comme `mount_host_modules`). Amender le `Must` de ../mod.sdd pour un ré-export à plat, ou s'en tenir au chemin du module ? Choix provisoire : chemin du module (le cycle ../definitions/context_type.sdd appelle `host_module::is_module_name`, le contrat est couvert).
+  [x] Lot 4, case M3 : noms de mémoire réservés (DSD `miryad-core/memoire-semantique#FR-1`) — test d'abord (`Scenario` « les noms de mémoire sont
+    réservés »), puis `RESERVED_MODULE_NAMES` dans ./host_module.rs.
+    Validé le 2026-12-02 (validator PASS : test memory_names_are_reserved ↔ Scenario « les noms de mémoire sont réservés », avec assertion de cohérence contre `natives::MEMORY_MODULE_NAMES` (chaînes dupliquées, dérive verrouillée par le test) ; mutation « retrait de memory_user » rouge ; fmt + test --all-features (2157 ok) + clippy --all-features --all-targets + clippy --features lymaille verts ; doc de `RESERVED_MODULE_NAMES` complétée).
 
 Done when:
   Les `Scenario` sont verts sous `lymaille` ; la spec est relue et approuvée avant ./host_module.rs.
@@ -82,3 +107,28 @@ Scenario: une panne de lecture est un échec fermé sans détail
   Given une connexion dont la lecture du groupe échoue
   When une fonction est appelée
   Then l'erreur Rhai est `internal error`, sans texte de la `DbErr`, et la fonction de l'hôte n'est pas exécutée
+
+Scenario: les noms de mémoire sont réservés
+  Given un registre vide et deux modules nommés `memory_session` et `memory_user`
+  When chacun est enregistré
+  Then deux `Config` nommant le module, et le registre reste vide
+
+Scenario: une fonction d'hôte publie dans sa session seule
+  Given un hub, deux sessions `s1` et `s2` d'`alice` abonnées, et un module d'hôte dont la fonction `show(x)` appelle `emit("ui.navigate", x)` sur la session du contexte d'appel
+  When le module est monté avec `HostCall::new("alice").with_session(hub.host_session(s1))` et qu'un script appelle `show(#{to: "/projets"})`
+  Then l'abonné de `s1` reçoit un événement `host` de type `ui.navigate` portant le payload ; celui de `s2` ne reçoit rien
+
+Scenario: un payload invalide est refusé sans fuite
+  Given le même module, appelé avec un `kind` vide puis avec un payload de plus de `HOST_PAYLOAD_MAX` octets
+  When la fonction appelle `emit`
+  Then l'appel échoue avec le texte fixe `host event invalid`, qui ne contient pas le payload, et rien n'est diffusé
+
+Scenario: hors session, la fonction le sait
+  Given le même module monté avec `HostCall::new("alice")`
+  When la fonction lit sa session
+  Then elle est absente, et la fonction peut refuser par un `HostCallError` de son choix
+
+Scenario: une fonction sans argument est appelable
+  Given un module d'hôte dont la fonction `ping()` (`params` 0) rend `"pong"`, et une variable de script `x = [1, 2]`
+  When un script appelle `ping()` puis une fonction d'arité 1 du même module avec `x`, puis relit `x`
+  Then `ping()` rend `"pong"` sans erreur, et `x` vaut toujours `[1, 2]` après l'appel

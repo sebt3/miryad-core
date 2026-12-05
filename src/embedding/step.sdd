@@ -1,0 +1,68 @@
+Spec: step — le step de workflow `embedding_reconcile` et sa liaison interne
+
+Platform: Rust/miryad-core/lib — feature `embedding`
+
+Purpose:
+  Faire de la réconciliation un step planifié (DSD `miryad-core/embedding`, `FR-3`, `FR-5`, `DEC-3` ; `miryad-core/triggers`, `DEC-3`). Même forme que `../feeds/step.sdd`. Fichier neuf.
+
+Owns:
+  ./step.rs
+
+References:
+  /src/workflow/step.sdd — `MiryadWorkflowStep`, `RunInfo`, `StepError` ; ../triggers/config.sdd — `InternalBinding` ; ./reconcile.sdd ; ../feeds/step.sdd — précédent
+
+Exposes:
+  `EmbeddingReconcileStep` — `pub struct`, champ privé, `new(service: EmbeddingService) -> Self`, `impl MiryadWorkflowStep`, `kind()` = `"embedding_reconcile"`.
+  `pub fn embedding_reconcile_binding(service: &EmbeddingService, interval_secs: i64) -> Result<Option<InternalBinding>, TriggersError>` — sans fournisseur : `Ok(None)` ; sinon liaison nommée `embedding-reconcile`, DAG d'un step d'`id` `reconcile`, de kind `embedding_reconcile`, sans dépendance, `config` objet vide, sans condition.
+
+Must:
+  Refuser tout run dont `trigger` n'est pas `Some(SYSTEM_SUBJECT)` : `StepError` `retryable: false`, message `"embedding_reconcile is reserved to internal bindings"`, sans lecture ni requête.
+  Sinon rendre le `ReconcileReport` sérialisé de `reconcile`. `config` et `inputs` sont ignorés.
+  `Db` : `retryable: true`, message `"embedding reconcile database error"` (détail en `tracing::warn!`). `Invalid` : `retryable: false`, message = `Display` de l'erreur.
+  L'intervalle est validé **même sans fournisseur** : hors bornes de liaison, `InvalidRegistration`.
+  Documenter pour l'hôte : enregistrer le step dans `StepRegistry`, la liaison éventuelle par `TriggersConfig::with_internal`, et qu'un run dure au plus `max_batches_per_run` lots par table.
+
+Must not:
+  Boucler, dormir ou se replanifier.
+
+Raises:
+  `StepError` ; `TriggersError::InvalidRegistration`.
+
+Depends on:
+  ./reconcile.sdd, ./config.sdd, /src/workflow/step.sdd, ../triggers/config.sdd, /src/users/user.sdd, @async_trait, @serde_json.
+
+Tasks:
+  [x] Lot 3, case E11 : tests d'abord (un par `Scenario`), puis ./step.rs ; déclarer `pub mod step;` dans ./mod.rs.
+      Validé 2026-11-29 (synthèse validator PASS : quatre tests joués sur `embedding`
+      et `--all-features` ; refus du run d'utilisateur sans aucune requête, rapport
+      aux six compteurs, panne retentable à message fixe sans le texte de la base,
+      liaison `None`/décrite/`InvalidRegistration` à 5 dans les deux cas ; garde
+      `SYSTEM_SUBJECT` avant tout appel, `Db` retentable et `Invalid` non retentable,
+      zéro `allow` résiduel dans la page).
+      [?] La branche de repli de sérialisation du rapport (message fixe non
+          retentable) n'est pas dans le contrat — patron repris de `feeds_poll`,
+          atteignable seulement si le rapport ne sérialise plus. Choix provisoire :
+          défensif hors spec, comme chez les pairs.
+
+Done when:
+  Les `Scenario` sont verts sur `embedding` et `--all-features`.
+
+Scenario: un run d'utilisateur est refusé
+  Given des runs de `trigger` absent puis `ana`, sur un `MockDatabase` sans attente
+  When le step s'exécute
+  Then erreur non retentable à message fixe
+
+Scenario: le step rend le rapport
+  Given un service sans fournisseur et un run de `trigger` `SYSTEM_SUBJECT`
+  When le step s'exécute
+  Then les six compteurs à zéro
+
+Scenario: une panne de base se retente sans détail
+  Given un service avec fournisseur et une cible sur une base en panne
+  When le step s'exécute pour le système
+  Then erreur retentable à message fixe, sans texte d'erreur de base
+
+Scenario: la liaison suit le fournisseur
+  Given un service sans fournisseur puis avec, aux intervalles 300 puis 5
+  When `embedding_reconcile_binding` est appelée
+  Then `None` sans fournisseur à 300, la liaison décrite avec, et `InvalidRegistration` à 5 dans les deux cas

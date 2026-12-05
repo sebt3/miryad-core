@@ -1,0 +1,121 @@
+Spec: search — recherche sémantique sous la politique de lecture
+
+Platform: Rust/miryad-core/lib — SeaORM, PostgreSQL ; feature `embedding`
+
+Purpose:
+  La seule recherche de la crate (DSD `miryad-core/embedding`, `FR-6`, `DEC-1`, `DEC-4`, `DEC-10`, `DEC-11`) : exacte, par distance cosinus, filtre d'accès dans la même requête, repli par mot-clé signalé. REST, MCP, module d'agents et flux la reprennent. Fichier neuf.
+
+Owns:
+  ./search.rs
+
+References:
+  /src/rbac.sdd — `list_access`, `ListAccess` ; /src/users/user.sdd — `resolve_user` ; /src/auth/principal.sdd ; ./config.sdd, ./target.sdd, ./provider.sdd, ./reconcile.sdd — `needs_work_sql` ; ./test_support.sdd ; ../feeds/search.sdd — l'autre appelant de `search_ids`
+
+Exposes:
+  `SearchParams` — `pub struct { pub query: String, pub limit: Option<u64>, pub max_distance: Option<f64> }`, `Clone`, `Debug` manuel (jamais la requête), `Default`.
+  `SearchHit<T>` — `pub struct { pub item: T, pub distance: Option<f64> }` ; `SearchResults<T>` — `pub struct { pub items: Vec<SearchHit<T>>, pub degraded: bool, pub not_up_to_date: u64 }` ; les deux `Clone`, `Debug`, `serde::Serialize`.
+  `pub const DEFAULT_SEARCH_LIMIT: u64 = 10;` `pub const MAX_SEARCH_LIMIT: u64 = 50;` `pub const MAX_QUERY_BYTES: usize = 2_048;`
+  `pub async fn search<E: EmbeddableResource>(service: &EmbeddingService, principal: &AuthPrincipal, params: SearchParams) -> Result<SearchResults<E::Model>, EmbeddingFailure>`.
+  `pub(crate) struct ValidParams` ; `pub(crate) fn validate(params: SearchParams) -> Result<ValidParams, EmbeddingError>`.
+  `pub(crate) async fn search_ids<E: EntityTrait, I>(service, target: &dyn Target, condition: Condition, params: &ValidParams) -> Result<SearchResults<I>, EmbeddingFailure>` — `I` : type de la clé (`i32` ou `i64`).
+
+Accepts:
+  `query` : espaces de bord retirés. `limit` : absent = 10 ; ramené dans `1..=50`. `max_distance` : absent = aucun seuil.
+
+Must:
+  **Amendement du 2026-12-03 (lot 7, case S4a ; DSD `memoire-semantique` `FR-6`)** : `pub(crate) async fn vector_ids<I: TryGetable + Clone>(service, target: &dyn Target, condition: Condition, params: &ValidParams) -> Result<Option<Vec<(I, f64)>>, EmbeddingFailure>` est la voie vectorielle **seule** de `search_ids`, sans paramètre d'entité : mêmes vectorisation de la requête sous échéance, requête unique (condition, modèle et dimension courants, `CASE`) et ordre ; elle rend `None` là où `search_ids` replie (fournisseur absent, en erreur, hors délai, vecteur refusé) et **n'exécute aucun repli**. `search_ids` et `vector_ids` partagent la même voie vectorielle privée ; `search_ids`, sur son échec, fait son repli par mot-clé inchangé, tracé avec la catégorie de panne (que le `None` de `vector_ids` ne porte pas) : comportement des flux et des ressources identique. Raison : le repli fait un `ILIKE` sur les colonnes source, impossible sur la colonne `jsonb` des Memory (relevé à la case S4), et `FR-6` refuse tout repli pour les Memory et les skills.
+  `validate`, avant toute requête : requête vide ou de plus de `MAX_QUERY_BYTES` : `InvalidQuery("query")` ; `max_distance` non fini, négatif ou supérieur à 2 : `InvalidQuery("max_distance")`.
+  `search`, dans cet ordre : `validate` ; table non enregistrée : `InvalidDeclaration("not_registered")` ; `resolve_user` ; `list_access::<E>` — `Forbidden` : `003` sans autre requête, ni appel au fournisseur ; la condition (`Unrestricted` : vide) ; `search_ids` ; relire les modèles des identifiants trouvés **avec la même condition**, les rendre dans l'ordre des résultats, omettre un modèle disparu.
+  `search_ids`, voie vectorielle (fournisseur présent) : vectoriser la requête par `embed_checked` sous une échéance de `query_timeout_secs` ; puis **une requête** qui porte `condition` **et** `embedding IS NOT NULL` **et** `embedding_model = m` **et** `vector_dims(embedding) = d`, calcule `CASE WHEN vector_dims(embedding) = d THEN embedding <=> <requête>::vector END`, filtre `<= max_distance` sur **cette même expression** si le seuil est posé, ordonne par distance puis clé croissantes, limite à `limit`.
+    Le `CASE` est obligatoire : PostgreSQL n'ordonne pas l'évaluation d'un `WHERE`, et une distance entre dimensions différentes est une erreur.
+  Une ligne `embedding_stale` dont le vecteur est du modèle et de la dimension courants **figure** dans les résultats (`DEC-10`).
+  Repli (`degraded = true`) quand le fournisseur est absent, en erreur, hors délai ou rend un vecteur refusé : les lignes de `condition` dont **une** colonne source contient la requête, insensible à la casse (`ILIKE`, avec `\`, `%` et `_` échappés), par clé croissante, au plus `limit`, `distance = None` ; `max_distance` est ignoré. Tracer en `tracing::warn!` une catégorie fixe, jamais la requête. Jamais de repli silencieux.
+  `not_up_to_date` : le nombre de lignes **de `condition`** — jamais d'autrui — qui vérifient le prédicat « à traiter » ; sans fournisseur : celles dont `embedding_stale` est vrai.
+  Les valeurs (vecteur, modèle, dimension, seuil, motif) sont des paramètres liés ; seuls les noms contrôlés de la cible sont interpolés.
+
+Must not:
+  Rendre ou compter une ligne hors de la condition d'accès. Filtrer l'accès après la requête vectorielle. Écrire. Tracer la requête, un texte ou un vecteur.
+
+Raises:
+  `EmbeddingFailure`.
+
+Depends on:
+  ./config.sdd, ./target.sdd, ./provider.sdd, ./reconcile.sdd, ./source.sdd, ./error.sdd, /src/rbac.sdd, /src/users/user.sdd, /src/auth/principal.sdd, @sea_orm, @tokio, @tracing, @serde.
+
+Tasks:
+  [x] Lot 3, case E12 : paramètres, accès et voie vectorielle — tests d'abord (`Scenario` 1 à 5), puis ./search.rs ; déclarer `pub mod search;` dans ./mod.rs. Si sea-orm ne permet pas la requête décrite avec des paramètres liés, STOP et question.
+      Validé 2026-11-29 (synthèse validator PASS : banc S2–S5 joués par le primary —
+      4 passed rc 0 — et S1 sur MockDatabase sans attente ; une seule requête portant
+      condition d'accès + `IS NOT NULL` + modèle + `vector_dims` dans le même WHERE,
+      `CASE` sans `ELSE`, paramètres liés partout hors noms contrôlés, ordre distance
+      puis clé ; le conditionnel sea-orm ne s'est pas présenté).
+      [?] S3 « sans autre requête » : impossible à asserter sur une base réelle ; la
+          fidélité repose sur le retour anticipé structurel avant toute requête. Choix
+          provisoire : assertion du compteur fournisseur inchangé, suffsante.
+      [?] Les six marques « case E13 » (repli, `not_up_to_date` à 0) sont le
+          périmètre reporté : rien de mordu ici. Choix provisoire : E13 les mord.
+  [x] Lot 3, case E13 : repli et compte — tests d'abord (`Scenario` 6 à 8), puis le repli et `not_up_to_date`.
+      Validé 2026-11-29 (synthèse validator PASS : bancs S6–S8 joués par le primary —
+      7 passed rc 0, les quatre d'E12 rejoués verts ; `\` `%` `_` échappés en passe
+      unique, `ILIKE` sans `ESCAPE` sur l'échappement par défaut de PostgreSQL, seuil
+      jamais lu dans le repli, compte sous la condition d'accès — prédicat complet avec
+      fournisseur, `embedding_stale` seul sans, deux requêtes sur la voie dégradée ; les
+      six marques « case E13 » d'E12 sont redevenues du code normal).
+      [?] Le prédicat « à traiter » existe en deux écritures équivalentes — littérale
+          dans reconcile.rs, déclarative dans search.rs (le fragment `$N` n'est pas
+          combinable à une `Condition` sea-orm). Équivalence vérifiée, dérive future non
+          scellée. Choix provisoire : l'équivalent déclaratif ; un test croisant les deux
+          SQL manque.
+      [?] La branche « `Ok` sans vecteur » est inatteignable par le port (le vecteur nul
+          tombe dans la catégorie panne, mordue au banc) : défensive, non mordable.
+          Choix provisoire : les quatre catégories d'E12.
+  [x] Lot 7, case S4a : test d'abord (`Scenario` « la voie vectorielle seule ne replie jamais »), puis `vector_ids` dans ./search.rs et `search_ids` réécrit dessus ; les tests existants de ./search.rs, des flux et des ressources restent verts sous le banc.
+    Validé le 2026-12-03 (validator, Claude Sonnet) : search_ids identique à HEAD branche par branche (fournisseur absent, dimension, délai, défaillance, vecteur refusé, voie réussie : résultats, degraded, not_up_to_date, ordre) ; vector_ids rend None sans repli ; mutation « vector_ids replie » rouge (2 tests) ; banc embedding:: 78/78, feeds:: 112/112 ; batterie de case verte (fmt, complet, defaut, vanyline, embedding seul). Libellé de l'amendement corrigé le 2026-12-04 (voie privée partagée), approuvé par le développeur principal.
+
+Done when:
+  Les `Scenario` sont verts sur `embedding` et `--all-features`, banc joué.
+
+Scenario: les paramètres invalides sont refusés avant tout
+  Given un `MockDatabase` sans attente
+  When la requête est vide, blanche, de 2049 octets, puis le seuil `-0.1`, `2.1`, `NaN`
+  Then `InvalidQuery` nommant le paramètre, sans requête ni appel
+
+Scenario: les plus proches d'abord, bornés
+  Given soixante lignes vectorisées aux distances connues
+  When la recherche se fait sans limite, puis avec 0, 3 et 1000
+  Then 10, 1, 3 puis 50 résultats, distances croissantes, `degraded` faux
+
+Scenario: l'accès borne la recherche
+  Given une ressource `OwnerOnly` avec les lignes de deux comptes, celle d'autrui étant la plus proche, puis une ressource `AdminOnly`
+  When un compte non-admin cherche dans chacune
+  Then seules ses lignes, puis `003` sans appel au fournisseur ; un admin voit tout
+
+Scenario: le seuil écarte les lointains
+  Given trois lignes aux distances 0, 0.3 et 1
+  When le seuil est 0.5, puis absent
+  Then deux résultats, puis trois
+
+Scenario: modèles et dimensions étrangers sont ignorés, une ligne périmée reste
+  Given des lignes du modèle courant dont une `stale`, des lignes d'un autre modèle et d'une autre dimension, et un seuil posé
+  When la recherche a lieu
+  Then aucune erreur, seules les lignes du modèle et de la dimension courants, la périmée comprise
+
+Scenario: sans fournisseur ou fournisseur en échec, le repli se dit
+  Given un service sans fournisseur, puis avec un fournisseur en panne, puis hors délai (`query_timeout_secs` 1), puis rendant un vecteur nul
+  When la même recherche a lieu
+  Then à chaque fois `degraded` vrai, les lignes contenant le mot, sans distance, par clé croissante
+
+Scenario: le repli ne traite pas les jokers et respecte l'accès
+  Given des textes dont un seul contient `50%_`, et une ligne d'autrui le contenant aussi
+  When le repli cherche `50%_`, puis `%`
+  Then seule la ligne de l'appelant au texte littéral, deux fois
+
+Scenario: le compte des lignes non à jour est celui de l'appelant
+  Given une ressource `OwnerOnly` : chez l'appelant une ligne à jour, une neuve, une périmée ; chez autrui cinq neuves
+  When il cherche, avec puis sans fournisseur
+  Then `not_up_to_date` vaut 2 dans les deux cas
+
+Scenario: la voie vectorielle seule ne replie jamais
+  Given une cible dont une ligne contient le texte de la requête, un service sans fournisseur puis un service dont le fournisseur échoue
+  When `vector_ids` est appelée
+  Then elle rend `None` dans les deux cas, sans exécuter de requête de repli ; `search_ids` sur la même entrée rend toujours le repli `degraded`

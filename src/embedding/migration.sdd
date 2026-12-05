@@ -1,0 +1,86 @@
+Spec: migration — colonnes et déclencheur d'une table vectorisée
+
+Platform: Rust/miryad-core/lib — SeaORM `ConnectionTrait`, PostgreSQL + `pgvector` ; feature `embedding`
+
+Purpose:
+  Les deux helpers que les migrations de l'application (et celle des flux) appellent pour rendre une table vectorisable (DSD `miryad-core/embedding`, `FR-2`, `DEC-1`, `DEC-2`, `DEC-4`, `DEC-6`, `DEC-7`). Contrat de schéma. Fichier neuf.
+
+Owns:
+  ./migration.rs
+
+References:
+  /dsd/miryad-core/embedding.md — `FR-2`, `AC-2`, `AC-10` ; ./source.sdd — contrôles de nom ; ./error.sdd ; ./test_support.sdd — banc
+
+Exposes:
+  `pub async fn add_embedding_columns<C: ConnectionTrait>(db: &C, table: &str, source_columns: &[&str]) -> Result<(), DbErr>`.
+  `pub async fn drop_embedding_columns<C: ConnectionTrait>(db: &C, table: &str) -> Result<(), DbErr>`.
+
+Accepts:
+  Des noms **littéraux** écrits dans la migration appelante : jamais lus d'une déclaration d'entité, pour qu'une migration committée ne change pas de sens quand la déclaration change (la doc le dit et montre l'appel depuis `MigrationTrait::up`).
+
+Must:
+  Avant toute requête : `check_table_name`, `check_column_name` sur chaque colonne, et au moins une colonne ; refus en `DbErr::Custom` portant le `Display` d'`InvalidDeclaration` (`001`).
+  Base non PostgreSQL : `DbErr::Custom` portant `MRD-EMBEDDING-004`, sans requête.
+  `add_embedding_columns`, dans cet ordre :
+    1. si `pg_extension` ne contient pas `vector` : `CREATE EXTENSION IF NOT EXISTS vector` ; son échec rend `DbErr::Custom` `004` ;
+    2. si `to_regtype('vector')` est nul (extension hors du `search_path`) : `004` ;
+    3. ajouter les sept colonnes : `embedding vector` (nullable, **sans dimension**) ; `embedding_model text` ; `embedded_at timestamptz` ; `embedding_revision bigint NOT NULL DEFAULT 0` ; `embedding_stale boolean NOT NULL DEFAULT true` ; `embedding_attempts integer NOT NULL DEFAULT 0` ; `embedding_claimed_until timestamptz` ;
+      les défauts sont obligatoires : l'application insère sans connaître ces colonnes ;
+    4. créer la fonction `miryad_embedding_<table>()` (`plpgsql`) qui pose `embedding_revision = OLD.embedding_revision + 1`, `embedding_stale = true`, `embedding_attempts = 0`, `embedding_claimed_until = NULL` et rend `NEW` ;
+    5. créer le déclencheur `miryad_embedding_<table>` `BEFORE UPDATE ... FOR EACH ROW WHEN (OLD.c IS DISTINCT FROM NEW.c OR …)` sur les colonnes source, et elles seules.
+  Aucun index. `vector` ne porte aucune dimension (`DEC-4`).
+  `drop_embedding_columns` : supprimer le déclencheur, la fonction, puis les sept colonnes, dans cet ordre ; ne jamais supprimer l'extension. Non idempotents l'un et l'autre (`DbErr` à la seconde application), comme les migrations de la crate.
+  Tout identifiant interpolé est entre guillemets doubles. Les types et fonctions de `pgvector` restent non qualifiés : le schéma de l'extension doit être dans le `search_path` (documenté, avec le fait que `vector` exige un super-utilisateur pour être créée).
+
+Must not:
+  Créer un index. Toucher à une ligne. Interpoler un nom non contrôlé.
+
+Raises:
+  `DbErr`.
+
+Depends on:
+  ./source.sdd, ./error.sdd, @sea_orm.
+
+Tasks:
+  [x] Lot 3, case E6 : tests d'abord (les deux premiers `Scenario` hors banc, les autres dans `mod banc_pg`), puis ./migration.rs ; déclarer `pub mod migration;` dans ./mod.rs. Jouer le banc avant de cocher.
+    Validé 2026-11-29 (synthèse validator PASS : ordre des requêtes au @source conforme au @Must — garde sans requête, @pg_extension puis @CREATE @EXTENSION conditionnel, @to_regtype, @ALTER des sept colonnes mot pour mot, @fonction @plpgsql et @déclencheur @IS @DISTINCT @FROM sur les sources seules, jamais d'@IF @EXISTS ni d'index ; chaque identifiant interpolé validé puis entre guillemets doubles (@quote) ; @drop @trigger→@fonction→@colonnes, extension jamais touchée ; banc rejoué par le @validator — @6 @passed rc @0 ; sept @tests un par @Scenario, @MockDatabase journal vide, @SQLite mémoire réel, sondes de banc filtrées au schéma courant ; batterie ciblée rc @0 partout ; @get_database_backend correct, règle @"columns" conservatrice, sondes en échec direct→@004 tranché fidèle à @error.sdd).
+    [?] La double @non-idempotence est un @Must sans @Scenario (couvert structurellement par l'absence de @IF @EXISTS, @add rougit au @banc sur table déjà posée) — un @Scenario explicite mériterait la prochaine édition de la spec. Choix provisoire : s'en tenir au @Must.
+    [?] Le test « sans type vector visible » peut déclencher un @CREATE @EXTENSION vector idempotent sur la base partagée du @banc (avant l'échec @to_regtype) — le @validator demande si isoler ce côté mérite un @Scenario. Choix provisoire : acceptable, sans changement.
+
+Done when:
+  Les `Scenario` sont verts sur `embedding` et `--all-features`, banc joué.
+
+Scenario: un nom invalide n'atteint pas la base
+  Given un `MockDatabase` PostgreSQL sans attente
+  When les helpers reçoivent une table hostile, une colonne hostile, puis aucune colonne
+  Then `001` à chaque fois et aucune requête
+
+Scenario: une base non PostgreSQL est refusée
+  Given une base SQLite
+  When les deux helpers sont appelés
+  Then `MRD-EMBEDDING-004`, aucune modification
+
+Scenario: les colonnes et le déclencheur sont posés puis défaits
+  Given sur le banc une table `notes(id, title, body, views)` contenant une ligne
+  When `add_embedding_columns` pour `title` et `body`, puis `drop_embedding_columns`
+  Then après la pose les sept colonnes aux types et défauts décrits, la ligne `stale` à vrai et révision 0, le déclencheur et la fonction présents, aucun index neuf ; après la dépose, plus rien de tout cela et l'extension toujours là
+
+Scenario: seule une colonne source périme la ligne
+  Given la table posée et une ligne dont `stale` est faux, `attempts` 2 et un bail futur
+  When `views` est modifiée, puis `title` réécrit à la même valeur, puis `body` changé, par des `UPDATE` ordinaires
+  Then rien ne bouge deux fois, puis révision 1, `stale` vrai, `attempts` 0 et bail effacé
+
+Scenario: une insertion ignore les colonnes de la crate
+  Given la table posée
+  When une ligne est insérée sans les nommer
+  Then elle est acceptée, `stale` vrai, révision 0, vecteur nul
+
+Scenario: la colonne accepte toute dimension
+  Given la table posée
+  When des vecteurs de dimension 3 et 5 sont écrits sur deux lignes
+  Then les deux sont acceptés
+
+Scenario: sans type vector visible, l'erreur est typée
+  Given une connexion du banc dont le `search_path` est un schéma neuf **sans** `public`
+  When `add_embedding_columns` est appelée
+  Then `MRD-EMBEDDING-004` et la table intacte

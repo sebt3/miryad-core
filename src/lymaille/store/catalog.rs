@@ -203,6 +203,14 @@ impl AgentStore for SeaAgentStore {
 
     async fn put_agent(&self, definition: &AgentDefinition) -> AgentsResult<()> {
         definition.validate()?;
+        // Amendement du 2026-12-03 (lot 6, case A6, `store/catalog.sdd`) : le prompt est un gabarit,
+        // contrôlé à l'écriture (syntaxe seulement). Refus à texte fixe : la cause n'est pas citée.
+        ::lymaille::check_template("system prompt", definition.prompt()).map_err(|_| {
+            AgentsError::InvalidDefinition {
+                id: definition.id().to_owned(),
+                reason: "system prompt template invalid",
+            }
+        })?;
         let caller = principal(&self.identity, &self.subject).await?;
         let kind = check_write(&caller, definition.id()).map_err(|err| deny(&err))?;
         let value = serde_json::to_value(definition)
@@ -483,6 +491,42 @@ mod tests {
                 .to_owned();
             let rows = db.query_all(&select).await.expect("comptage des agents");
             assert!(rows.is_empty(), "aucune ligne écrite dans {table}");
+        }
+    }
+
+    /// `Scenario` « `put_agent` refuse un prompt au gabarit invalide » : au catalogue (admin) puis en
+    /// privé, le refus est le texte fixe de `AgentsError::InvalidDefinition`, sans ligne du gabarit,
+    /// et rien n'est écrit (la lecture rend `None`).
+    #[tokio::test]
+    async fn put_agent_refuse_un_prompt_au_gabarit_invalide() {
+        let db = test_db().await;
+        user(&db, "alice", false).await;
+        user(&db, "root", true).await;
+        let prompt = "Bonjour {{#if cluster}} sans fin";
+        for (subject, id) in [("root", "G_bad"), ("alice", "bad")] {
+            let definition = AgentDefinition::new(id.to_string(), AgentKind::Work, prompt.to_string())
+                .with_profile("qwen".to_string());
+            let store = SeaAgentStore::new(db.clone(), Identity::new(db.clone()), subject.to_string());
+            match store.put_agent(&definition).await {
+                Err(erreur) => {
+                    assert!(
+                        matches!(
+                            &erreur,
+                            AgentsError::InvalidDefinition { reason, .. }
+                                if *reason == "system prompt template invalid"
+                        ),
+                        "le refus est le texte fixe du gabarit pour {id} : {erreur:?}"
+                    );
+                    let texte = erreur.to_string();
+                    assert!(
+                        !texte.contains("{{") && !texte.contains("sans fin"),
+                        "aucune ligne du gabarit dans le refus de {id} : {texte}"
+                    );
+                }
+                Ok(()) => panic!("un prompt au gabarit invalide doit être refusé pour {id}"),
+            }
+            let lu = store.get_agent(id).await.expect("la lecture réussit");
+            assert!(lu.is_none(), "rien n'est écrit pour {id}");
         }
     }
 

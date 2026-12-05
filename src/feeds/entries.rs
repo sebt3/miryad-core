@@ -4,6 +4,9 @@
 //!
 //! Périmètre des cases F12 et F13 : la lecture — [`list_entries`] et [`get_entry`] — et
 //! l'état en écriture — [`set_entry_state`] et [`mark_all_read`] (case F13 de ./entries.sdd).
+//! La case V4 (amendement 2026-11-29) ajoute sous `embedding` les deux fonctions consommées
+//! par la recherche : `subscribed_condition` et `items_by_ids`, sans changer les fonctions
+//! publiques ci-dessus.
 
 use sea_orm::ColumnTrait as _;
 use sea_orm::ConnectionTrait as _;
@@ -387,6 +390,58 @@ pub async fn mark_all_read(
         }
     }
     Ok(total)
+}
+
+/// La **même** règle d'accès que [`list_entries`], en forme `Condition` (`./entries.sdd`,
+/// amendement 2026-11-29) : « le flux de la ligne d'entrée est suivi par `user_id` » — la
+/// sous-requête `abonnements_de`, écrite une seule fois. Consommée par ./search.rs (case V6).
+#[cfg(feature = "embedding")]
+pub(crate) fn subscribed_condition(user_id: i32) -> sea_orm::Condition {
+    sea_orm::Condition::all().add(SimpleExpr::exists(abonnements_de(user_id)))
+}
+
+/// Relit les entrées par identifiant (`./entries.sdd`, amendement 2026-11-29) : dans l'ordre
+/// des identifiants reçus, les seules entrées d'un flux suivi par `user_id` — la règle d'accès
+/// est portée par [`subscribed_condition`] dans la sélection même — avec l'état de l'appelant,
+/// les autres (étrangères ou disparues) omises ; une liste vide ne fait aucune requête. L'état
+/// est relu en une requête `IN` sur les seules lignes trouvées (jamais toutes les entrées de
+/// l'utilisateur, `Must not`). Le `DbErr` traverse nu. Consommée par ./search.rs (case V6).
+#[cfg(feature = "embedding")]
+pub(crate) async fn items_by_ids(
+    db: &sea_orm::DatabaseConnection,
+    user_id: i32,
+    ids: &[i64],
+) -> Result<Vec<EntryItem>, sea_orm::DbErr> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let lignes = entry::Entity::find()
+        .filter(entry::Column::Id.is_in(ids.iter().copied()))
+        .filter(subscribed_condition(user_id))
+        .all(db)
+        .await?;
+    let identifiants: Vec<i64> = lignes.iter().map(|ligne| ligne.id).collect();
+    let etats = if identifiants.is_empty() {
+        Vec::new()
+    } else {
+        state::Entity::find()
+            .filter(
+                state::Column::UserId
+                    .eq(user_id)
+                    .and(state::Column::EntryId.is_in(identifiants)),
+            )
+            .all(db)
+            .await?
+    };
+    let items = ids
+        .iter()
+        .filter_map(|recu| lignes.iter().find(|ligne| ligne.id == *recu).cloned())
+        .map(|ligne| {
+            let id = ligne.id;
+            item_de(ligne, etats.iter().find(|etat| etat.entry_id == id))
+        })
+        .collect();
+    Ok(items)
 }
 
 #[cfg(test)]
@@ -1031,5 +1086,72 @@ mod tests {
             "les 1 201 sont marquées : au-delà d'un lot de 500, la boucle de lots mord"
         );
         assert_eq!(compter_etats(&db).await, 1_201, "une ligne d'état lue par entrée");
+    }
+
+    // ── Scenario « les entrées relues par identifiant restent celles de l'abonné » ────
+
+    /// Des entrées d'un flux suivi par `ana` et d'un flux de `ben`, une lue par `ana` :
+    /// `items_by_ids` reçoit trois identifiants mêlés dans le désordre et rend les seules
+    /// entrées suivies, dans l'ordre reçu (non la table), avec l'état de l'appelante —
+    /// l'étrangère est omise ; puis une liste vide, qui rend rien.
+    #[cfg(feature = "embedding")]
+    #[tokio::test]
+    async fn scenario_les_entrees_relues_par_identifiant_restant_celles_de_l_abonne() {
+        use super::items_by_ids;
+        let db = base().await;
+        let ana = utilisateur(&db, "ana").await;
+        let ben = utilisateur(&db, "ben").await;
+        let flux_ana = inserer_flux(&db, "https://exemple.org/v4-ana.xml").await;
+        let flux_ben = inserer_flux(&db, "https://exemple.org/v4-ben.xml").await;
+        abonner(&db, ana, flux_ana.id).await;
+        abonner(&db, ben, flux_ben.id).await;
+        let e1 = inserer_entree(&db, flux_ana.id, "v4-e1", None).await;
+        let e2 = inserer_entree(&db, flux_ana.id, "v4-e2", None).await;
+        let e3 = inserer_entree(&db, flux_ben.id, "v4-e3", None).await;
+        marquer_lu(&db, ana, e2.id).await;
+
+        // Trois identifiants mêlés dans le désordre : l'étrangère d'abord, puis les suivies
+        // dans un ordre inverse de la table — l'ordre rendu suit la réception, pas la base.
+        let rendues = items_by_ids(&db, ana, &[e3.id, e2.id, e1.id])
+            .await
+            .expect("la relecture par identifiants mêlés réussit");
+        assert_eq!(
+            rendues.iter().map(|item| item.id).collect::<Vec<_>>(),
+            vec![e2.id, e1.id],
+            "les seules entrées suivies, dans l'ordre reçu, l'étrangère e3 omise"
+        );
+        assert!(
+            rendues[0].read_at.is_some(),
+            "e2 est rendue avec l'état de l'appelante : lu"
+        );
+        assert!(rendues[0].liked_at.is_none());
+        assert!(
+            rendues[1].read_at.is_none(),
+            "e1 n'est pas lue par ana : read_at absent"
+        );
+
+        let vide = items_by_ids(&db, ana, &[])
+            .await
+            .expect("une liste vide rend le vide, sans erreur");
+        assert!(vide.is_empty(), "liste vide : rien à rendre");
+    }
+
+    /// Verrou anti-vacuité du « ne fait aucune requête pour une liste vide » : une
+    /// `MockDatabase` sans résultat préparé réussit sur la liste vide (aucune requête émise)
+    /// et rougit à la moindre requête — le second appel prouve que la première réussite
+    /// n'est pas due à une base qui rend tout vide.
+    #[cfg(feature = "embedding")]
+    #[tokio::test]
+    async fn items_by_ids_ne_fait_aucune_requete_pour_une_liste_vide() {
+        use super::items_by_ids;
+        let db = sea_orm::MockDatabase::new(sea_orm::DatabaseBackend::Sqlite).into_connection();
+        let vide = items_by_ids(&db, 1, &[])
+            .await
+            .expect("liste vide : aucune requête n'est émise, même vers une mock sans rien préparé");
+        assert!(vide.is_empty(), "liste vide : rien à rendre");
+        let refus = items_by_ids(&db, 1, &[42])
+            .await
+            .expect_err("anti-vacuité : cette mock rougit dès qu'une requête est émise");
+        let _ = refus;
     }
 }

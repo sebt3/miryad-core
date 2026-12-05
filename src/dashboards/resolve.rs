@@ -301,8 +301,8 @@ mod tests {
         text.replace(url, "<url>")
     }
 
-    /// Base neuve d'un test : schéma `t_<16 hex>` posé par une connexion d'amorçage, pool dont
-    /// le `search_path` est ce schéma (pattern `src/matrix/store/test_support.rs`).
+    /// Base neuve d'un test : schéma `t_<10 chiffres>_<8 hex>` posé par une connexion d'amorçage, pool dont
+    /// le `search_path` est ce schéma (pattern `src/test_pg.rs`).
     async fn pg_schema_db() -> sea_orm::DatabaseConnection {
         let url = pg_url().expect("MIRYAD_TEST_PG_URL posée pour ce test");
         let boot = sea_orm::Database::connect(url.as_str())
@@ -313,15 +313,12 @@ mod tests {
                     scrub_url(&err.to_string(), &url)
                 )
             });
-        let schema = format!("t_{:016x}", rand::random::<u64>());
-        boot.execute_unprepared(&format!("CREATE SCHEMA \"{schema}\""))
-            .await
-            .unwrap_or_else(|err| {
-                panic!(
-                    "création du schéma de test impossible : {}",
-                    scrub_url(&err.to_string(), &url)
-                )
-            });
+        let schema = crate::test_pg::fresh_schema(&boot).await.unwrap_or_else(|err| {
+            panic!(
+                "création du schéma de test impossible : {}",
+                scrub_url(&err.to_string(), &url)
+            )
+        });
         boot.close().await.unwrap_or_else(|err| {
             panic!(
                 "fermeture de l'amorçage impossible : {}",

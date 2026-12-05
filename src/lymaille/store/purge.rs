@@ -8,6 +8,12 @@
 //! (`./audit.sdd`) et journal d'écritures de ressources (`./write_journal.sdd`) plus anciens que
 //! le même seuil. L'application **planifie** l'appel ; la crate ne démarre rien. `now` est un
 //! paramètre — jamais l'horloge — pour des tests déterministes.
+//!
+//! Avant de supprimer les sessions, `purge_sessions` retire les Memory de session
+//! (`MemoryLevel::Session`) dont (`subject`, référence) désigne une session purgée — rapprochement
+//! par (`subject`, identifiant de session), une seule requête (`FR-7`, `DEC-5`). Le compte
+//! correspondant est `PurgeReport::session_memories`. Les Memory `user` et `shared` ne sont jamais
+//! touchées.
 
 use sea_orm::ConnectionTrait;
 use sea_orm::DatabaseConnection;
@@ -20,6 +26,8 @@ use chrono::DateTime;
 use chrono::Duration;
 use chrono::Utc;
 
+use ::lymaille::MemoryLevel;
+
 use crate::lymaille::error::LymailleError;
 
 use super::audit;
@@ -29,6 +37,9 @@ use super::write_journal;
 
 /// Table des sessions, nom complet (`../migration.sdd`, `./session.sdd`).
 const SESSIONS_TABLE: &str = "miryad_lymaille_sessions";
+
+/// Table des mémoires, nom complet (`../migration.sdd`, `./memory.sdd`).
+const MEMORIES_TABLE: &str = "miryad_lymaille_memories";
 
 /// Rétention par défaut proposée à l'application (`./purge.sdd`) : 30 jours.
 pub const DEFAULT_RETENTION: Duration = Duration::days(30);
@@ -45,13 +56,18 @@ pub struct PurgeReport {
     /// Événements de `miryad_lymaille_session_events` supprimés (amendement du 2026-11-14,
     /// issue #81 lot 3).
     pub session_events: u64,
+    /// Mémoires de session (`miryad_lymaille_memories`, niveau `session`) supprimées avec leur
+    /// session (amendement du 2026-12-01, DSD `memoire-semantique#FR-7`, `DEC-5`).
+    pub session_memories: u64,
 }
 
-/// Supprime les sessions `updated_at < now - retention`, puis les erreurs de script, les
+/// Supprime, dans cet ordre, les Memory de session (`session_memories`) dont la session est
+/// purgée, puis les sessions `updated_at < now - retention`, puis les erreurs de script, les
 /// entrées de journal d'écritures et les événements du journal de session `< cutoff`
-/// (`./purge.sdd`). Chaque suppression dans sa propre
-/// requête, sans transaction englobante : une purge partielle reste valide. Idempotente — un
-/// second appel immédiat rend des zéros.
+/// (`./purge.sdd`, `FR-7`, `DEC-5`). Chaque suppression dans sa propre requête, sans transaction
+/// englobante : une purge partielle reste valide. Une interruption entre les deux suppressions
+/// laisse la session en place sans sa mémoire, et le passage suivant termine la purge. Idempotente
+/// — un second appel immédiat rend des zéros.
 ///
 /// # Errors
 ///
@@ -74,6 +90,32 @@ pub async fn purge_sessions(
     let cutoff = now
         .checked_sub_signed(retention)
         .ok_or_else(|| LymailleError::InvalidDefinition("retention out of calendar range".to_owned()))?;
+    // Les Memory de session partent avec leur session, avant elle (`./purge.sdd`, `FR-7`, `DEC-5`) :
+    // rapprochement par (`subject`, identifiant de session), une seule requête, niveau `session` seul.
+    let session_memories = Query::delete()
+        .from_table(Alias::new(MEMORIES_TABLE))
+        .and_where(Expr::col(Alias::new("level")).eq(MemoryLevel::Session.as_str()))
+        .and_where(Expr::exists(
+            Query::select()
+                .expr(Expr::val(1))
+                .from(Alias::new(SESSIONS_TABLE))
+                .and_where(
+                    Expr::col((Alias::new(SESSIONS_TABLE), Alias::new("subject")))
+                        .equals((Alias::new(MEMORIES_TABLE), Alias::new("subject"))),
+                )
+                .and_where(
+                    Expr::col((Alias::new(SESSIONS_TABLE), Alias::new("session_id")))
+                        .equals((Alias::new(MEMORIES_TABLE), Alias::new("reference"))),
+                )
+                .and_where(Expr::col((Alias::new(SESSIONS_TABLE), Alias::new("updated_at"))).lt(cutoff))
+                .to_owned(),
+        ))
+        .to_owned();
+    let session_memories = db
+        .execute(&session_memories)
+        .await
+        .map_err(|error| LymailleError::Store(db_text(&error)))?
+        .rows_affected();
     let statement = Query::delete()
         .from_table(Alias::new(SESSIONS_TABLE))
         .and_where(Expr::col(Alias::new("updated_at")).lt(cutoff))
@@ -92,6 +134,7 @@ pub async fn purge_sessions(
         script_errors,
         write_journal: journal,
         session_events,
+        session_memories,
     })
 }
 
@@ -219,6 +262,7 @@ mod tests {
                 script_errors: 1,
                 write_journal: 1,
                 session_events: 0,
+                session_memories: 0,
             },
             "une trace de chaque table disparaît"
         );
@@ -256,6 +300,7 @@ mod tests {
                 script_errors: 0,
                 write_journal: 0,
                 session_events: 0,
+                session_memories: 0,
             },
             "un second appel immédiat rend trois zéros"
         );
@@ -377,6 +422,123 @@ mod tests {
             .await
             .expect("la seconde purge réussit");
         assert_eq!(second.session_events, 0, "un second appel immédiat rend zéro");
+    }
+
+    /// Ligne de session dont `updated_at` est un instant (`DateTime<Utc>`) lié comme le fait la
+    /// purge : même format que `cutoff` sous SQLite (texte) et sous PostgreSQL (timestamp).
+    async fn insert_session_at(
+        db: &DatabaseConnection,
+        subject: &str,
+        id: &str,
+        at: chrono::DateTime<chrono::Utc>,
+    ) {
+        let statement = Query::insert()
+            .into_table(Alias::new("miryad_lymaille_sessions"))
+            .columns(["subject", "session_id", "kind", "state", "updated_at"])
+            .values(vec![
+                Expr::val(subject),
+                Expr::val(id),
+                Expr::val("work"),
+                Expr::val("{}"),
+                Expr::val(at),
+            ])
+            .expect("colonnes de session de test")
+            .to_owned();
+        db.execute(&statement).await.expect("session de test insérée");
+    }
+
+    /// Borne exacte : une session inactive depuis exactement la rétention (`updated_at ==
+    /// cutoff`) et sa Memory de session sont **conservées** (la purge supprime `< cutoff`, pas
+    /// `<=`), dans les deux suppressions.
+    #[tokio::test]
+    async fn the_exact_cutoff_is_kept() {
+        let db = test_db().await;
+        insert_session_at(&db, "alice", "s-borne", now() - chrono::Duration::days(30)).await;
+        insert_memory(&db, "alice", "session", "s-borne", "m-borne").await;
+
+        let report = purge_sessions(&db, now(), DEFAULT_RETENTION)
+            .await
+            .expect("la purge réussit");
+        assert_eq!(report.sessions, 0, "la session au seuil exact reste : {report:?}");
+        assert_eq!(
+            report.session_memories, 0,
+            "sa Memory de session reste : {report:?}"
+        );
+        assert_eq!(
+            count_all(&db, "miryad_lymaille_sessions").await,
+            1,
+            "la session reste"
+        );
+        assert_eq!(
+            count_all(&db, "miryad_lymaille_memories").await,
+            1,
+            "la Memory reste"
+        );
+    }
+
+    /// Mémoire posée brutalement (`subject`, niveau, référence, identifiant).
+    async fn insert_memory(db: &DatabaseConnection, subject: &str, level: &str, reference: &str, id: &str) {
+        db.execute_unprepared(&format!(
+            "INSERT INTO miryad_lymaille_memories (subject, level, reference, memory_id, memory) \
+             VALUES ('{subject}', '{level}', '{reference}', '{id}', '{{}}')"
+        ))
+        .await
+        .expect("mémoire de test insérée");
+    }
+
+    /// `Scenario` « la mémoire de session part avec sa session » (2026-12-01, `FR-7`, `DEC-5`) :
+    /// session `s1` d'`alice` de 40 jours et session `s1` de `bob` de 1 jour, chacune avec une
+    /// Memory de session ; une Memory utilisateur d'`alice` de référence `alice`. Seule la Memory
+    /// de session d'`alice` disparaît ; un second appel rend zéro.
+    #[tokio::test]
+    async fn the_session_memories_follow_their_session() {
+        let db = test_db().await;
+        insert_session(&db, "alice", "s1", &ago(40)).await;
+        insert_session(&db, "bob", "s1", &ago(1)).await;
+        insert_memory(&db, "alice", "session", "s1", "m-alice").await;
+        insert_memory(&db, "bob", "session", "s1", "m-bob").await;
+        insert_memory(&db, "alice", "user", "alice", "m-user").await;
+
+        let report = purge_sessions(&db, now(), DEFAULT_RETENTION)
+            .await
+            .expect("la purge réussit");
+        assert_eq!(
+            report.session_memories, 1,
+            "seule la Memory de session d'alice part : {report:?}"
+        );
+        assert_eq!(report.sessions, 1, "la session d'alice part : {report:?}");
+        assert_eq!(
+            count_all(&db, "miryad_lymaille_memories").await,
+            2,
+            "la Memory de session de bob et la Memory utilisateur d'alice restent"
+        );
+        let second = purge_sessions(&db, now(), DEFAULT_RETENTION)
+            .await
+            .expect("la seconde purge réussit");
+        assert_eq!(second.session_memories, 0, "un second appel rend zéro");
+    }
+
+    /// Les Memory `user` et `shared` ne sont jamais purgées (`Must`, `DEC-5`), même quand leur
+    /// référence vaut l'identifiant d'une session purgée : seul le niveau `session` est visé.
+    #[tokio::test]
+    async fn the_user_and_shared_memories_are_never_purged() {
+        let db = test_db().await;
+        insert_session(&db, "alice", "s1", &ago(40)).await;
+        insert_memory(&db, "alice", "user", "s1", "m-user").await;
+        insert_memory(&db, "alice", "shared", "s1", "m-shared").await;
+
+        let report = purge_sessions(&db, now(), DEFAULT_RETENTION)
+            .await
+            .expect("la purge réussit");
+        assert_eq!(
+            report.session_memories, 0,
+            "aucune Memory de session : {report:?}"
+        );
+        assert_eq!(
+            count_all(&db, "miryad_lymaille_memories").await,
+            2,
+            "les Memory user et shared de même référence restent"
+        );
     }
 
     /// Ligne du journal de session posée brutalement (le test n'exerce pas le store, seulement

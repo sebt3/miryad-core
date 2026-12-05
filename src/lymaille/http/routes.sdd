@@ -58,7 +58,7 @@ Tasks:
     `Message::User`, `TurnEnded { outcome: valid, response }` pour chaque réponse d'assistant non vide, et `ToolCallSummary { turn, tool, call_id, has_result }`
     pour chaque `ToolCall` d'un message d'assistant (`has_result` = un `Message::ToolResult` de même `call_id` suit) ; textes passés au `Redactor` ; ni arguments d'outil,
     ni contenu de `ToolResult`, ni `System`, `Boundary`, ni `Discarded` (réponse écartée, `lymaille` 0.2.0, conservée pour audit seulement — jamais rendue ni comptée comme tour). Variantes ajoutées à `../interactive/event.sdd` (tâche associée).
-    **Limite assumée** : l'état amont ne porte aucun horodatage par message ; `at` vaut l'instant de création de la session pour tous les événements de l'historique
+    **Limite assumée, levée le 2026-12-02 par la case M0b (`lymaille` 0.5.1 horodate ses messages)** : l'état amont ne porte aucun horodatage par message ; `at` vaut l'instant de création de la session pour tous les événements de l'historique
     (champ à ne pas utiliser comme date par le client) — à rouvrir si `lymaille` horodate ses messages. Amender le `Must` et le Scenario « historique puis abonnement ».
     Remplacer le test `le_mapping_de_l_historique_rend_les_tours_acheves` (qui verrouille l'absence) par des tests couvrant les trois variantes, l'ordre, l'expurgation
     et l'absence d'arguments. Le DSD reçoit une note datée sous `DEC-30` (déjà posée).
@@ -94,6 +94,12 @@ Tasks:
       quatre nouveaux `.ts` : la liste d'`export_typescript` (./../interactive/event.rs) ne porte que les cinq corps d'origine, et
       ./../interactive/event.sdd ne porte aucune tâche correspondante. Tâche à inscrire dans ./../interactive/event.sdd (les quatre
       `.ts` dans la liste d'export), hors du périmètre de cette spec — le reliquat du lot #72 est là.
+  [x] Lot 4, case M0b — dates des messages (`lymaille` 0.5.0, `sebt3/lymaille#26` ; DSD `miryad-core/lymaille` `OI-19`) : la limite assumée de la
+    clôture R12 est levée. `history_events` date chaque événement de l'instant de son message (`Message::at()`, RFC 3339 UTC comme aujourd'hui) ; un
+    message sans instant (état sauvegardé avant le format 1.2) garde l'instant de création de la session. `ToolCallSummary` prend l'instant du message
+    d'assistant qui porte l'appel. Test d'abord : un état dont les messages portent trois instants distincts rend trois `at` distincts dans l'ordre ;
+    un état sans instant rend la création de session pour tous. Le doc-comment de la limite `DEC-30` est retiré de ./routes.rs. Après M0a.
+    Validé le 2026-12-02 (validator, PASS : at = Message::at() avec repli sur la création de session, ToolCallSummary daté de son message d'assistant, doc-comment DEC-30 retiré ; 2 tests (instants distincts dans l'ordre, repli) ; mutations « at = création », « ToolCallSummary = message suivant » et « ToolCallSummary = création » toutes rouges ; fmt, test/clippy --all-features (2199 passés) et défaut (631 passés), clippy lymaille seul verts ; seul ./routes.rs touché).
 
 Done when:
   Les `Scenario` sont verts sous `lymaille` ; la spec est relue et approuvée avant ./routes.rs.

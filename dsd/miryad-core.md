@@ -108,6 +108,20 @@ contenus d'origine restent consultables par Git :
     - **Consequences:** la 0.5.0 est une très grosse version ; ordre de dépendance : `events` → `triggers` → `feeds` → `embedding` (et `notifications` après `events`) ; `dashboards` est indépendant. Les modules amont `prometheus` et `loki` (tâche L1) ne sont pas un besoin de `vanyline` : leur maintien dans la 0.5.0 est à confirmer.
     - **Source:** user instruction, 2026-11-24
 
+- **DEC-3 - La 0.5.0 attend la mémoire et les skills des agents (2026-12-01, amende `DEC-2`)**
+    - **Context:** les sessions interactives ne montent ni mémoire ni outil `skill` ; la Solution `memoire-semantique` était prévue hors de la 0.5.0.
+    - **Decision:** `miryad-core/memoire-semantique` entre dans la 0.5.0, en deux lots avant la release.
+    - **Alternatives:** après la 0.5.0.
+    - **Consequences:** la release recule d'au moins deux lots.
+    - **Source:** user instruction, 2026-12-01
+
+- **DEC-4 - PostgreSQL est le seul moteur ; SQLite sort du produit et des tests (2026-12-04)**
+    - **Context:** SQLite n'a jamais été une cible de production. Il est entré par les tests (`test_support::test_db`, base mémoire), proposé pour les simplifier et accepté alors ; à l'usage, il dessert le projet. Il a caché pendant un mois un bug de production sous PostgreSQL (garde d'activation des toolsets, `json = jsonb`, depuis ff4177e), et il fait dépendre au moins un test d'une propriété propre à SQLite (pool à une connexion, test du hub).
+    - **Decision:** PostgreSQL est le seul moteur supporté. La production étant sous PostgreSQL, c'est sous PostgreSQL que le SQL se prouve. Partout où SQLite peut cacher un bug — dès que les moteurs diffèrent : types `json`/`jsonb`, vectorisation, `NOTIFY`, comportement du pool, SQL brut —, les tests passent à des mocks pour la logique et à PostgreSQL réel (banc local, job `banc-pg`, e2e en CI) pour le SQL. La migration est **progressive** (précision du 2026-12-04) : ces tests-là migrent maintenant ; ceux qui restent a priori valides sous SQLite, comme le CRUD portable de `MiryadResource` par SeaORM, peuvent rester jusqu'à ce qu'on les reprenne. SQLite sort du code de production (branches « hors PostgreSQL » des migrations, feature `sqlx-sqlite` des dépendances normales) quand plus aucun test n'en dépend. Ce retrait n'est pas tenu pour une rupture d'API : le support n'a jamais été voulu ni utilisé.
+    - **Alternatives:** garder SQLite comme boucle locale et jouer toute la bibliothèque sur PostgreSQL en CI (écartée : la double cible reste, et la boucle locale continue de mentir) ; retrait en 0.6 comme rupture (écartée : il n'y a rien à rompre).
+    - **Consequences:** une première vague, juste après le lot 7 et avant la tâche R, migre les tests des zones où les moteurs diffèrent (`OI-2`) ; le reste suit au fil des reprises. Aucun test neuf de ces zones ne s'appuie sur SQLite.
+    - **Source:** user instruction, 2026-12-04
+
 ## Solution Landscape
 
 - `miryad-core/resource-model` : le trait `MiryadResource`, les migrations internes et les hooks CRUD.
@@ -131,7 +145,7 @@ contenus d'origine restent consultables par Git :
 - `miryad-core/events` : journal d'événements unique (boîte d'envoi transactionnelle, dispatcher durable) — ouverte le 2026-11-24, **conception en cours**, rien de spécifié.
 - `miryad-core/triggers` : liaisons horaire ou événement vers un run de workflow, exactement un run par événement — ouverte le 2026-11-24, **conception en cours**.
 - `miryad-core/notifications` : liste de notifications par utilisateur, audience fixée par l'émetteur, coupure par l'utilisateur, surfaces REST et MCP — ouverte le 2026-11-24, **conception arbitrée le 2026-11-27**.
-- `miryad-core/memoire-semantique` : consommateur `lymaille` du service d'embedding (`Memory`, skills) — ouverte le 2026-11-23, recadrée le 2026-11-24, **conception à faire**, rien de spécifié.
+- `miryad-core/memoire-semantique` : mémoire et outil `skill` dans les sessions des agents, puis leur recherche par le sens sur le service d'embedding — ouverte le 2026-11-23, **conception arbitrée le 2026-12-01**, rien de spécifié.
 
 Relations : `rest-api`, `mcp` et `frontend` consomment `resource-model` et `access-control` ; `auth` produit le principal
 que `rest-api` et `mcp` consomment ; `systemone` et `matrix` fournissent des kinds à `workflow` ; `lymaille` (cible)
@@ -165,3 +179,5 @@ Les anciennes références « roadmap N » encore présentes dans des lignes d'h
 - **OI-1:** Une feature n'entre pas en spec sans arbitrage explicite. Le registre de ces arbitrages vit désormais dans
   les Open Issues et les `TBD` de chaque Solution, et non plus dans une page de roadmap unique. **TBD :** décider si une
   vue transverse des Open Issues est utile. Elle s'obtient aujourd'hui par `grep -rn "Open Issues" dsd/`.
+
+- **OI-2:** Première vague de `DEC-4`, après le lot 7 et avant la tâche R : inventaire des tests sur SQLite des zones où les moteurs diffèrent (au moins `lymaille` interactif et stores, `embedding`, `events`, `feeds`, tout SQL brut), puis découpe en lots. Déjà relevé (2026-12-04) : `tests/events_dispatch.rs`, helper `block()` (un runtime neuf par appel, pool sqlx partagé) — `scenario_la_purge_respecte_la_retention_et_la_remise_a_tous` échoue parfois sous PostgreSQL (« Tokio context … being shutdown »), local seulement (la CI ne pose pas `MIRYAD_TEST_PG_URL` hors des courses `--ignored`). **TBD :** liste exacte, établie par l'inventaire.

@@ -1,0 +1,99 @@
+Spec: test_pg — schémas jetables du banc PostgreSQL, nommés et purgés
+
+Platform: Rust/miryad-core/lib — `#[cfg(all(test, feature = "db"))]` ; aucun effet hors des tests
+
+Purpose:
+  Empêcher l'accumulation des schémas de test sur le banc PostgreSQL local. Chaque test de banc crée un schéma `t_<16 hex>` migré et ne
+    le supprime jamais : le 2026-12-04, le banc `miryad-pgvector` en portait 1,3 million de fichiers (12 Go) et a été tué par l'OOM, puis
+    recréé. La CI n'est pas concernée (service jetable par job). Arbitrage du développeur principal du 2026-12-04 : purge à l'amorçage,
+    case Q4 du lot 7. Un seul point de création des schémas, au lieu des dix copies actuelles. Fichier neuf.
+
+Owns:
+  ./test_pg.rs
+
+Can modify:
+  ./lib.rs — la seule déclaration `#[cfg(all(test, feature = "db"))] pub(crate) mod test_pg;`.
+  Neuf sites qui créent aujourd'hui un schéma `t_<16 hex>`, et seulement les lignes qui le nomment et le créent, remplacées par un appel à
+    `fresh_schema`, plus leurs commentaires de doc qui décrivent ce nommage (« `t_<16 hex>` », « les schémas créés restent ») :
+    ./dashboards/migration.rs, ./dashboards/resolve.rs, ./triggers/migration.rs, ./feeds/poll.rs, ./feeds/subscriptions.rs,
+    ./lymaille/store/mod.rs, ./embedding/migration.rs, ./events/migration.rs, ./embedding/test_support.rs — tous dans du code `cfg(test)`.
+  **Amendement du 2026-12-04 (validation de Q4 en échec, arbitrage du développeur principal)** : ./matrix/store/test_support.rs **n'appelle
+    pas** `crate::test_pg` — le garde-fou d'extractibilité de ./matrix/store/mod.sdd interdit tout `crate::` hors du store Matrix
+    (`tests/matrix_store_isolation.rs`). Il garde son propre nommage, au **format horodaté** ci-dessous (ligne de nommage et commentaire de
+    doc seulement), pour que la purge commune le reconnaisse et le nettoie.
+  **Second amendement du 2026-12-04 (seconde validation en échec : une mutation du filtre de format rejouée sur le banc a supprimé `public`
+    et l'extension `vector`)** : mêmes règles que Matrix — nommage local au format horodaté, ligne de nommage seulement — pour les trois tests
+    d'intégration qui ne peuvent pas atteindre `crate::test_pg` : /tests/events_config.rs, /tests/events_dispatch.rs,
+    /tests/workflow_restate.rs. Les commentaires qui renvoient encore au « pattern `src/matrix/store/test_support.rs` » dans
+    ./dashboards/migration.rs, ./dashboards/resolve.rs et ./events/migration.rs renvoient à ce fichier.
+
+References:
+  /dsd/miryad-core.md — `DEC-4` (PostgreSQL seul moteur), `OI-2` ; ./embedding/test_support.sdd (`pg_db`) ; ./lymaille/store/mod.sdd
+    (`test_support::test_db`)
+
+Must:
+  `pub(crate) async fn fresh_schema(boot: &DatabaseConnection) -> Result<String, DbErr>` : purge les schémas périmés (une fois par
+    processus, ci-dessous), puis crée et rend un schéma neuf nommé `t_<secondes Unix, 10 chiffres décimaux>_<8 hex minuscules aléatoires>`. Le
+    `search_path` reste posé par l'appelant, comme aujourd'hui.
+  Purge, **une seule fois par processus de test** (premier appel ; un `OnceCell` asynchrone, les appels concurrents l'attendent) :
+    `DROP SCHEMA … CASCADE` de chaque schéma dont le nom suit le format ci-dessus et dont l'horodatage a **plus de quinze minutes** (amendement du 2026-12-04 : une heure laissait plus de 1 000 schémas récents saturer le banc ; un passage complet dure une à deux minutes), un schéma
+    par requête. Les schémas d'une exécution en cours, plus récents, ne sont jamais touchés.
+  Un schéma au format historique `t_<16 hex minuscules>` (sans horodatage) est purgé aussi : plus aucun site ne le crée. La reconnaissance
+    des deux formats n'accepte que les chiffres et `a`-`f` minuscules.
+  Une purge en échec (droit refusé, schéma disparu entre-temps, verrou) n'échoue pas le test : elle est tracée en `tracing::warn!` sans
+    l'URL du banc, et la création du schéma neuf a lieu quand même.
+  Aucun nom de schéma hors de ces deux formats n'est jamais supprimé (en particulier `public`). **Défense en profondeur** (second
+    amendement du 2026-12-04) : la requête de listage ne rend que les noms `LIKE 't\_%'` ; puis, avant tout filtre de format, le code écarte
+    en dur `public`, `information_schema` et tout nom en `pg_` ; un défaut du filtre de format ne peut donc jamais atteindre ces schémas.
+  `pub(crate) async fn fresh_schema_avec(boot, purge)` — la purge injectable ; `fresh_schema` lui délègue avec la purge réelle. Un échec de
+    la purge injectée est tracé et n'empêche pas la création.
+  La reconnaissance des noms (format, horodatage, péremption) est une fonction pure, testée **sans base** ; toute mutation de ce filtre se
+    prouve sur ces tests purs, jamais contre le banc.
+
+Must not:
+  Afficher l'URL du banc ; supprimer un schéma récent ; exister hors de `cfg(test)` ; modifier autre chose que la création du schéma dans
+    les dix sites.
+
+Raises:
+  `DbErr` à la création du schéma neuf (la purge n'en lève pas).
+
+Depends on:
+  @sea_orm, @tokio, @rand (nom aléatoire ; présent sous `db`).
+
+Tasks:
+  [x] Lot 7, case Q4 (après la recréation du banc du 2026-12-04, avant ../.github/workflows/workflows.sdd Q3) : tests d'abord, sous le
+    banc (`Scenario` ci-dessous), puis ./test_pg.rs, la déclaration, les neuf sites et le nommage local de Matrix ; `cargo test` complet
+    (tests d'intégration compris, dont `tests/matrix_store_isolation.rs`) vert sur les quatre profils. Preuve : après deux passages de
+    `--include-ignored lymaille::` séparés de plus d'une heure (ou avec un seuil injecté par le test), le nombre de schémas `t_%` du banc ne
+    croît plus au-delà d'un passage ; mutations « seuil ignoré » (un schéma récent purgé) et « format ignoré » (`public` ou un schéma
+    étranger purgé) rouges ; amendement du 2026-12-04, rouges aussi : « purge à chaque appel » (le test compte les purges elles-mêmes, pas
+    un compteur interne au `OnceCell`), « un échec de purge fait échouer `fresh_schema` » (l'échec est provoqué à l'intérieur de
+    `fresh_schema`, par une purge injectable), « `CASCADE` retiré » (le schéma périmé de la fixture contient une table), « majuscules
+    acceptées » (dans chaque format, dont la partie aléatoire du format horodaté) ; second amendement : « la purge injectée en échec fait
+    échouer `fresh_schema_avec` », « exclusion en dur de `public` retirée » et « filtre `LIKE` retiré » rouges — les deux dernières par un
+    test pur ou par un faux listage, **jamais** contre le banc.
+
+    Validé le 2026-12-04 (validator, Claude Sonnet, quatre passes — deux FAIL sur les tests, un FAIL sur le garde-fou d'extractibilité de Matrix, corrigés par deux amendements) : formats horodaté et historique en hex minuscule ; purge unique par processus (`OnceCell`, purges réellement comptées) ; seuil strict d'une heure ; `DROP SCHEMA … CASCADE` ; défense en profondeur (listage `LIKE 't\_%'`, exclusions en dur `public`/`information_schema`/`pg_*` avant le format, via `perime_avec` injectable) prouvée par tests purs, mutations rouges sans banc ; purge injectable (`fresh_schema_avec`) ; traces d'échec capturées, en `WARN`, sans l'URL réelle (retrait, fuite, `info!` rouges ; la dernière rejouée par la session principale) ; Matrix et trois tests d'intégration au format local horodaté ; batterie verte (fmt, clippy quatre profils, `cargo hack` 18, `cargo test` complet bibliothèque et intégration, `specdd lint`). Incident pendant la validation : une mutation « format ignoré » jouée contre le banc a supprimé `public` et `vector`, restaurés par le validator ; aucune mutation de filtre n'a plus été jouée contre le banc.
+  [x] Lot 7, case Q4b (2026-12-04, arbitrage du développeur principal après un second OOM du banc) : seuil de péremption ramené à quinze
+    minutes (`STALE_AFTER_SECS = 900`) ; tests de seuil alignés (exactement quinze minutes : épargné ; une seconde de plus : périmé) ;
+    mutation « seuil d'une heure » rouge, en test pur, jamais contre le banc.
+    Validé le 2026-12-04 (validator, Claude Sonnet) : seuil de péremption à 900 s, borne stricte (900 épargné, 901 périmé), constante épinglée par le test ; cinq commentaires de doc seuls modifiés hors `test_pg.rs` ; mutation « seuil d'une heure » rouge en test pur sans banc ; fmt, clippy quatre profils et `specdd lint` verts ; `cargo test` vert en socle et défaut (l'échec vanyline/complet relevait de Q5, en cours).
+Done when:
+  Les `Scenario` sont verts sous le banc ; les dix sites passent par `fresh_schema` ; le banc et les suites `--include-ignored` qui créent
+    des schémas restent verts.
+
+Scenario: un schéma périmé est purgé, un schéma récent est épargné
+  Given sur le banc un schéma au format horodaté vieux de deux heures, un autre de deux minutes, un schéma historique `t_<16 hex>` et un
+    schéma `autre_schema`
+  When la purge s'exécute
+  Then le vieux et l'historique ont disparu, le récent et `autre_schema` existent toujours
+
+Scenario: la purge n'a lieu qu'une fois par processus
+  Given deux appels successifs à `fresh_schema` dans le même processus
+  When le second s'exécute
+  Then aucune nouvelle purge n'est tentée, et les deux schémas rendus sont distincts et existent
+
+Scenario: une purge en échec n'empêche pas le test
+  Given une purge qui échoue (un schéma périmé qu'un autre processus vient de supprimer)
+  When `fresh_schema` est appelé
+  Then le schéma neuf est créé et rendu, et l'échec est tracé sans l'URL

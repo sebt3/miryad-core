@@ -5,6 +5,9 @@
 //! Le module `feed_reader` publie trois fonctions de lecture — `subscriptions(options)`,
 //! `entries(options)` et `entry(id)` — toujours pour l'utilisateur de `caller_of(db, subject)` :
 //! jamais d'identifiant d'utilisateur en argument, jamais d'URL libre, jamais d'écriture.
+//! Sous la feature `embedding`, `FeedsHostModule::with_search` y ajoute
+//! `search(query)` et `search(query, options)` — la recherche des entrées suivies, déléguée à
+//! `search_entries` de ./search.rs (amendement 2026-11-29 de ./host.sdd).
 //! L'enrobage d'autorité de `/src/lymaille/host_module.rs` (`Guarded`) est seul juge de l'accès
 //! (`Must not` de ./host.sdd) ; la conversion des valeurs sortantes est celle de
 //! `/src/lymaille/resource_module.rs` (`json_to_dynamic`), les tables d'options entrantes étant
@@ -21,17 +24,33 @@ use super::config::FeedsService;
 use super::entries::{self, EntryFilter};
 use super::error::{FeedsError, FeedsFailure};
 use super::subscriptions;
-use crate::lymaille::host_module::{HostAccess, HostCallError, HostFunction, HostModule};
+#[cfg(feature = "embedding")]
+use crate::embedding::config::EmbeddingService;
+#[cfg(feature = "embedding")]
+use crate::embedding::error::{EmbeddingError, EmbeddingFailure};
+#[cfg(feature = "embedding")]
+use crate::embedding::search::SearchParams;
+use crate::lymaille::host_module::{HostAccess, HostCall, HostCallError, HostFunction, HostModule};
 use crate::lymaille::identity::caller_of;
 use crate::lymaille::resource_module::{dynamic_to_json, json_to_dynamic};
 use crate::query::Pagination;
 use vynil_core::rt::block_on;
 
+/// Table vectorisée des entrées (`./vector.sdd`, reprise de `./search.rs`) : `with_search` la
+/// exige enregistrée dans le service d'embedding avant d'ajouter la fonction `search`.
+#[cfg(feature = "embedding")]
+const TABLE_ENTREES: &str = "miryad_feeds_entries";
+
 /// Module d'hôte Rhai des flux (`./host.sdd`, `Exposes`) : la valeur que l'application enregistre
 /// elle-même dans [`HostModules`](crate::lymaille::host_module::HostModules) — rien n'est monté
-/// d'office. Champ privé : seule la construction par [`FeedsHostModule::new`] compte.
+/// d'office. Champ privé : seule la construction par [`FeedsHostModule::new`] compte, et par
+/// [`FeedsHostModule::with_search`] sous la feature `embedding`.
 pub struct FeedsHostModule {
     service: FeedsService,
+    /// Service d'embedding portant la cible des entrées : absent (module construit par `new`),
+    /// aucune fonction `search` n'est exposée (amendement 2026-11-29 de ./host.sdd).
+    #[cfg(feature = "embedding")]
+    embedding: Option<EmbeddingService>,
 }
 
 impl FeedsHostModule {
@@ -39,7 +58,32 @@ impl FeedsHostModule {
     /// dernier n'est **jamais** appelé ici : `Must not` de ./host.sdd).
     #[must_use]
     pub fn new(service: FeedsService) -> Self {
-        Self { service }
+        Self {
+            service,
+            #[cfg(feature = "embedding")]
+            embedding: None,
+        }
+    }
+
+    /// Ajoute la recherche sémantique au module (amendement 2026-11-29 de ./host.sdd, DSD
+    /// `embedding` `FR-8`) : `feed_reader::search(query)` et `feed_reader::search(query, options)`
+    /// lisent sur la base du `service` d'embedding, bornées aux flux suivis par `search_entries`
+    /// de ./search.rs — la règle d'abonnement n'est jamais redécidée ici.
+    ///
+    /// # Panics
+    ///
+    /// Erreur de programmation, jamais une requête : la table des entrées de flux doit être
+    /// enregistrée dans le `service` (`register_feed_entries` de ./vector.sdd). Le message cite
+    /// la table.
+    #[cfg(feature = "embedding")]
+    #[must_use]
+    pub fn with_search(mut self, service: EmbeddingService) -> Self {
+        assert!(
+            service.target(TABLE_ENTREES).is_some(),
+            "`feeds` has no embedding target registered for table `{TABLE_ENTREES}` — refusing to mount its search function",
+        );
+        self.embedding = Some(service);
+        self
     }
 }
 
@@ -52,12 +96,12 @@ impl HostModule for FeedsHostModule {
         HostAccess::Authenticated
     }
 
-    fn functions(&self, subject: &str) -> Vec<HostFunction> {
-        let subject = subject.to_owned();
+    fn functions(&self, call: &HostCall) -> Vec<HostFunction> {
+        let subject = call.subject().to_owned();
         let subscriptions_handle = (self.service.clone(), subject.clone());
         let entries_handle = (self.service.clone(), subject.clone());
-        let entry_handle = (self.service.clone(), subject);
-        vec![
+        let entry_handle = (self.service.clone(), subject.clone());
+        let mut functions = vec![
             HostFunction {
                 name: "subscriptions",
                 params: 1,
@@ -73,7 +117,23 @@ impl HostModule for FeedsHostModule {
                 params: 1,
                 call: Arc::new(move |args: &mut [Dynamic]| entree_pour(&entry_handle, args)),
             },
-        ]
+        ];
+        #[cfg(feature = "embedding")]
+        if let Some(embedding) = self.embedding.clone() {
+            let recherche_handle = (self.service.clone(), embedding.clone(), subject.clone());
+            functions.push(HostFunction {
+                name: "search",
+                params: 1,
+                call: Arc::new(move |args: &mut [Dynamic]| recherche_pour(&recherche_handle, args)),
+            });
+            let options_handle = (self.service.clone(), embedding, subject.clone());
+            functions.push(HostFunction {
+                name: "search",
+                params: 2,
+                call: Arc::new(move |args: &mut [Dynamic]| recherche_pour(&options_handle, args)),
+            });
+        }
+        functions
     }
 }
 
@@ -278,19 +338,108 @@ fn entree_pour(handle: &(FeedsService, String), args: &mut [Dynamic]) -> Result<
     }
 }
 
+/// Un champ flottant optionnel d'une table d'options (`max_distance`) : absent ou `()` vaut
+/// `None` ; un nombre non convertible en flottant ou un autre type est un type faux — `invalid
+/// arguments`. Les bornes du seuil relèvent de `validate` de `../embedding/search.rs`, pas d'ici
+/// (précédent `search_options` de `/src/lymaille/resource_module.rs`).
+#[cfg(feature = "embedding")]
+fn champ_f64(options: &JsonMap<String, JsonValue>, cle: &str) -> Result<Option<f64>, HostCallError> {
+    match options.get(cle) {
+        None | Some(JsonValue::Null) => Ok(None),
+        Some(JsonValue::Number(nombre)) => nombre.as_f64().map(Some).ok_or_else(invalid_arguments),
+        Some(_) => Err(invalid_arguments()),
+    }
+}
+
+/// Rendu d'une issue de `search_entries` de ./search.rs : donnée convertie comme les autres
+/// fonctions (`json_to_dynamic` — `distance` rendu `()` en mode dégradé) ; refus de `validate`
+/// (`InvalidQuery` : requête ou seuil) → `invalid arguments` sans nommer la borne ; tout autre
+/// échec → `internal error` (traduction aux messages fixes de ./host.sdd, précédent
+/// `From<EmbeddingFailure>` de `/src/lymaille/resource_module.rs`).
+///
+/// # Errors
+///
+/// [`HostCallError`] portant `invalid arguments` ou `internal error` ; « internal error » aussi
+/// si la valeur ne se sérialise pas.
+#[cfg(feature = "embedding")]
+fn rendu_recherche(
+    issue: Result<crate::embedding::search::SearchResults<entries::EntryItem>, EmbeddingFailure>,
+) -> Result<Dynamic, HostCallError> {
+    match issue {
+        Ok(resultats) => serde_json::to_value(resultats)
+            .map(json_to_dynamic)
+            .map_err(internal_error),
+        Err(EmbeddingFailure::Invalid(EmbeddingError::InvalidQuery(_))) => Err(invalid_arguments()),
+        Err(autre) => Err(internal_error(autre)),
+    }
+}
+
+/// `feed_reader::search(query)` et `feed_reader::search(query, #{limit?, max_distance?})`
+/// (amendement 2026-11-29 de ./host.sdd) : la recherche des entrées des flux suivis par
+/// l'appelant, déléguée à `search_entries` de ./search.rs sur la base du service d'embedding.
+/// L'identité vient de `caller_of`, jamais d'un argument ; le contrôle d'abonnement est celui de
+/// la recherche, jamais redécidé ici.
+///
+/// # Errors
+///
+/// [`HostCallError`] : « invalid arguments » (requête non textuelle, clé inconnue, type faux,
+/// requête ou seuil refusés par ./search.rs), ou « internal error » (pont, base).
+#[cfg(feature = "embedding")]
+fn recherche_pour(
+    handle: &(FeedsService, EmbeddingService, String),
+    args: &mut [Dynamic],
+) -> Result<Dynamic, HostCallError> {
+    let Some(premier) = args.first() else {
+        return Err(invalid_arguments());
+    };
+    let Some(query) = premier.clone().try_cast::<String>() else {
+        return Err(invalid_arguments());
+    };
+    let options = match args.get(1) {
+        None => JsonMap::new(),
+        Some(second) => table_options(second, &["limit", "max_distance"])?,
+    };
+    let limit = champ_u64(&options, "limit")?;
+    let max_distance = champ_f64(&options, "max_distance")?;
+    let (service, embedding, subject) = handle;
+    let user_id = appelant(service, subject)?;
+    match block_on(super::search::search_entries(
+        embedding,
+        user_id,
+        SearchParams {
+            query,
+            limit,
+            max_distance,
+        },
+    )) {
+        Ok(issue) => rendu_recherche(issue),
+        Err(pont) => Err(internal_error(pont)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::FeedsHostModule;
+    #[cfg(feature = "embedding")]
+    use crate::embedding::config::EmbeddingService;
     use crate::feeds::config::{FeedsLimits, FeedsService};
     use crate::feeds::entity::{entry, feed, subscription};
     use crate::feeds::fetch::SystemResolver;
     use crate::feeds::policy::{FeedsNetPolicy, IpNet};
-    use crate::lymaille::host_module::{HostAccess, HostModule, HostModules, HostSelect, mount_host_modules};
+    #[cfg(feature = "embedding")]
+    use crate::feeds::vector::register_feed_entries;
+    use crate::lymaille::host_module::{
+        HostAccess, HostCall, HostModule, HostModules, HostSelect, mount_host_modules,
+    };
     use crate::lymaille::resource_module::dynamic_to_json;
     use crate::migration::Migrator;
     use crate::users::resolve_user;
     use rhai::{Dynamic, EvalAltResult};
     use sea_orm::ActiveValue::{NotSet, Set};
+    #[cfg(feature = "embedding")]
+    use sea_orm::DbBackend;
+    #[cfg(feature = "embedding")]
+    use sea_orm::MockDatabase;
     use sea_orm::{ActiveModelTrait, ConnectOptions, Database, DatabaseConnection};
     use sea_orm_migration::MigratorTrait;
     use serde_json::{Value as JsonValue, json};
@@ -439,10 +588,39 @@ mod tests {
             .register(Arc::new(FeedsHostModule::new(service)))
             .expect("`feed_reader` s'enregistre");
         let mut engine = rhai::Engine::new();
-        for (name, module) in mount_host_modules(&registry, db, subject, HostSelect::All) {
+        for (name, module) in mount_host_modules(&registry, db, &HostCall::new(subject), HostSelect::All) {
             let _registered = engine.register_static_module(name, Arc::new(module));
         }
         engine
+    }
+
+    /// Moteur Rhai avec le module `feed_reader` construit par l'appelant, monté par
+    /// `mount_host_modules` pour `subject` (forme des Scenario avec `with_search`, case V9).
+    #[cfg(feature = "embedding")]
+    fn engine_avec_module(db: DatabaseConnection, module: FeedsHostModule, subject: &str) -> rhai::Engine {
+        let mut registry = HostModules::new();
+        registry
+            .register(Arc::new(module))
+            .expect("`feed_reader` s'enregistre");
+        let mut engine = rhai::Engine::new();
+        for (name, module) in mount_host_modules(&registry, db, &HostCall::new(subject), HostSelect::All) {
+            let _registered = engine.register_static_module(name, Arc::new(module));
+        }
+        engine
+    }
+
+    /// Service d'embedding portant la cible des entrées sur une base PostgreSQL fictive à
+    /// zéro attente (patron du témoin de `./search.rs`, `DatabaseConnection` cloné avant
+    /// consommation) : toute requête qui y arriverait panique, et le journal vide prouve que
+    /// le refus la précède.
+    #[cfg(feature = "embedding")]
+    fn service_recherche_sans_attente() -> (EmbeddingService, DatabaseConnection) {
+        let db = MockDatabase::new(DbBackend::Postgres).into_connection();
+        let temoin = db.clone();
+        let service =
+            register_feed_entries(EmbeddingService::new(db).expect("la base PostgreSQL fictive se monte"))
+                .expect("la cible des entrées de flux s'enregistre");
+        (service, temoin)
     }
 
     /// Texte de l'erreur d'un script qui doit échouer (forme de `crate::lymaille::host_module`
@@ -567,7 +745,11 @@ mod tests {
             HostAccess::Authenticated,
             "la politique est Authenticated"
         );
-        let mut names: Vec<&str> = module.functions("ana").into_iter().map(|f| f.name).collect();
+        let mut names: Vec<&str> = module
+            .functions(&HostCall::new("ana"))
+            .into_iter()
+            .map(|f| f.name)
+            .collect();
         names.sort_unstable();
         assert_eq!(
             names,
@@ -590,8 +772,319 @@ mod tests {
         registry
             .register(Arc::new(module))
             .expect("`feed_reader` s'enregistre");
-        let mounted = mount_host_modules(&registry, b.db.clone(), "ana", HostSelect::All);
+        let mounted = mount_host_modules(&registry, b.db.clone(), &HostCall::new("ana"), HostSelect::All);
         let montes: Vec<&str> = mounted.iter().map(|(name, _)| *name).collect();
         assert_eq!(montes, ["feed_reader"], "monté sous le nom `feed_reader`");
+    }
+
+    // ——— Case V9 (amendement 2026-11-29, DSD `embedding` `FR-8`) : la face recherche ———
+
+    // Must : « Sans `with_search`, aucune fonction `search` n'est exposée. »
+    #[cfg(feature = "embedding")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn sans_with_search_aucune_fonction_search_n_est_exposee() {
+        let b = banc().await;
+        let module = FeedsHostModule::new(b.service.clone());
+        let mut names: Vec<&str> = module
+            .functions(&HostCall::new("ana"))
+            .into_iter()
+            .map(|f| f.name)
+            .collect();
+        names.sort_unstable();
+        assert_eq!(
+            names,
+            ["entries", "entry", "subscriptions"],
+            "le module construit par `new` n'expose aucune recherche"
+        );
+        // Et sur le moteur monté : l'appel `search` est une fonction inconnue, rien n'est exécuté.
+        let engine = engine_for(b.db.clone(), b.service.clone(), "ana");
+        let message = error_text(engine.eval::<Dynamic>(r#"feed_reader::search("recherche")"#));
+        assert!(
+            message.contains("Function not found"),
+            "`search` est une fonction inconnue du module sans recherche : {message}"
+        );
+    }
+
+    // Must : « `with_search` panique si les entrées ne sont pas enregistrées dans le service. »
+    #[cfg(feature = "embedding")]
+    #[test]
+    #[should_panic(expected = "miryad_feeds_entries")]
+    fn with_search_exige_des_entrees_enregistrees() {
+        let service = FeedsService::with_lookup(
+            MockDatabase::new(DbBackend::Postgres).into_connection(),
+            FeedsNetPolicy::default(),
+            FeedsLimits::default(),
+            |_| None,
+            Arc::new(SystemResolver),
+        )
+        .expect("le service de test se construit");
+        let sans_cible = EmbeddingService::new(MockDatabase::new(DbBackend::Postgres).into_connection())
+            .expect("la base PostgreSQL fictive se monte");
+        let _module = FeedsHostModule::new(service).with_search(sans_cible);
+    }
+
+    // Must : « `options` : table `{limit?, max_distance?}`, clé inconnue ou type faux :
+    // `invalid arguments` ; une requête refusée par ./search.sdd : `invalid arguments` » — les
+    // refus précèdent toute requête d'embedding (mock à zéro attente, patron de ./search.rs).
+    #[cfg(feature = "embedding")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn les_refus_fixes_de_search_precedent_toute_requete() {
+        let b = banc().await;
+        let (embedding, temoin) = service_recherche_sans_attente();
+        let engine = engine_avec_module(
+            b.db.clone(),
+            FeedsHostModule::new(b.service.clone()).with_search(embedding),
+            "ana",
+        );
+        for script in [
+            r#"feed_reader::search("recherche", #{user_id: 2})"#,
+            r#"feed_reader::search("recherche", #{limit: "deux"})"#,
+            r#"feed_reader::search("recherche", #{max_distance: "proche"})"#,
+            r"feed_reader::search(42)",
+            r#"feed_reader::search("")"#,
+            r#"feed_reader::search("   ")"#,
+            r#"feed_reader::search("recherche", #{max_distance: 3.0})"#,
+        ] {
+            assert_eq!(
+                error_text(engine.eval::<Dynamic>(script)),
+                "invalid arguments",
+                "refus fixe attendu pour `{script}`"
+            );
+        }
+        assert!(
+            temoin.into_transaction_log().is_empty(),
+            "le refus precede toute requete d'embedding"
+        );
+    }
+
+    // Exposes (amendement) : « `with_search` ajoute `search(query)` et `search(query, options)` »
+    // — deux arités, rien d'autre.
+    #[cfg(feature = "embedding")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn avec_with_search_le_module_ajoute_les_deux_arites_de_search() {
+        let b = banc().await;
+        let (embedding, _temoin) = service_recherche_sans_attente();
+        let module = FeedsHostModule::new(b.service.clone()).with_search(embedding);
+        assert_eq!(module.name(), "feed_reader", "le module reste `feed_reader`");
+        assert_eq!(
+            module.access(),
+            HostAccess::Authenticated,
+            "la politique reste Authenticated"
+        );
+        let mut foncs: Vec<(&str, usize)> = module
+            .functions(&HostCall::new("ana"))
+            .into_iter()
+            .map(|f| (f.name, f.params))
+            .collect();
+        foncs.sort_unstable();
+        assert_eq!(
+            foncs,
+            [
+                ("entries", 1),
+                ("entry", 1),
+                ("search", 1),
+                ("search", 2),
+                ("subscriptions", 1),
+            ],
+            "les trois fonctions de lecture et `search` sous ses deux arités, rien d'autre"
+        );
+    }
+
+    /// Tests exigeant PostgreSQL + pgvector : convention de `../embedding/test_support.sdd`,
+    /// banc `MIRYAD_TEST_PG_URL=… cargo test --all-features -- --ignored banc_pg`.
+    #[cfg(feature = "embedding")]
+    mod banc_pg {
+        use super::FeedsHostModule;
+        use super::error_text;
+        use super::rendu;
+        use super::service;
+        use crate::embedding::config::EmbeddingService;
+        use crate::embedding::reconcile::reconcile;
+        use crate::embedding::test_support::ScriptedProvider;
+        use crate::embedding::test_support::pg_db;
+        use crate::feeds::entity::{entry, feed, subscription};
+        use crate::feeds::vector::register_feed_entries;
+        use crate::lymaille::host_module::{HostCall, HostModules, HostSelect, mount_host_modules};
+        use crate::migration::Migrator;
+        use crate::users::resolve_user;
+        use rhai::Dynamic;
+        use sea_orm::ActiveModelTrait as _;
+        use sea_orm::ActiveValue::{NotSet, Set};
+        use sea_orm::DatabaseConnection;
+        use sea_orm_migration::MigratorTrait as _;
+        use serde_json::json;
+        use std::sync::Arc;
+
+        /// Base PostgreSQL du banc ouverte par `pg_db`, migrations de la crate posées (patron du
+        /// `banc_pg` de ./search.rs) : sous `feeds` et `embedding`, `Migrator::up` porte aussi la
+        /// vectorisation de `miryad_feeds_entries`.
+        async fn base() -> DatabaseConnection {
+            let db = pg_db().await;
+            Migrator::up(&db, None)
+                .await
+                .expect("les tables de la crate se posent sur le banc");
+            db
+        }
+
+        /// Flux inséré par l'entité (patron de ./search.rs), rend son `id`.
+        async fn flux(db: &DatabaseConnection, url: &str) -> i32 {
+            feed::ActiveModel {
+                id: NotSet,
+                url_hash: Set(format!("hash-{url}")),
+                url: Set(url.to_string()),
+                title: Set(Some("Flux".to_string())),
+                etag: Set(None),
+                last_modified: Set(None),
+                last_fetched_at: Set(Some(chrono::Utc::now())),
+                last_success_at: Set(Some(chrono::Utc::now())),
+                next_fetch_at: Set(chrono::Utc::now()),
+                created_at: Set(chrono::Utc::now()),
+                failure_count: Set(0),
+            }
+            .insert(db)
+            .await
+            .expect("le flux de fixture s'insere")
+            .id
+        }
+
+        /// Abonnement inséré par l'entité (patron de ./search.rs).
+        async fn abonner(db: &DatabaseConnection, user_id: i32, feed_id: i32) {
+            subscription::ActiveModel {
+                id: NotSet,
+                user_id: Set(user_id),
+                feed_id: Set(feed_id),
+                created_at: Set(chrono::Utc::now()),
+            }
+            .insert(db)
+            .await
+            .expect("l'abonnement de fixture s'insere");
+        }
+
+        /// Entrée d'un flux, par l'entité (titre seul, patron de ./search.rs : le texte
+        /// vectorisé est le titre), rend son `id`.
+        async fn entree(db: &DatabaseConnection, feed_id: i32, identite: &str, titre: &str) -> i64 {
+            entry::ActiveModel {
+                id: NotSet,
+                feed_id: Set(feed_id),
+                identity: Set(identite.to_string()),
+                title: Set(Some(titre.to_string())),
+                link: Set(None),
+                summary: Set(None),
+                content: Set(None),
+                author: Set(None),
+                published_at: Set(None),
+                updated_at: Set(None),
+                fetched_at: Set(chrono::Utc::now()),
+            }
+            .insert(db)
+            .await
+            .expect("l'entree de fixture s'insere")
+            .id
+        }
+
+        /// Moteur Rhai pour `subject` avec le module donné, monté par `mount_host_modules`.
+        fn moteur(db: DatabaseConnection, module: FeedsHostModule, subject: &str) -> rhai::Engine {
+            let mut registry = HostModules::new();
+            registry
+                .register(Arc::new(module))
+                .expect("`feed_reader` s'enregistre");
+            let mut engine = rhai::Engine::new();
+            for (name, module) in mount_host_modules(&registry, db, &HostCall::new(subject), HostSelect::All)
+            {
+                let _registered = engine.register_static_module(name, Arc::new(module));
+            }
+            engine
+        }
+
+        // ——— Scenario : « un script cherche dans ses flux » ———
+        // `flavor = "multi_thread"` obligatoire : le script passe par l'enrobage `Guarded` et le
+        // pont `block_on` (trame de `./host.rs` tests, patron F19) — sur un runtime
+        // `current_thread`, le pont refuse sans sonder le future (troisième stratégie de
+        // `vynil_core::rt::block_on`) et toute fonction du module rendrait `internal error`,
+        // banc PostgreSQL ou non.
+        #[tokio::test(flavor = "multi_thread")]
+        #[ignore = "exige PostgreSQL (MIRYAD_TEST_PG_URL)"]
+        async fn scenario_un_script_cherche_dans_ses_flux() {
+            let db = base().await;
+            let ana = resolve_user(&db, "ana", None)
+                .await
+                .expect("le compte local d'ana")
+                .id;
+            let ben = resolve_user(&db, "ben", None)
+                .await
+                .expect("le compte local de ben")
+                .id;
+            let flux_ana = flux(&db, "https://exemple.ana/hote").await;
+            let flux_ben = flux(&db, "https://exemple.ben/hote").await;
+            abonner(&db, ana, flux_ana).await;
+            abonner(&db, ben, flux_ben).await;
+            let a1 = entree(&db, flux_ana, "h1", "Alpha premier").await;
+            let a2 = entree(&db, flux_ana, "h2", "Alpha second").await;
+            let _a3 = entree(&db, flux_ana, "h3", "Alpha lointain").await;
+            let _b1 = entree(&db, flux_ben, "h4", "Beta partage").await;
+
+            // Vectorisation scriptée (patron de ./search.rs) : la requête est proche de `Beta
+            // partage` — chez ben — puis des deux premières entrées d'ana ; la troisième est
+            // orthogonale.
+            let script = ScriptedProvider::nouveau("m1", 3)
+                .avec_vecteur("recherche", vec![1.0, 0.0, 0.0])
+                .avec_vecteur("Alpha premier", vec![1.0, 0.1, 0.0])
+                .avec_vecteur("Alpha second", vec![1.0, 0.2, 0.0])
+                .avec_vecteur("Alpha lointain", vec![0.0, 1.0, 0.0])
+                .avec_vecteur("Beta partage", vec![1.0, 0.01, 0.0]);
+            let embedding = register_feed_entries(
+                EmbeddingService::new(db.clone())
+                    .expect("le service d'embedding se monte")
+                    .with_provider(Arc::new(script))
+                    .expect("le fournisseur se monte"),
+            )
+            .expect("les entrees s'enregistrent");
+            let rapport = reconcile(&embedding).await.expect("la vectorisation reussit");
+            assert_eq!(rapport.embedded, 4, "les quatre entrees sont vectorisees");
+
+            // Le module avec `with_search` : le script d'ana cherche, limite a deux.
+            let module = FeedsHostModule::new(service(db.clone())).with_search(embedding);
+            let engine = moteur(db.clone(), module, "ana");
+            let value = engine
+                .eval::<Dynamic>(
+                    r#"
+                    let trouvees = feed_reader::search("recherche", #{limit: 2});
+                    #{
+                        ids: trouvees.items.map(|h| h.item.id),
+                        degraded: trouvees.degraded,
+                    }
+                    "#,
+                )
+                .expect("le script d'ana cherche dans ses flux");
+            let rendu = rendu(&value);
+            assert_eq!(rendu["degraded"], json!(false), "voie vectorielle : pas de repli");
+            assert_eq!(
+                rendu["ids"],
+                json!([a1, a2]),
+                "deux entrees de ses flux au plus, par distance croissante, jamais celle de ben"
+            );
+            assert_ne!(rendu["ids"], json!([]), "la recherche rend des entrees");
+
+            // La cle inconnue `user_id` est refusee.
+            assert_eq!(
+                error_text(engine.eval::<Dynamic>(r#"feed_reader::search("recherche", #{user_id: 2})"#)),
+                "invalid arguments",
+                "une cle inconnue est refusee"
+            );
+
+            // Le module monte sans `with_search` : la fonction est introuvable, aux deux arites.
+            let sans_recherche = FeedsHostModule::new(service(db.clone()));
+            let engine_sans = moteur(db.clone(), sans_recherche, "ana");
+            for script in [
+                r#"feed_reader::search("recherche")"#,
+                r#"feed_reader::search("recherche", #{limit: 2})"#,
+            ] {
+                let message = error_text(engine_sans.eval::<Dynamic>(script));
+                assert!(
+                    message.contains("Function not found"),
+                    "`search` est une fonction inconnue du module sans recherche ({script}) : {message}"
+                );
+            }
+        }
     }
 }

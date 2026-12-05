@@ -27,6 +27,8 @@ Must:
   `backoff_secs` : `fetch_interval_secs × 2^min(failures, 16)`, saturé, plafonné à `max_backoff_secs`.
   Un échec réseau ou d'analyse d'un flux n'interrompt pas les suivants. Un `DbErr` ou un refus d'émission interrompt l'appel et remonte (un refus d'émission qui n'est pas un `DbErr` devient `NotConfigured` `005`) ; le flux en cours reste réservé jusqu'à l'expiration du bail.
   Tracer l'identifiant du flux et son code `MRD-FEEDS-002` en cas d'échec (`tracing::warn!`).
+  **Amendement 2026-11-29 (DSD `feeds` `OI-9`)** : un `DbErr` de la transaction de succès (verrou, `store_entries`, écriture d'un événement ou du flux) annule la transaction, **puis** espace le flux comme un échec (`last_fetched_at`, `failure_count`, `next_fetch_at` au recul), hors transaction et au mieux — l'échec de cette écriture est tracé et ignoré —,
+    **puis** remonte l'erreur d'origine et interrompt l'appel comme avant. Un refus d'émission devenu `NotConfigured` (`005`) n'espace rien : il ne tient pas au flux. La trace porte l'identifiant du flux et `MRD-FEEDS-002`.
 
 Must not:
   Tenir une transaction pendant une requête réseau. Émettre pour une entrée mise à jour. Supprimer une entrée ou un flux. Tracer une URL, un titre ou un contenu.
@@ -46,6 +48,10 @@ Tasks:
     `emit_once_avec` perd au besoin un `allow(dead_code)` ; /src/events/emit.rs est modifiable pour ce seul attribut.
     Validé 2026-11-29 (synthèse validator PASS : émission dans la MÊME @transaction qu'@store_entries, APRÈS celle-ci, sur le @tx verrouillé ; @deja_lu relu sur la ligne verrouillée avant écriture — flux nouveau → @0 événement ; portée @feed_scope, payload {@feed_id/@entry_id} exacts, clé @feeds-entry:{@entry_id}, @ordre @croissant asserté (@is_sorted sur le journal) ; @EventsFailure::@Db nu remonté, @Invalid → @005, interruption ; « émettre pour une entrée MISE À JOUR » structurellement impossible — @ajoutees seules, et @(b) MORD (fixture par premier @poll, @new_entries == @0, toute émission sur les mises à jour rougit) ; @(c) déterministe — suppression avant réponse, @claimed @1, appel non interrompu, rien écrit ; @(a) rouge pour la bonne raison sur l'état @F14 (aucune émission), rejeu sans re-émission ; l'@attribut de @emit_once_avec était sans objet (déjà atteint) ; huit tests @poll verts + @1 @ignored, @batterie ciblée + fmt + @specdd lint rc 0). L'avance @F14 est ainsi jouée sous @test et close sans repli ; le commentaire de @mod.rs « F14 et F15 » est exact, soldé.
     [?] Le validator, sans effet observable : la vérification « @0 événement au premier succès » figure dans le test de @F14 et dans @(a) — doublon assumé (l'une verrouille @F14, l'autre énonce la condition dans le @Scenario). Choix provisoire : garder les deux.
+  [x] Lot 3, case C3 (`OI-9`) : tests d'abord (`Scenario` neuf, rouge sur le code livré ; panne provoquée par un déclencheur SQLite `RAISE(ABORT)` sur un titre d'entrée choisi), puis ./poll.rs.
+    Validé 2026-11-29 (synthèse validator PASS : ordre au source @rollback → @echec hors @transaction (garde @matches!(@Db) couvrant les quatre causes du @Must) → @Err(@defaut) nu, recul « au mieux » tracé @warn @id + @MRD-FEEDS-002 et ignoré ; @Scenario neuf mordu en entier — @trigger @BEFORE @INSERT @RAISE(@ABORT) sur titre choisi sans collision de fixture, aucune entrée, @failure_count @1, échéance @1_800 distincte du bail @600, second appel ne revisite pas et interrompt ; rouge rejouée par le @validator (hunk de @prod retiré, @FAILED @101 @failure_count @0 @vs @1) ; @banc rejoué par le @validator — @scenario_deux_interrogations_simultanees @1 @passed rc @0 sur pgvector ; batterie ciblée @fmt + @tests @feeds @1016/@0 + @all-features @2068/@0 + clippy @feeds @-D @warnings rc @0 + @specdd @lint ; seul @poll.rs touché).
+    [?] @tx.commit() échoué : le @Must amendé nomme « verrou, @store_entries, écriture d'un événement ou du flux », pas le @commit — choix provisoire : hors recul, erreur remontée nue comme avant l'amendement (un @commit échoué laisse l'état indéterminé, un @rollback y serait hasardeux) ; si le recul est voulu aussi là, c'est un mot de plus dans le @Must, pas un correctif.
+    [?] Le test @garde @NotConfigured est vert sur le code livré (il verrouille le second versant du contrat amendé, « @005 n'espace rien ») — le @validator recommande de le garder : il rougit à toute implémentation naïve du recul sur toute erreur. Choix provisoire : garder.
 
 Done when:
   Les `Scenario` sont verts sur `feeds` et `--all-features` ; le `Scenario` PostgreSQL est écrit et reste à jouer.
@@ -94,3 +100,8 @@ Scenario: deux interrogations simultanées ne partagent aucun flux (PostgreSQL)
   Given vingt flux échus
   When deux `poll_due_avec` s'exécutent en même temps
   Then chaque flux est demandé une seule fois
+
+Scenario: une entrée que la base refuse espace son flux
+  Given deux flux échus, la base refusant l'écriture d'une entrée du premier
+  When `poll_due_avec` est appelée, puis une seconde fois au même instant
+  Then le premier appel rend le `DbErr`, le premier flux n'a aucune entrée nouvelle, `failure_count` 1 et son échéance au recul ; le second appel lit l'autre flux et ne revisite pas le premier

@@ -42,7 +42,6 @@ use ::lymaille::AgentRef;
 use ::lymaille::AgentStore as _;
 use ::lymaille::CancelHandle;
 use ::lymaille::Capabilities;
-use ::lymaille::ContextError;
 use ::lymaille::ContextLevel;
 use ::lymaille::ContextStore as _;
 use ::lymaille::DEFAULT_BATCH_MAX_TURNS;
@@ -56,9 +55,6 @@ use ::lymaille::InferenceRequest;
 use ::lymaille::InferenceResponse;
 use ::lymaille::McpEnv;
 use ::lymaille::McpRetryPolicy;
-use ::lymaille::MemoryAccess;
-use ::lymaille::MemoryLevel;
-use ::lymaille::MemoryScopes;
 use ::lymaille::ModelSnapshot;
 use ::lymaille::NativeModule;
 use ::lymaille::NullSink;
@@ -66,7 +62,7 @@ use ::lymaille::ProfileStore as _;
 use ::lymaille::Provenance;
 use ::lymaille::Provider;
 use ::lymaille::ProviderStore as _;
-use ::lymaille::ReplayMode;
+use ::lymaille::ProviderSummarizer;
 use ::lymaille::ResolvedContext;
 use ::lymaille::ResolvedProfile;
 use ::lymaille::RestoredSession;
@@ -83,7 +79,6 @@ use ::lymaille::SessionState;
 use ::lymaille::SessionStore as _;
 use ::lymaille::SubagentOutcome;
 use ::lymaille::SubagentStatus;
-use ::lymaille::Summarizer;
 use ::lymaille::SystemClock;
 use ::lymaille::TodoList;
 use ::lymaille::Toolset;
@@ -92,14 +87,14 @@ use ::lymaille::ToolsetStore as _;
 use ::lymaille::TurnConfig;
 use ::lymaille::TurnRunner;
 use ::lymaille::assemble;
-use ::lymaille::memory_module;
-use ::lymaille::memory_module_read_only;
 use ::lymaille::native_modules;
 use ::lymaille::restore_session;
 use ::lymaille::result_module;
 use ::lymaille::rhai_pad_definition;
 use ::lymaille::run_batch;
 use ::lymaille::select_toolsets;
+use ::lymaille::session_context_registration;
+use ::lymaille::skill_definition;
 use ::lymaille::todo_module;
 
 use sea_orm::DatabaseConnection;
@@ -109,6 +104,9 @@ use crate::lymaille::host::SharedHost;
 use crate::lymaille::identity::{ADMIN_ONLY_MODULES, CallerPrincipal, Identity, check_grants};
 use crate::lymaille::install_crypto_provider;
 use crate::lymaille::mcp_mount::{McpConnectorFactory, MountDeps, RmcpConnectorFactory, mount_role};
+use crate::lymaille::natives::{
+    MEMORY_MODULE_NAMES, MemoryEnv, SessionSkills, memory_modules, register_modules,
+};
 use crate::lymaille::resource_module::{ResourceRegistry, resources_module};
 use crate::lymaille::secret::SecretResolver;
 use crate::lymaille::store::LymailleStores;
@@ -133,13 +131,13 @@ pub const DEFAULT_MAX_SECS: u64 = 480;
 /// laisse silencieusement sans effet les contextes déjà liés en base.
 pub const SUBAGENT_CONTEXT_TYPE: &str = "workflow_subagent";
 
-/// Requêtes d'inférence par tour de batch : `1`. Un tour est alors « une requête, un appel d'outil
-/// éventuel » ; le résultat de l'outil ouvre le tour suivant du batch (message de rappel de
-/// `lymaille`), jamais une seconde requête du même tour. C'est la valeur que verrouille le
-/// `Scenario` « un rejeu reprend la session sauvegardée » : la reprise n'adresse qu'une seule
-/// requête au provider. Un run complet dispose de `max_turns` requêtes (défaut
-/// `DEFAULT_BATCH_MAX_TURNS`).
-const MAX_INFERENCES_PER_TURN: u32 = 1;
+/// Itérations d'inférence permises à un tour de batch (`with_max_steps`) : `DEFAULT_BATCH_MAX_TURNS`.
+/// Un tour enchaîne plusieurs requêtes : chaque appel d'outil (`skill`, `session_context()` dans
+/// `rhai_pad`, soumission) est suivi d'une nouvelle requête du même tour. Ce budget ne borne donc que
+/// ces itérations ; `lymaille` 0.5.2 (`run_batch`, `run_turn_until`) termine le tour dès que le
+/// collecteur est conclu, sans requête de clôture. Avec `1`, le tour échouait dès le premier appel
+/// d'outil (amendement du 2026-12-02, (e)). Le nombre de tours d'un run reste borné par `max_turns`.
+const MAX_INFERENCES_PER_TURN: u32 = DEFAULT_BATCH_MAX_TURNS;
 
 /// Nom de session déterministe d'un step : `"wf-"` suivi des 32 premiers hexadécimaux de
 /// `sha256(run_key + "\0" + step_id)` — 35 caractères. Un rejeu (la fermeture du `ctx.run`
@@ -166,6 +164,10 @@ pub struct SubagentDeps {
     /// MCP liés qu'elle pourvoit sont tranchés par sa décision, sous le principal du
     /// déclencheur. `None` par défaut : seule la liaison classique de `mcp_servers` répond.
     pub host: Option<SharedHost>,
+    /// Service d'embedding de l'application (amendement du 2026-12-03, lot 7, `S7`) : quand la cible des Memory
+    /// y est enregistrée, la mémoire et l'outil `skill` du run se cherchent par le sens. `None` par défaut.
+    #[cfg(feature = "embedding")]
+    pub embedding: Option<crate::embedding::config::EmbeddingService>,
 }
 
 /// Couture d'inférence du step (test) : produit le client d'inférence d'un provider, là où la
@@ -209,7 +211,9 @@ impl InferenceFactory for RigInferenceFactory {
     }
 }
 
-/// Client objet rendu compatible avec le générique [`InferenceProvider`] de `lymaille`.
+/// Client objet rendu compatible avec le générique [`InferenceProvider`] de `lymaille`. Cloneable :
+/// le résumeur de compaction et le tour partagent le même fournisseur.
+#[derive(Clone)]
 struct DynProvider(Arc<dyn DynInference>);
 
 impl InferenceProvider for DynProvider {
@@ -218,24 +222,6 @@ impl InferenceProvider for DynProvider {
         request: InferenceRequest,
     ) -> impl Future<Output = Result<InferenceResponse, InferenceError>> + Send {
         self.0.complete_dyn(request)
-    }
-}
-
-/// Summarizer du lot 1 : `lymaille` 0.1.0 ne fournit aucun summarizer de production et le step
-/// n'en câble aucun. La compactation n'est jamais atteinte dans un run batch de ≤ 8 tours sous
-/// le budget du profil ; si elle l'était, l'échec est rapporté honnêtement comme échec de tour
-/// (jamais un résumé vide fabriqué).
-struct NoSummarizer;
-
-impl Summarizer for NoSummarizer {
-    fn summarize(
-        &self,
-        _transcript: &str,
-        _digest: Option<&::lymaille::Digest>,
-    ) -> impl Future<Output = Result<String, ContextError>> + Send {
-        std::future::ready(Err(ContextError::Summarizer(
-            "no summarizer is wired for workflow sub-agent runs".to_owned(),
-        )))
     }
 }
 
@@ -585,11 +571,25 @@ fn base_capabilities(host: &ModuleHost<'_>) -> Result<Capabilities, StepError> {
 /// Les modules natifs du run (amendement DEC-32) : la nature `Sub` de `lymaille` les décide —
 /// `native_modules(Sub, sans parent, sans mémoire partagée)` rend `todo`, `memory_session`,
 /// `memory_user` (lecture seule pour un sous-agent) et `result`, jamais une liste portée par la
-/// définition. Chaque module construit ici est enregistré sur le moteur du pad.
+/// définition. `todo` et `result` sont construits ici ; les deux modules de Memory viennent du
+/// montage commun (`natives::memory_modules`). Tous sont rendus dans l'ordre natif, puis
+/// enregistrés sur le moteur du pad par `natives::register_modules`.
 fn native_registrations(
     host: &ModuleHost<'_>,
     collector: &Arc<ResultCollector>,
 ) -> Result<Vec<(&'static str, rhai::Module)>, StepError> {
+    // Les modules de Memory viennent du montage commun (`natives::memory_modules`, amendement
+    // du 2026-12-01 (a)) : leurs stores, portées et droits sont ceux de la nature `Sub`, liés au
+    // `subject` du déclencheur par `host.stores`.
+    let env = MemoryEnv {
+        stores: host.stores,
+        session: host.session_id,
+        sink: host.sink,
+        clock: host.clock,
+        #[cfg(feature = "embedding")]
+        embedding: host.step.deps.embedding.as_ref(),
+    };
+    let mut memory = memory_modules(AgentKind::Sub, &env).map_err(|error| from_lymaille(&error))?;
     let mut registrations: Vec<(&'static str, rhai::Module)> = Vec::new();
     for native in native_modules(AgentKind::Sub, false, false) {
         let module = match &native {
@@ -599,40 +599,15 @@ fn native_registrations(
                 Arc::clone(host.sink),
                 Arc::clone(host.clock),
             ),
-            NativeModule::MemorySession => memory_module(
-                MemoryLevel::Session,
-                Arc::new(host.stores.memories()),
-                MemoryScopes::new(host.trigger, "", host.session_id),
-                Arc::clone(host.sink),
-                Arc::clone(host.clock),
-            ),
-            // La portée `project` de `memory` n'a pas de référence (aucune notion de projet
-            // côté hôte) ; la nature `Sub` ne la nomme pas.
-            NativeModule::MemoryUser(access) => {
-                let scopes = MemoryScopes::new(host.trigger, "", host.session_id);
-                match access {
-                    MemoryAccess::Read => memory_module_read_only(
-                        MemoryLevel::User,
-                        Arc::new(host.stores.memories()),
-                        scopes,
-                        Arc::clone(host.sink),
-                        Arc::clone(host.clock),
-                    ),
-                    MemoryAccess::ReadWrite => memory_module(
-                        MemoryLevel::User,
-                        Arc::new(host.stores.memories()),
-                        scopes,
-                        Arc::clone(host.sink),
-                        Arc::clone(host.clock),
-                    ),
-                    // Accès ajouté par une version mineure de `lymaille` : jamais accordé au
-                    // silence, la nature `Sub` ne le nomme pas.
-                    _ => {
-                        return Err(permanent(
-                            "native module not wired for a sub-agent: memory_user (unknown access)",
-                        ));
-                    }
-                }
+            // Modules de Memory : pris dans le montage commun, à leur place dans l'ordre natif.
+            NativeModule::MemorySession | NativeModule::MemoryUser(_) => {
+                let name = native.name();
+                let index = memory
+                    .iter()
+                    .position(|(known, _)| *known == name)
+                    .ok_or_else(|| permanent(format!("native module not wired for a sub-agent: {name}")))?;
+                registrations.push(memory.remove(index));
+                continue;
             }
             NativeModule::Result => result_module(Arc::clone(collector)),
             // Modules des autres natures (`delegate`, `session`, configuration) : la nature
@@ -650,25 +625,11 @@ fn native_registrations(
     Ok(registrations)
 }
 
-/// Liaisons rôle → serveur d'un contexte, lues de sa forme sérialisée (champ `roles` du JSON
-/// stocké — `ToolsetContext` ne rend que les noms des rôles, jamais leurs références ; précédent :
-/// `../lymaille/interactive/assemble.rs`).
+/// Liaisons rôle → serveur d'un contexte, lues par `ToolsetContext::role_references()`
+/// (`lymaille` 0.5.1) : pas de passage par la forme sérialisée (précédent :
+/// `../lymaille/interactive/assemble.rs`, `toolset_context_roles`).
 fn context_roles(context: &ToolsetContext) -> Vec<(String, String)> {
-    serde_json::to_value(context)
-        .ok()
-        .and_then(|value| {
-            value.get("roles").and_then(Value::as_object).map(|entries| {
-                entries
-                    .iter()
-                    .filter_map(|(role, reference)| {
-                        reference
-                            .as_str()
-                            .map(|reference| (role.clone(), reference.to_owned()))
-                    })
-                    .collect()
-            })
-        })
-        .unwrap_or_default()
+    context.role_references()
 }
 
 /// Échec d'un montage de rôle MCP (étape 7) : message de [`from_lymaille`], `retryable: false`
@@ -681,9 +642,9 @@ fn mount_failure(error: &LymailleError) -> StepError {
     }
 }
 
-/// `Redactor` des clients MCP du run : la clé d'API résolue du provider y entre à la construction
-/// et n'en sort jamais, pour qu'une sortie d'outil qui l'écho soit masquée (`./subagent_step.sdd`,
-/// amendement 2026-11-07). Copie locale de `configured_redactor` d'`interactive/assemble.rs` (privée
+/// `Redactor` du run hors moteur : celui des clients MCP (amendement 2026-11-07) et celui de l'outil
+/// `skill` (amendement 2026-12-01, (c)). La clé d'API résolue du provider y entre à la construction
+/// et n'en sort jamais, pour qu'une sortie d'outil qui l'écho soit masquée. Copie locale de `configured_redactor` d'`interactive/assemble.rs` (privée
 /// là-bas) : une valeur trop courte est ignorée, jamais fatale.
 fn mcp_redactor(api_key: Option<&Zeroizing<String>>) -> ::lymaille::Redactor {
     let mut redactor = ::lymaille::Redactor::default();
@@ -745,6 +706,63 @@ async fn mount_context_roles(
     Ok(mounted)
 }
 
+/// Prompt système du run (amendement du 2026-12-03, point (a), DSD `OI-17`) : le gabarit de la définition rendu
+/// avec le contexte résolu et la métadonnée de session (`session_meta`, sur le début de session connu), puis masqué
+/// par le `Redactor` du run. Un échec de rendu est un `StepError` non retryable au texte fixe
+/// `system prompt template invalid` ; le détail de `lymaille` (qui peut citer des lignes du gabarit) ne part qu'en
+/// trace serveur, avec l'identifiant de l'agent.
+fn prompt_du_step(
+    resolved: &Resolved,
+    contexte: &ResolvedContext,
+    skills: &SessionSkills,
+    started_at: ::lymaille::Timestamp,
+) -> Result<String, StepError> {
+    let agent = resolved.definition.id();
+    let meta = skills
+        .session_meta(agent, started_at)
+        .map_err(|error| StepError {
+            retryable: false,
+            ..from_lymaille(&error)
+        })?;
+    match ::lymaille::render_prompt(resolved.definition.prompt(), contexte, &meta) {
+        Ok(rendu) => Ok(mcp_redactor(resolved.api_key.as_ref()).redact(&rendu)),
+        Err(error) => {
+            tracing::warn!(agent = agent, error = %error, "system prompt template invalid");
+            Err(permanent("system prompt template invalid"))
+        }
+    }
+}
+
+/// Outil `skill` du run (amendement du 2026-12-01, (c)) : les skills présentés, le contexte résolu et
+/// le `Redactor` du run, qui connaît la clé d'API du provider. Un échec de montage est non retryable.
+fn skill_tool_du_step(
+    skills: SessionSkills,
+    api_key: Option<&Zeroizing<String>>,
+    agent: &str,
+    started_at: ::lymaille::Timestamp,
+    limits: &ScratchpadLimits,
+    #[cfg(feature = "embedding")] embedding: Option<&crate::embedding::config::EmbeddingService>,
+) -> Result<Arc<::lymaille::SkillTool>, StepError> {
+    skills
+        .into_tool(
+            agent,
+            started_at,
+            limits,
+            mcp_redactor(api_key),
+            #[cfg(feature = "embedding")]
+            embedding,
+        )
+        .map_err(|error| StepError {
+            retryable: false,
+            ..from_lymaille(&error)
+        })
+}
+
+/// Motif de l'échec d'assemblage qui écarte un toolset dont un skill porte le nom réservé `rhai-pad`
+/// (`lymaille` 0.5.0). Cet échec n'est pas fatal : le toolset rejoint les avis (amendement du
+/// 2026-12-01, (d)).
+const SKILL_NAME_RESERVED: &str = "a skill name is reserved";
+
 /// Moteur du run, collecteur de ses résultats soumission et contexte assemblé (étapes 7 et 9).
 struct EngineParts {
     /// Moteur du pad, où le module `result` du collecteur est branché.
@@ -755,6 +773,12 @@ struct EngineParts {
     toolset_versions: BTreeMap<String, String>,
     /// Plafond de rendu du pad, entrée du budget de tour.
     render_cap_chars: usize,
+    /// Skills des seuls toolsets présentés, pour l'outil `skill` (étape 9, amendement (c)).
+    skills: SessionSkills,
+    /// Contexte résolu du run : le gabarit du prompt système le lit (étape 9, amendement du 2026-12-03 (a)).
+    contexte: ResolvedContext,
+    /// Avis des toolsets écartés à l'assemblage pour un skill réservé, qui ouvrent la tâche.
+    avis: Vec<String>,
 }
 
 /// Fin de l'étape 7 et début de l'étape 9 (amendement DEC-32) : contrôle des dépendances (un nom
@@ -771,6 +795,7 @@ fn assemble_and_engine(
     capabilities: &Capabilities,
     context: Option<&ToolsetContext>,
     schema: &Value,
+    api_key: Option<&Zeroizing<String>>,
 ) -> Result<EngineParts, StepError> {
     // Un nom de dépendance absent du registre → échec non retryable nommant le module, avant
     // l'assemblage (`Must` étape 7, amendement DEC-32) — jamais le repli « toolset monté à
@@ -792,31 +817,42 @@ fn assemble_and_engine(
             .map_err(from_toolsets)?,
     };
     let assembled = assemble(toolsets, capabilities, &resolved_context, &limits);
-    if let Some(first_failure) = assembled.failures().first() {
-        return Err(permanent(format!("toolset assembly failed: {first_failure}")));
+    // Un toolset au skill réservé `rhai-pad` tombe seul : il rejoint les avis qui ouvrent la tâche
+    // (amendement du 2026-12-01, (d)). Tout autre échec d'assemblage reste fatal en batch
+    // (arbitrage du 2026-11-23).
+    let mut avis = Vec::new();
+    for failure in assembled.failures() {
+        if matches!(failure, ::lymaille::ToolsetsError::InvalidToolset { reason, .. } if *reason == SKILL_NAME_RESERVED)
+        {
+            avis.push(format!("toolset omitted: {failure}"));
+        } else {
+            return Err(permanent(format!("toolset assembly failed: {failure}")));
+        }
     }
+    // Les skills des seuls toolsets présentés, lus avant que la présentation ne parte au moteur.
+    let skills = SessionSkills::collect(toolsets, assembled.presentation(), resolved_context.clone());
     let collector = Arc::new(
         ResultCollector::new(definition.id(), schema, DEFAULT_CORRECTIONS)
             .map_err(|error| permanent(format!("agent run failed: {error}")))?,
     );
     // Étape 9 : `builder(limits, presentation)` puis les enregistrements des modules natifs de
-    // la nature `Sub` — la seule canal ouvert à l'hôte depuis `lymaille` 0.4.0
+    // la nature `Sub` — le seul canal ouvert à l'hôte depuis `lymaille` 0.4.0
     // (`Presentation::with_module` est `pub(crate)` : seul `assemble` présente ; le module
     // `result` du collecteur entre donc par ce canal, origine `Host` au catalogue, comme la
     // registration de configuration de `../lymaille/interactive/assemble.rs`). Un toolset ne
     // peut porter l'un de ces noms natifs : `assemble` le refuse déjà.
-    let mut builder = ScratchpadEngine::builder(limits, assembled.into_presentation());
-    // Le `#[allow]` couvre la fermeture de `with_registration` : la signature imposée par
-    // `lymaille` 0.4.0 est `FnOnce(&mut RhaiEngine) -> ScratchpadResult<()>`, l'erreur de 128 octets
-    // est amont (`src/workflow/subagent_step.sdd`, Must étape 9).
-    #[allow(clippy::result_large_err)]
-    for (name, module) in native_registrations(host, &collector)? {
-        let shared = rhai::Shared::new(module);
-        builder = builder.with_registration(move |engine| {
-            let _registered = engine.register_static_module(name, shared);
-            Ok(())
-        });
-    }
+    // L'enregistrement passe par `natives::register_modules` (le `#[allow]` de l'erreur amont y
+    // est porté une seule fois, `src/workflow/subagent_step.sdd`, Must étape 9).
+    let builder = register_modules(
+        ScratchpadEngine::builder(limits, assembled.into_presentation()),
+        native_registrations(host, &collector)?,
+    );
+    // Amendement du 2026-12-01, (c) : `session_context()` rend le contexte résolu, masqué par le
+    // `Redactor` du run (clé d'API du provider).
+    let builder = builder.with_registration(session_context_registration(
+        resolved_context.clone(),
+        Arc::new(mcp_redactor(api_key)),
+    ));
     let engine = Arc::new(
         builder
             .build()
@@ -831,6 +867,9 @@ fn assemble_and_engine(
         collector,
         toolset_versions,
         render_cap_chars: limits.render_cap_chars(),
+        skills,
+        contexte: resolved_context,
+        avis,
     })
 }
 
@@ -879,13 +918,22 @@ struct RunnerParts<'a> {
     sink: &'a Arc<dyn EventSink>,
     clock: &'a Arc<dyn ::lymaille::Clock>,
     render_cap_chars: usize,
+    /// Outil `skill` du run, enregistré après `rhai_pad` (amendement du 2026-12-01, (c)).
+    skill: Arc<::lymaille::SkillTool>,
+    /// Prompt système rendu et masqué (`prompt_du_step`, amendement du 2026-12-03, (a)).
+    prompt: String,
 }
 
 /// Étape 9 : le `TurnRunner` du principal — le store de session est lié au `subject` du
-/// déclencheur, le `Redactor` connaît la clé d'API sans qu'elle n'en sorte.
+/// déclencheur, le `Redactor` connaît la clé d'API sans qu'elle n'en sorte. Le segment annonce
+/// `rhai_pad` puis `skill`, dans cet ordre fixe (amendement du 2026-12-01, (d)). La compaction
+/// passe par le fournisseur et le profil du step, rejeu du profil compris (amendement du 2026-12-03, (b)).
 fn build_runner(
     parts: RunnerParts<'_>,
-) -> Result<TurnRunner<DynProvider, DefaultStrategy<NoSummarizer>, SeaSessionStore>, StepError> {
+) -> Result<
+    TurnRunner<DynProvider, DefaultStrategy<ProviderSummarizer<DynProvider>>, SeaSessionStore>,
+    StepError,
+> {
     let mut redactor = ::lymaille::Redactor::new();
     if let Some(secret) = parts.resolved.api_key.as_deref() {
         // Enregistré auprès du Redactor de la session : masqué dans toute trace produite par
@@ -908,20 +956,30 @@ fn build_runner(
     .with_max_steps(MAX_INFERENCES_PER_TURN)
     .with_agent(parts.resolved.definition.id());
     let segment = SegmentContext::new(
-        parts.resolved.definition.prompt().to_owned(),
-        vec![rhai_pad_definition()],
+        parts.prompt,
+        vec![rhai_pad_definition(), skill_definition()],
         ModelSnapshot::new(parts.resolved.profile.model(), parts.resolved.profile.replay()),
     );
-    Ok(TurnRunner::new(
-        DynProvider(Arc::clone(&parts.resolved.client)),
-        DefaultStrategy::new(NoSummarizer, ReplayMode::None),
+    let provider = DynProvider(Arc::clone(&parts.resolved.client));
+    let strategy = DefaultStrategy::new(
+        ProviderSummarizer::new(provider.clone(), parts.resolved.profile.clone()),
+        parts.resolved.profile.replay(),
+    );
+    let mut runner = TurnRunner::new(
+        provider,
+        strategy,
         parts.resolved.profile.clone(),
         segment,
         parts.pad,
         parts.session_store,
         parts.state,
         turn_config,
-    ))
+    );
+    runner.with_native_tool(parts.skill).map_err(|error| StepError {
+        retryable: false,
+        ..from_session(error)
+    })?;
+    Ok(runner)
 }
 
 /// Le moteur du run et les avis de sélection qui ouvrent la tâche (étape 7).
@@ -994,6 +1052,9 @@ async fn prepare_run(
             .iter()
             .map(|native| (*native.name()).to_owned()),
     );
+    // Amendement du 2026-12-01 (b) : les modules de Memory sont réservés explicitement, en plus
+    // de la table native ci-dessus.
+    taken_names.extend(MEMORY_MODULE_NAMES.iter().map(|name| (*name).to_owned()));
     let taken: Vec<&str> = taken_names.iter().map(String::as_str).collect();
     let mounted =
         mount_context_roles(step, resolved, context.as_ref(), session_id, sink, clock, &taken).await?;
@@ -1003,18 +1064,18 @@ async fn prepare_run(
         };
         capabilities = next;
     }
-    let parts = assemble_and_engine(
+    let mut parts = assemble_and_engine(
         host,
         &resolved.definition,
         &toolsets,
         &capabilities,
         context.as_ref(),
         schema,
+        resolved.api_key.as_ref(),
     )?;
-    Ok(PreparedRun {
-        parts,
-        avis: restriction_avis,
-    })
+    let mut avis = restriction_avis;
+    avis.append(&mut parts.avis);
+    Ok(PreparedRun { parts, avis })
 }
 
 #[async_trait::async_trait]
@@ -1084,7 +1145,17 @@ impl MiryadWorkflowStep for SubagentStep {
         )
         .await?;
 
-        // ── 9. moteur du principal ──
+        // ── 9. moteur du principal, prompt rendu et outil `skill` construits sur l'état connu ──
+        let prompt = prompt_du_step(&resolved, &parts.contexte, &parts.skills, state.created_at())?;
+        let skill = skill_tool_du_step(
+            parts.skills,
+            resolved.api_key.as_ref(),
+            resolved.definition.id(),
+            state.created_at(),
+            &ScratchpadLimits::new(),
+            #[cfg(feature = "embedding")]
+            self.deps.embedding.as_ref(),
+        )?;
         let mut runner = build_runner(RunnerParts {
             resolved: &resolved,
             session_store,
@@ -1093,6 +1164,8 @@ impl MiryadWorkflowStep for SubagentStep {
             sink: &sink,
             clock: &clock,
             render_cap_chars: parts.render_cap_chars,
+            skill,
+            prompt,
         })?;
 
         // ── 10. plafond max_secs + run batch ──
@@ -1136,6 +1209,9 @@ mod tests {
     use crate::users::membership::sync_group_memberships;
     use crate::users::resolve_user;
     use ::lymaille::ErrorClass;
+    use ::lymaille::Memory;
+    use ::lymaille::MemoryScope;
+    use ::lymaille::MemoryStore as _;
     use ::lymaille::Message;
     use ::lymaille::ModelProfile;
     use ::lymaille::ProviderLevel;
@@ -1538,6 +1614,8 @@ mod tests {
                 secrets: Arc::new(FixedSecret("s3cret")),
                 registry: Arc::new(registry),
                 host: None,
+                #[cfg(feature = "embedding")]
+                embedding: None,
             },
             factory,
         )
@@ -1557,6 +1635,8 @@ mod tests {
                 secrets: Arc::new(FixedSecret("s3cret")),
                 registry: Arc::new(ResourceRegistry::new()),
                 host: Some(host),
+                #[cfg(feature = "embedding")]
+                embedding: None,
             },
             factory,
             mcp,
@@ -2546,6 +2626,8 @@ mod tests {
                 secrets: Arc::new(FixedSecret("s3cret")),
                 registry: Arc::new(ResourceRegistry::new()),
                 host,
+                #[cfg(feature = "embedding")]
+                embedding: None,
             },
             factory,
             mcp,
@@ -2898,6 +2980,8 @@ mod tests {
                 secrets: Arc::new(FixedSecret(cle)),
                 registry: Arc::new(ResourceRegistry::new()),
                 host: None,
+                #[cfg(feature = "embedding")]
+                embedding: None,
             },
             factory,
             mcp,
@@ -3004,6 +3088,611 @@ mod tests {
                 .message
                 .contains("mcp role name collides with a module: result"),
             "message fixe de la collision : {collision_result}"
+        );
+
+        assert!(spy.montes().is_empty(), "aucun connecteur créé");
+        assert!(
+            provider.requests().is_empty(),
+            "aucune requête d'inférence, aucun tour"
+        );
+    }
+
+    // ── Scenario: un sous-agent lit la mémoire utilisateur sans pouvoir l'écrire ─────────────
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn un_sous_agent_lit_la_memoire_utilisateur_sans_pouvoir_lecrire() {
+        let db = test_db().await;
+        user(&db, "alice", false).await;
+        user(&db, "root", true).await;
+        wire_catalog(&db).await;
+        put_catalog_agent(&db, &sub_agent("G_sub", "tu rends un verdict")).await;
+        let memoire =
+            Memory::new("profil", "titre", "corps-utilisateur").expect("la Memory de fixture est valide");
+        LymailleStores::new(db.clone(), "alice")
+            .memories()
+            .put(&MemoryScope::user("alice"), &memoire)
+            .await
+            .expect("la Memory utilisateur d'alice est écrite");
+        // L'écriture utilisateur échoue dans le script (`try`/`catch`) : le sous-agent en lit le
+        // message, sans que le run s'arrête. La lecture utilisateur et l'écriture/relecture de
+        // session réussissent. Le verdict porte, dans l'ordre : la lecture utilisateur, la relecture
+        // de session, puis le message attrapé.
+        let script = r#"
+            let erreur = "aucune";
+            try { memory_user::create("intrus", "titre", "corps-intrus"); } catch (err) { erreur = err.to_string(); }
+            memory_session::create("notes", "titre", "corps-session");
+            let relue = memory_session::read("notes").body;
+            result::submit(#{ verdict: memory_user::read("profil").body + " | " + relue + " | " + erreur })
+        "#;
+        let provider = Arc::new(ScriptedProvider::new(vec![Ok(pad_call(script))]));
+        let step = step_with(db.clone(), Arc::new(ScriptFactory(Arc::clone(&provider))));
+        let run = run_info("t-memoire-sub", "s1", Some("alice"));
+
+        let output = step
+            .run(&run, config("G_sub", "lis ton profil"), HashMap::new())
+            .await
+            .expect("le sous-agent lit, écrit et relit sa mémoire et soumet sa sortie");
+
+        let verdict = output
+            .get("verdict")
+            .and_then(serde_json::Value::as_str)
+            .expect("la sortie porte le verdict texte");
+        let parties: Vec<&str> = verdict.splitn(3, " | ").collect();
+        assert_eq!(parties.len(), 3, "verdict en trois parties : {verdict}");
+        assert_eq!(parties[0], "corps-utilisateur", "la lecture utilisateur réussit");
+        assert_eq!(
+            parties[1], "corps-session",
+            "la création et la relecture de session réussissent"
+        );
+        assert!(
+            parties[2].to_lowercase().contains("function not found"),
+            "l'écriture utilisateur échoue parce que la fonction n'existe pas : {}",
+            parties[2]
+        );
+
+        let session = SessionId::new(session_name(&run)).expect("le nom de session est valide");
+        let stores = LymailleStores::new(db.clone(), "alice");
+        let notes = stores
+            .memories()
+            .get(&MemoryScope::session(&session), "notes")
+            .await
+            .expect("la Memory de session se lit");
+        assert_eq!(
+            notes.map(|memory| memory.body().to_owned()),
+            Some("corps-session".to_owned()),
+            "la Memory de session est au store, sous la portée de session du run"
+        );
+        let intrus = stores
+            .memories()
+            .get(&MemoryScope::user("alice"), "intrus")
+            .await
+            .expect("la lecture du store réussit");
+        assert!(intrus.is_none(), "aucune Memory utilisateur n'est écrite");
+    }
+
+    // ── Lot 7, case S7 : la mémoire du sous-agent se cherche par le sens (amendement du 2026-12-03) ────
+
+    /// Le step du scénario S7 : comme `step_with`, avec le service d'embedding `service`.
+    #[cfg(feature = "embedding")]
+    fn step_avec_service(
+        db: DatabaseConnection,
+        factory: Arc<dyn InferenceFactory>,
+        service: crate::embedding::config::EmbeddingService,
+    ) -> SubagentStep {
+        SubagentStep::with_inference(
+            SubagentDeps {
+                db,
+                secrets: Arc::new(FixedSecret("s3cret")),
+                registry: Arc::new(ResourceRegistry::new()),
+                host: None,
+                embedding: Some(service),
+            },
+            factory,
+        )
+    }
+
+    /// Scenario S7 (`subagent_step.sdd`, amendement du 2026-12-03, lot 7) : un sous-agent monté avec un
+    /// service d'embedding retrouve, par la recherche de sa mémoire de session, la Memory qu'il vient
+    /// d'écrire dans le même run.
+    #[cfg(feature = "embedding")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "exige PostgreSQL (MIRYAD_TEST_PG_URL)"]
+    async fn un_sous_agent_cherche_sa_memoire_de_session_avec_un_service() {
+        use sea_orm_migration::MigratorTrait as _;
+        let db = crate::embedding::test_support::pg_db().await;
+        crate::migration::Migrator::up(&db, None)
+            .await
+            .expect("les tables de la crate se posent sur le banc");
+        user(&db, "alice", false).await;
+        user(&db, "root", true).await;
+        wire_catalog(&db).await;
+        put_catalog_agent(&db, &sub_agent("G_sub", "tu cherches tes notes")).await;
+
+        let texte_memoire = ::lymaille::memory_embedding_text(
+            &::lymaille::Memory::new("notes", "titre", "memoire-s7")
+                .expect("la Memory de fixture est valide"),
+        );
+        let fournisseur = Arc::new(
+            crate::embedding::test_support::ScriptedProvider::nouveau("subagent-s7", 3)
+                .avec_vecteur("sujet", vec![1.0, 0.0, 0.0])
+                .avec_vecteur(&texte_memoire, vec![1.0, 0.0, 0.0]),
+        );
+        let service = crate::lymaille::store::vector::register_lymaille_memories(
+            crate::embedding::config::EmbeddingService::new(db.clone())
+                .expect("le service d'embedding se monte")
+                .with_provider(fournisseur)
+                .expect("le fournisseur se monte"),
+        )
+        .expect("la cible des Memory s'enregistre");
+
+        let script = r#"
+            memory_session::create("notes", "titre", "memoire-s7");
+            let trouvees = memory_session::search("sujet", 3);
+            result::submit(#{ verdict: trouvees.to_string() })
+        "#;
+        let provider = Arc::new(ScriptedProvider::new(vec![Ok(pad_call(script))]));
+        let step = step_avec_service(
+            db.clone(),
+            Arc::new(ScriptFactory(Arc::clone(&provider))),
+            service,
+        );
+        let run = run_info("t-s7-sub", "s1", Some("alice"));
+
+        let output = step
+            .run(&run, config("G_sub", "cherche tes notes"), HashMap::new())
+            .await
+            .expect("le sous-agent écrit puis cherche sa mémoire de session");
+        let verdict = output
+            .get("verdict")
+            .and_then(serde_json::Value::as_str)
+            .expect("la sortie porte le verdict texte");
+        assert!(
+            verdict.contains("notes"),
+            "la recherche de la mémoire de session retrouve la Memory écrite dans le run: {verdict}"
+        );
+    }
+
+    /// Scenario S7, côté `skill` (`subagent_step.sdd`, amendement du 2026-12-03, lot 7) : un sous-agent monté
+    /// avec un service appelle l'outil `skill` avec une `query` et reçoit un résultat sémantique.
+    #[cfg(feature = "embedding")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "exige PostgreSQL (MIRYAD_TEST_PG_URL)"]
+    async fn un_sous_agent_cherche_par_le_sens_avec_un_service() {
+        use sea_orm_migration::MigratorTrait as _;
+        let db = crate::embedding::test_support::pg_db().await;
+        crate::migration::Migrator::up(&db, None)
+            .await
+            .expect("les tables de la crate se posent sur le banc");
+        user(&db, "alice", false).await;
+        user(&db, "root", true).await;
+        wire_catalog(&db).await;
+        put_catalog_agent(&db, &sub_agent("G_sub", "tu cherches un skill")).await;
+        put_active_toolset(
+            &db,
+            &toolset_avec_skill("G_deploy", skill_de_test("deploy", "Déploie le service.")),
+        )
+        .await;
+        let contexte = ToolsetContext::new(SUBAGENT_CONTEXT_TYPE.to_owned(), ContextLevel::Session)
+            .expect("contexte de test")
+            .with_toolset("G_deploy".to_owned())
+            .expect("listing toolset de test");
+        LymailleStores::new(db.clone(), "alice")
+            .contexts()
+            .put_context(&contexte)
+            .await
+            .expect("le contexte lié est écrit par son propriétaire");
+
+        let texte_skill =
+            ::lymaille::skill_embedding_text("deploy", "le skill deploy", "Déploie le service.");
+        let fournisseur = Arc::new(
+            crate::embedding::test_support::ScriptedProvider::nouveau("subagent-skill-s7", 3)
+                .avec_vecteur("sujet", vec![1.0, 0.0, 0.0])
+                .avec_vecteur(&texte_skill, vec![1.0, 0.0, 0.0]),
+        );
+        let service = crate::lymaille::store::vector::register_lymaille_memories(
+            crate::embedding::config::EmbeddingService::new(db.clone())
+                .expect("le service d'embedding se monte")
+                .with_provider(fournisseur)
+                .expect("le fournisseur se monte"),
+        )
+        .expect("la cible des Memory s'enregistre");
+
+        let provider = Arc::new(ScriptedProvider::new(vec![
+            Ok(appel_skill("c1", json!({"query": "sujet", "limit": 2}))),
+            Ok(pad_call(r#"result::submit(#{ verdict: "fin" })"#)),
+        ]));
+        let step = step_avec_service(
+            db.clone(),
+            Arc::new(ScriptFactory(Arc::clone(&provider))),
+            service,
+        );
+        let run = run_info("t-s7-skill-sub", "s1", Some("alice"));
+        let output = step
+            .run(&run, config("G_sub", "cherche un skill"), HashMap::new())
+            .await
+            .expect("le sous-agent cherche un skill puis soumet sa sortie");
+        assert_eq!(
+            output.get("verdict").and_then(serde_json::Value::as_str),
+            Some("fin")
+        );
+
+        let requetes = provider.requests();
+        let resultats = resultats_d_outil(requetes.last().expect("au moins une requête"));
+        assert_eq!(resultats.len(), 1, "un résultat d'outil : {resultats:?}");
+        assert!(
+            resultats[0].contains("deploy") && !resultats[0].contains("no semantic index"),
+            "l'outil skill du sous-agent cherche par le sens : {}",
+            resultats[0]
+        );
+    }
+
+    // ── Lot 4, case M7 : outil `skill` et `session_context()` (amendement du 2026-12-01, (c) et (d)) ────
+
+    /// Skill de test, de nom `name` et de corps `body`.
+    fn skill_de_test(name: &str, body: &str) -> ::lymaille::Skill {
+        ::lymaille::Skill::new(name.to_owned(), format!("le skill {name}"), body.to_owned())
+            .expect("le skill de fixture se construit")
+    }
+
+    /// Toolset de test portant un skill, par `with_skill`.
+    fn toolset_avec_skill(name: &str, skill: ::lymaille::Skill) -> Toolset {
+        toolset_depends(name, "fn ping() { 1 }", &[])
+            .with_skill(skill)
+            .expect("le skill de fixture est accepté")
+    }
+
+    /// Toolset de test portant un skill inséré tel quel, par désérialisation : `with_skill` refuse
+    /// le nom réservé `rhai-pad`, la règle ne tombe qu'à l'assemblage (`lymaille` 0.5.0).
+    fn toolset_avec_skill_brut(name: &str, skill: &::lymaille::Skill) -> Toolset {
+        let mut valeur = serde_json::to_value(toolset_depends(name, "fn ping() { 1 }", &[]))
+            .expect("le toolset de fixture se sérialise");
+        valeur["skills"] =
+            json!({ skill.name(): serde_json::to_value(skill).expect("le skill se sérialise") });
+        serde_json::from_value(valeur).expect("le toolset fautif se désérialise")
+    }
+
+    /// Réponse du modèle qui appelle l'outil `skill` avec `arguments`.
+    fn appel_skill(id: &str, arguments: serde_json::Value) -> InferenceResponse {
+        InferenceResponse::new(
+            Message::assistant(String::new(), None, vec![ToolCall::new(id, "skill", arguments)]),
+            None,
+        )
+    }
+
+    /// Noms des outils annoncés dans une requête, dans l'ordre reçu.
+    fn noms_d_outils(requete: &InferenceRequest) -> Vec<String> {
+        requete
+            .tools()
+            .iter()
+            .filter_map(|outil| outil.get("name").and_then(serde_json::Value::as_str))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// Contenus des résultats d'outil que le modèle a reçus dans une requête.
+    fn resultats_d_outil(requete: &InferenceRequest) -> Vec<String> {
+        requete
+            .messages()
+            .iter()
+            .filter_map(|message| match message {
+                Message::ToolResult { content, .. } => Some(content.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Scenario « un sous-agent lit un skill et son contexte » (amendement du 2026-12-01, (c) et (d)) :
+    /// les requêtes annoncent `rhai_pad` puis `skill` ; le corps rendu de `deploy` arrive sans la clé
+    /// du provider ; `session_context()` répond le contexte ; la tâche s'ouvre sur l'avis du toolset
+    /// au skill réservé, écarté à l'assemblage.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn un_sous_agent_lit_un_skill_et_son_contexte() {
+        let db = test_db().await;
+        user(&db, "alice", false).await;
+        user(&db, "root", true).await;
+        wire_catalog(&db).await;
+        put_catalog_agent(&db, &sub_agent("G_sub", "tu rends un verdict")).await;
+        put_active_toolset(
+            &db,
+            &toolset_avec_skill(
+                "G_deploy",
+                skill_de_test("deploy", "Déploiement, la clé est s3cret."),
+            ),
+        )
+        .await;
+        // Le toolset fautif est enregistré avant la règle : il tombe à l'assemblage, sans faire
+        // échouer le step.
+        put_active_toolset(
+            &db,
+            &toolset_avec_skill_brut("G_fautif", &skill_de_test("rhai-pad", "corps-faux")),
+        )
+        .await;
+        let contexte = ToolsetContext::new(SUBAGENT_CONTEXT_TYPE.to_owned(), ContextLevel::Session)
+            .expect("contexte de test")
+            .with_toolset("G_deploy".to_owned())
+            .expect("listing toolset de test")
+            .with_toolset("G_fautif".to_owned())
+            .expect("listing toolset de test")
+            .with_parameter("cluster".to_owned(), json!("prod-1"))
+            .expect("paramètre de test")
+            .with_parameter("cle".to_owned(), json!("s3cret"))
+            .expect("paramètre de test");
+        LymailleStores::new(db.clone(), "alice")
+            .contexts()
+            .put_context(&contexte)
+            .await
+            .expect("le contexte lié est écrit par son propriétaire");
+        let provider = Arc::new(ScriptedProvider::new(vec![
+            Ok(appel_skill("c1", json!({"name": "deploy"}))),
+            Ok(pad_call(
+                r"result::submit(#{ verdict: session_context().to_string() })",
+            )),
+        ]));
+        let step = step_with(db.clone(), Arc::new(ScriptFactory(Arc::clone(&provider))));
+        let run = run_info("t-skill", "s1", Some("alice"));
+
+        let output = step
+            .run(&run, config("G_sub", "lis le skill deploy"), HashMap::new())
+            .await
+            .expect("le sous-agent lit son skill et son contexte, puis soumet sa sortie");
+
+        let verdict = output
+            .get("verdict")
+            .and_then(serde_json::Value::as_str)
+            .expect("la sortie porte le verdict texte");
+        assert!(
+            verdict.contains("prod-1"),
+            "session_context() répond le contexte : {verdict}"
+        );
+        assert!(
+            !verdict.contains("s3cret"),
+            "la clé du provider n'entre pas dans session_context() : {verdict}"
+        );
+
+        let requetes = provider.requests();
+        assert!(
+            !requetes.is_empty(),
+            "au moins une requête est adressée au provider"
+        );
+        for (rang, requete) in requetes.iter().enumerate() {
+            assert_eq!(
+                noms_d_outils(requete),
+                ["rhai_pad", "skill"],
+                "la requête {rang} annonce rhai_pad puis skill"
+            );
+        }
+        let premiere = requetes.first().expect("au moins une requête");
+        let avis_ouvre_la_tache = premiere.messages().iter().any(|message| {
+            matches!(
+                message,
+                Message::User { content, .. }
+                    if content.contains("toolset omitted") && content.contains("a skill name is reserved")
+            )
+        });
+        assert!(
+            avis_ouvre_la_tache,
+            "la tâche s'ouvre sur l'avis du toolset écarté (a skill name is reserved)"
+        );
+        let resultats = resultats_d_outil(requetes.get(1).expect("une requête après le skill"));
+        assert_eq!(
+            resultats.len(),
+            1,
+            "un résultat d'outil après skill : {resultats:?}"
+        );
+        assert!(
+            resultats[0].contains("Déploiement") && !resultats[0].contains("s3cret"),
+            "le corps rendu de deploy arrive sans la clé du provider : {}",
+            resultats[0]
+        );
+    }
+
+    /// Point (c) du Must : le redactor de l'outil `skill` est celui du run, clé du provider comprise.
+    /// Le texte est lu sur l'outil du montage de production (`skill_tool_du_step`), sans passer par le
+    /// masquage du tour, qui réécrit déjà tout résultat avant le modèle.
+    #[test]
+    fn l_outil_skill_du_step_masque_la_cle_du_provider() {
+        let contexte = empty_context()
+            .expect("le contexte vide se construit")
+            .resolve(std::iter::empty::<(String, String, serde_json::Value)>())
+            .expect("le contexte vide se résout");
+        let toolsets = vec![toolset_avec_skill(
+            "G_secret",
+            skill_de_test("secret", "la clé est s3cret"),
+        )];
+        let limits = ScratchpadLimits::new();
+        let assembled = assemble(&toolsets, &Capabilities::compiled(), &contexte, &limits);
+        let skills = SessionSkills::collect(&toolsets, assembled.presentation(), contexte);
+        let cle = Zeroizing::new("s3cret".to_owned());
+        let outil = skill_tool_du_step(
+            skills,
+            Some(&cle),
+            "G_sub",
+            ::lymaille::Timestamp::from_millis(1_796_119_200_000),
+            &limits,
+            #[cfg(feature = "embedding")]
+            None,
+        )
+        .expect("l'outil skill se monte");
+        let texte = outil.call(Some("secret"), None).expect("le skill se rend");
+        assert!(texte.contains("la clé est"), "le skill est bien rendu : {texte}");
+        assert!(
+            !texte.contains("s3cret"),
+            "le redactor de l'outil masque la clé du provider : {texte}"
+        );
+    }
+
+    /// Branche fatale du point (d) : un toolset dont le module ne compile pas fait échouer le step
+    /// avant tout tour. Seul le motif `a skill name is reserved` devient un avis.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn un_toolset_en_echec_d_assemblage_fait_echouer_le_step_sans_inference() {
+        let db = test_db().await;
+        user(&db, "alice", false).await;
+        user(&db, "root", true).await;
+        wire_catalog(&db).await;
+        put_catalog_agent(&db, &sub_agent("G_sub", "tu rends un verdict")).await;
+        put_active_toolset(&db, &toolset_depends("G_casse", "fn oops( {", &[])).await;
+        lier_contexte_avec_toolsets(&db, "alice", &["G_casse"], &[]).await;
+        let provider = Arc::new(ScriptedProvider::new(vec![Ok(pad_call(SUBMIT_OK))]));
+        let step = step_with(db.clone(), Arc::new(ScriptFactory(Arc::clone(&provider))));
+        let run = run_info("t-casse", "s1", Some("alice"));
+
+        let erreur = step
+            .run(&run, config("G_sub", "lis"), HashMap::new())
+            .await
+            .expect_err("un toolset au module non compilable fait échouer le step");
+
+        assert!(!erreur.retryable, "échec non retryable : {}", erreur.message);
+        assert!(
+            erreur.message.starts_with("toolset assembly failed"),
+            "le message nomme l'échec d'assemblage : {}",
+            erreur.message
+        );
+        assert!(
+            provider.requests().is_empty(),
+            "aucune requête d'inférence avant l'échec"
+        );
+    }
+
+    /// `started_at` du skill est l'instant de création de la session (amendement du 2026-12-01, (c)) :
+    /// un rejeu relit le même début, l'horloge ayant avancé. L'horloge du step n'est pas injectable
+    /// (`run` prend `SystemClock`) : le test attend une seconde entière entre les deux exécutions.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn le_debut_de_session_du_skill_est_stable_au_rejeu() {
+        let db = test_db().await;
+        user(&db, "alice", false).await;
+        user(&db, "root", true).await;
+        wire_catalog(&db).await;
+        put_catalog_agent(&db, &sub_agent("G_sub", "tu rends un verdict")).await;
+        put_active_toolset(
+            &db,
+            &toolset_avec_skill("G_t", skill_de_test("quand", "debut={{session.started_at}}")),
+        )
+        .await;
+        lier_contexte_avec_toolsets(&db, "alice", &["G_t"], &[]).await;
+        let run = run_info("t-quand", "s1", Some("alice"));
+        let mut debuts = Vec::new();
+        for _ in 0..2 {
+            // Chaque exécution réémet l'appel sous un identifiant neuf : un rejeu qui reprend le même
+            // identifiant recevrait le résultat déjà journalisé, sans rendre à nouveau le skill.
+            let identifiant = format!("c{}", debuts.len() + 1);
+            let provider = Arc::new(ScriptedProvider::new(vec![
+                Ok(appel_skill(&identifiant, json!({"name": "quand"}))),
+                Ok(final_text("fin")),
+            ]));
+            let step = step_with(db.clone(), Arc::new(ScriptFactory(Arc::clone(&provider))));
+            let _issue = step
+                .run(
+                    &run,
+                    json!({ "agent": "G_sub", "task": "lis", "max_turns": 1 }),
+                    HashMap::new(),
+                )
+                .await;
+            let requetes = provider.requests();
+            let resultats = match requetes.get(1) {
+                Some(requete) => resultats_d_outil(requete),
+                None => Vec::new(),
+            };
+            // La requête porte tout l'historique restauré : le résultat de cette exécution est le dernier.
+            let texte = resultats
+                .into_iter()
+                .rev()
+                .find(|texte| texte.contains("debut="))
+                .expect("le skill rend le début de session");
+            debuts.push(texte);
+            tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        }
+        assert_eq!(debuts.len(), 2, "deux exécutions du step");
+        assert_eq!(
+            debuts[0], debuts[1],
+            "le rejeu relit le même début de session, l'horloge ayant avancé"
+        );
+    }
+
+    // ── Non-régression (M6) : le module todo, enregistré par le montage commun, répond ───────────────────
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn un_sous_agent_utilise_le_module_todo() {
+        let db = test_db().await;
+        user(&db, "alice", false).await;
+        user(&db, "root", true).await;
+        wire_catalog(&db).await;
+        put_catalog_agent(&db, &sub_agent("G_sub", "tu rends un verdict")).await;
+        let script = r#"
+            let id = todo::add("preparer le rapport");
+            todo::set_status(id, "done");
+            result::submit(#{ verdict: "todo-" + todo::get(id).status })
+        "#;
+        let provider = Arc::new(ScriptedProvider::new(vec![Ok(pad_call(script))]));
+        let step = step_with(db.clone(), Arc::new(ScriptFactory(Arc::clone(&provider))));
+
+        let output = step
+            .run(
+                &run_info("t-todo-sub", "s1", Some("alice")),
+                config("G_sub", "planifie"),
+                HashMap::new(),
+            )
+            .await
+            .expect("le sous-agent appelle le module todo et soumet sa sortie");
+
+        assert_eq!(output, json!({ "verdict": "todo-done" }));
+    }
+
+    // ── Scenario: un rôle MCP au nom d'un module de mémoire échoue le step ──────────────────
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn un_role_mcp_au_nom_dun_module_de_memoire_echoue_le_step() {
+        let db = test_db().await;
+        user(&db, "alice", false).await;
+        user(&db, "bob", false).await;
+        user(&db, "root", true).await;
+        wire_catalog(&db).await;
+        put_catalog_agent(&db, &sub_agent("G_sub", "tu rends un verdict")).await;
+        inserer_serveur_statique(&db, "srv_stat").await;
+        lier_contexte(&db, "alice", &[("memory_session", "srv_stat")]).await;
+        lier_contexte(&db, "bob", &[("memory_user", "srv_stat")]).await;
+        let spy = Arc::new(SpyMcp::default());
+        let mcp: Arc<dyn McpConnectorFactory> = spy.clone();
+        let provider = Arc::new(ScriptedProvider::new(Vec::new()));
+        let step = step_with_seams(
+            db.clone(),
+            Arc::new(ScriptFactory(Arc::clone(&provider))),
+            None,
+            mcp,
+        );
+
+        let collision_session = step
+            .run(
+                &run_info("t-memoire-session", "s1", Some("alice")),
+                config("G_sub", "inspecter"),
+                HashMap::new(),
+            )
+            .await
+            .expect_err("un rôle `memory_session` face au module de mémoire du run échoue le step");
+        assert!(
+            !collision_session.retryable,
+            "non retryable : {collision_session}"
+        );
+        assert!(
+            collision_session
+                .message
+                .contains("mcp role name collides with a module: memory_session"),
+            "message fixe de la collision : {collision_session}"
+        );
+
+        let collision_user = step
+            .run(
+                &run_info("t-memoire-user", "s1", Some("bob")),
+                config("G_sub", "inspecter"),
+                HashMap::new(),
+            )
+            .await
+            .expect_err("un rôle `memory_user` face au module de mémoire du run échoue le step");
+        assert!(!collision_user.retryable, "non retryable : {collision_user}");
+        assert!(
+            collision_user
+                .message
+                .contains("mcp role name collides with a module: memory_user"),
+            "message fixe de la collision : {collision_user}"
         );
 
         assert!(spy.montes().is_empty(), "aucun connecteur créé");
@@ -3328,10 +4017,348 @@ mod tests {
         assert!(
             first.messages().iter().any(|message| matches!(
                 message,
-                Message::User { content }
+                Message::User { content, .. }
                     if content.contains("restricted toolset not listed by the context: G_hors_liste")
             )),
             "l'avis ouvre le premier message de la tâche"
+        );
+    }
+
+    /// Contexte lié du step portant les paramètres donnés : le gabarit du prompt les lit.
+    async fn lier_contexte_avec_parametres(
+        db: &DatabaseConnection,
+        subject: &str,
+        params: &[(&str, serde_json::Value)],
+    ) {
+        let mut context = ToolsetContext::new(super::SUBAGENT_CONTEXT_TYPE.to_owned(), ContextLevel::Session)
+            .expect("contexte de test");
+        for (name, value) in params {
+            context = context
+                .with_parameter((*name).to_owned(), value.clone())
+                .expect("paramètre de test");
+        }
+        LymailleStores::new(db.clone(), subject)
+            .contexts()
+            .put_context(&context)
+            .await
+            .expect("le contexte lié est écrit par son propriétaire");
+    }
+
+    // ── Scenario: le sous-agent reçoit son prompt rendu ----------------------------------------
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn le_sous_agent_recoit_son_prompt_rendu() {
+        let db = test_db().await;
+        user(&db, "alice", false).await;
+        user(&db, "root", true).await;
+        wire_catalog(&db).await;
+        // `note` porte la clé du provider : sans masquage, elle sortirait dans le prompt.
+        put_catalog_agent(
+            &db,
+            &sub_agent(
+                "G_sub",
+                "Cluster {{context.params.cluster}}, session {{session.agent_id}}, note {{context.params.note}}.",
+            ),
+        )
+        .await;
+        lier_contexte_avec_parametres(
+            &db,
+            "alice",
+            &[("cluster", json!("prod-1")), ("note", json!("s3cret"))],
+        )
+        .await;
+        let provider = Arc::new(ScriptedProvider::new(vec![Ok(pad_call(SUBMIT_OK))]));
+        let step = step_with(db, Arc::new(ScriptFactory(Arc::clone(&provider))));
+
+        let output = step
+            .run(
+                &run_info("t-prompt-rendu", "s1", Some("alice")),
+                config("G_sub", "inspecter"),
+                HashMap::new(),
+            )
+            .await
+            .expect("le sous-agent soumet sa sortie");
+        assert_eq!(output, json!({ "verdict": "ok" }));
+
+        let requests = provider.requests();
+        let first = requests.first().expect("une requête d'inférence est partie");
+        let prompt = first.system_prompt();
+        assert!(
+            prompt.contains("Cluster prod-1"),
+            "le prompt est rendu : {prompt}"
+        );
+        assert!(
+            prompt.contains("session G_sub"),
+            "le prompt porte l'agent de la session : {prompt}"
+        );
+        assert!(!prompt.contains("{{"), "aucun gabarit ne subsiste : {prompt}");
+        assert!(
+            !prompt.contains("s3cret"),
+            "la clé du provider est masquée : {prompt}"
+        );
+    }
+
+    // ── Scenario: un gabarit invalide échoue le step sans tour ---------------------------------
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn un_gabarit_invalide_echoue_le_step_sans_tour() {
+        let db = test_db().await;
+        user(&db, "alice", false).await;
+        user(&db, "root", true).await;
+        wire_catalog(&db).await;
+        put_catalog_agent(
+            &db,
+            &sub_agent("G_sub", "PROMPT-GABARIT {{context.params.absent}}"),
+        )
+        .await;
+        let provider = Arc::new(ScriptedProvider::new(Vec::new()));
+        let step = step_with(db, Arc::new(ScriptFactory(Arc::clone(&provider))));
+
+        let error = step
+            .run(
+                &run_info("t-gabarit-invalide", "s1", Some("alice")),
+                config("G_sub", "inspecter"),
+                HashMap::new(),
+            )
+            .await
+            .expect_err("un gabarit invalide échoue le step");
+
+        assert!(
+            !error.retryable,
+            "l'échec de gabarit n'est pas retryable : {error}"
+        );
+        assert_eq!(error.message, "system prompt template invalid");
+        assert!(
+            provider.requests().is_empty(),
+            "aucune requête d'inférence n'est partie"
+        );
+    }
+
+    // ── Compaction du sous-agent : calquée sur `une_session_au_seuil_de_contexte_compacte_et_continue`
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn un_sous_agent_au_seuil_de_contexte_compacte_avec_son_profil() {
+        use ::lymaille::ReportedUsage;
+
+        let db = test_db().await;
+        user(&db, "alice", false).await;
+        user(&db, "root", true).await;
+        wire_catalog(&db).await;
+        // Budget réduit, comme le test de référence : 8 000 tokens de fenêtre, réponse max 100.
+        LymailleStores::new(db.clone(), "root")
+            .profiles()
+            .put_profile(
+                &ModelProfile::new(
+                    "qwen-petit".to_owned(),
+                    "local".to_owned(),
+                    "qwen-test".to_owned(),
+                )
+                .with_context_size(8_000)
+                .with_max_response(100),
+            )
+            .await
+            .expect("l'admin écrit le profil au budget réduit");
+        put_catalog_agent(
+            &db,
+            &AgentDefinition::new(
+                "G_petit".to_owned(),
+                AgentKind::Sub,
+                "tu rends un verdict".to_owned(),
+            )
+            .with_profile("qwen-petit".to_owned())
+            .with_output_schema(verdict_schema()),
+        )
+        .await;
+        // Le premier tour rapporte 4 500 tokens de prompt : le tour suivant passe le seuil.
+        let premier_tour = InferenceResponse::new(
+            Message::assistant("premier".to_owned(), None, Vec::new()),
+            Some(ReportedUsage::new(4_500, 10)),
+        );
+        let provider = Arc::new(ScriptedProvider::new(vec![
+            Ok(premier_tour),
+            Ok(final_text("Résumé du début de la conversation.")),
+            Ok(pad_call(SUBMIT_OK)),
+        ]));
+        let step = step_with(db, Arc::new(ScriptFactory(Arc::clone(&provider))));
+
+        let output = step
+            .run(
+                &run_info("t-compaction", "s1", Some("alice")),
+                config("G_petit", "premier tour"),
+                HashMap::new(),
+            )
+            .await
+            .expect("la compaction par le fournisseur de la session laisse le run aboutir");
+        assert_eq!(output, json!({ "verdict": "ok" }));
+
+        let requests = provider.requests();
+        assert_eq!(
+            requests.len(),
+            3,
+            "premier tour, requête de résumé, réponse du tour suivant"
+        );
+        assert_eq!(
+            requests[1].profile(),
+            requests[0].profile(),
+            "le résumé part avec le profil du step"
+        );
+        assert!(
+            requests[1].messages().iter().any(|message| matches!(
+                message,
+                Message::User { content, .. } if content.contains("premier tour")
+            )),
+            "la requête de résumé porte la transcription de la session"
+        );
+    }
+
+    // ── Rejeu : le prompt d'une reprise est celui du premier run (instant de début de session) ──
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn le_prompt_de_reprise_reste_celui_du_premier_run() {
+        let db = test_db().await;
+        user(&db, "alice", false).await;
+        user(&db, "root", true).await;
+        wire_catalog(&db).await;
+        put_catalog_agent(
+            &db,
+            &sub_agent("G_sub", "debut {{session.started_at}} agent {{session.agent_id}}"),
+        )
+        .await;
+        let run = run_info("t-prompt-stable", "s1", Some("alice"));
+
+        // Premier run interrompu (`max_turns` 1) : la session est sauvegardée à l'instant du début.
+        let first_provider = Arc::new(ScriptedProvider::new(vec![Ok(final_text("MARK-PREMIER"))]));
+        let first = step_with(db.clone(), Arc::new(ScriptFactory(Arc::clone(&first_provider))));
+        let _interrompu = first
+            .run(
+                &run,
+                json!({ "agent": "G_sub", "task": "inspecter", "max_turns": 1 }),
+                HashMap::new(),
+            )
+            .await
+            .expect_err("sans résultat soumis le premier run échoue");
+        // L'horloge du step n'est pas injectable : une vraie attente d'une seconde et demie garantit
+        // qu'un prompt rendu à l'instant courant changerait l'horodatage.
+        tokio::time::sleep(Duration::from_millis(1_500)).await;
+
+        // Rejeu sur la même session `wf-…` : la reprise doit rendre le même prompt.
+        let replay_provider = Arc::new(ScriptedProvider::new(vec![Ok(pad_call(SUBMIT_OK))]));
+        let replay = step_with(db.clone(), Arc::new(ScriptFactory(Arc::clone(&replay_provider))));
+        let output = replay
+            .run(&run, config("G_sub", "inspecter"), HashMap::new())
+            .await
+            .expect("le rejeu rend le résultat");
+        assert_eq!(output, json!({ "verdict": "ok" }));
+
+        let premier = first_provider.requests();
+        let reprise = replay_provider.requests();
+        let prompt_premier = premier
+            .first()
+            .expect("le premier run a envoyé une requête")
+            .system_prompt();
+        let prompt_reprise = reprise
+            .first()
+            .expect("le rejeu a envoyé une requête")
+            .system_prompt();
+        assert!(
+            !prompt_premier.contains("{{"),
+            "le prompt du premier run est rendu : {prompt_premier}"
+        );
+        assert_eq!(
+            prompt_reprise, prompt_premier,
+            "le prompt de la reprise est celui du premier run"
+        );
+
+        let saved = session_of(&db, "alice", &run)
+            .await
+            .expect("la session est persistée");
+        assert_eq!(
+            saved.segments().len(),
+            1,
+            "aucune frontière de reprise n'est ouverte : un seul segment"
+        );
+        assert!(
+            matches!(saved.segments()[0].boundary(), ::lymaille::BoundaryKind::Start),
+            "le seul segment commence au début de session"
+        );
+    }
+
+    // ── Rejeu du raisonnement dans le résumé du sous-agent (calque de assemble.rs) ─────────────
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn le_raisonnement_rejoue_entre_dans_le_resume_du_sous_agent() {
+        use ::lymaille::{Reasoning, ReplayMode, ReportedUsage};
+
+        let db = test_db().await;
+        user(&db, "alice", false).await;
+        user(&db, "root", true).await;
+        wire_catalog(&db).await;
+        LymailleStores::new(db.clone(), "root")
+            .profiles()
+            .put_profile(
+                &ModelProfile::new(
+                    "qwen-rejeu".to_owned(),
+                    "local".to_owned(),
+                    "qwen-test".to_owned(),
+                )
+                .with_context_size(8_000)
+                .with_max_response(100)
+                .with_replay(ReplayMode::AllTurns),
+            )
+            .await
+            .expect("l'admin écrit le profil au rejeu du raisonnement");
+        put_catalog_agent(
+            &db,
+            &AgentDefinition::new(
+                "G_rejeu".to_owned(),
+                AgentKind::Sub,
+                "tu rends un verdict".to_owned(),
+            )
+            .with_profile("qwen-rejeu".to_owned())
+            .with_output_schema(verdict_schema()),
+        )
+        .await;
+        let premier_tour = InferenceResponse::new(
+            Message::assistant(
+                "premier".to_owned(),
+                Some(Reasoning::new(
+                    "qwen-test".to_owned(),
+                    "raisonnement de test".to_owned(),
+                )),
+                Vec::new(),
+            ),
+            Some(ReportedUsage::new(4_500, 10)),
+        );
+        let provider = Arc::new(ScriptedProvider::new(vec![
+            Ok(premier_tour),
+            Ok(final_text("Résumé.")),
+            Ok(pad_call(SUBMIT_OK)),
+        ]));
+        let step = step_with(db, Arc::new(ScriptFactory(Arc::clone(&provider))));
+
+        let output = step
+            .run(
+                &run_info("t-rejeu-resume", "s1", Some("alice")),
+                config("G_rejeu", "premier tour"),
+                HashMap::new(),
+            )
+            .await
+            .expect("la compaction aboutit");
+        assert_eq!(output, json!({ "verdict": "ok" }));
+
+        let requests = provider.requests();
+        assert!(
+            requests.len() >= 2,
+            "une requête de résumé est partie : {}",
+            requests.len()
+        );
+        assert!(
+            requests[1].messages().iter().any(|message| matches!(
+                message,
+                Message::User { content, .. }
+                    if content.contains("reasoning: raisonnement de test")
+            )),
+            "le raisonnement rejoué figure dans la transcription du résumé"
         );
     }
 }

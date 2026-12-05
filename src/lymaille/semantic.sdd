@@ -1,0 +1,89 @@
+Spec: semantic — index sémantiques des sessions (Memory et skills)
+
+Platform: Rust/miryad-core/lib — features `lymaille` **et** `embedding`
+
+Purpose:
+  Les implémentations du port `lymaille::SemanticSearch` (0.5.2) que les sessions posent sur leurs niveaux de mémoire et sur leur outil `skill`
+    (DSD `miryad-core/memoire-semantique`, `FR-3` à `FR-6`, `DEC-4`, `OI-12`). Fichier neuf.
+
+Owns:
+  ./semantic.rs
+
+Can modify:
+  ./mod.rs — déclaration du module seulement.
+
+References:
+  /dsd/miryad-core/memoire-semantique.md ; /dsd/miryad-core/embedding.md — `DEC-14` ; /src/embedding/search.sdd — `validate`, `vector_ids` ;
+    /src/embedding/reconcile.sdd — `reconcile_scope` ; ./store/vector.sdd ; `lymaille::{SemanticSearch, SemanticSearchError, skill_embedding_text}`
+
+Exposes:
+  `pub(crate) struct MemoryIndex` — `new(service: EmbeddingService, subject: String, level: MemoryLevel, reference: String) -> Self` ;
+    `impl lymaille::SemanticSearch`.
+  `pub(crate) struct SkillIndex` — `new(service: EmbeddingService, skills: Vec<(String, String)>) -> Self` (nom, texte
+    `skill_embedding_text`) ; `impl lymaille::SemanticSearch`.
+  `pub(crate) const SCOPE_RECONCILE_MAX: u64 = 50;` `pub(crate) const SKILL_CACHE_MAX: usize = 1_024;`
+  `pub(crate) const SEARCH_UNAVAILABLE: &str = "semantic search unavailable";`
+
+Must:
+  Le port est synchrone : chaque `search` exécute son travail asynchrone par `vynil_core::rt::block_on` (runtime `multi_thread`, tests compris).
+  `MemoryIndex::search(query, limit)`, dans cet ordre :
+    1. réconcilier la portée (`DEC-14`, `OI-12`) : `reconcile_scope` sur la table des Memory, portée `[("subject", …), ("level", …), ("reference", …)]`
+      de l'index, au plus `SCOPE_RECONCILE_MAX` lignes ; un reste en attente est tracé sans contenu ; une panne de cette étape n'empêche pas la
+      recherche ;
+    2. `vector_ids` (/src/embedding/search.sdd, case S4a) sous la **même** portée (condition `subject`, `level`, `reference`), `limit` de lymaille
+      borné par `MAX_SEARCH_LIMIT` ;
+    3. `None` (fournisseur absent, en panne, hors délai) : `Err(SemanticSearchError::new(SEARCH_UNAVAILABLE))` — **aucun repli par mot-clé**
+      (`FR-6`) ;
+    4. relire le `memory_id` des `vector_id` trouvés, sous la même condition, et rendre `(score, memory_id)` dans l'ordre des distances,
+      `score = 1 − distance / 2` (croissant avec la proximité).
+  `SkillIndex::search(query, limit)` : vectoriser la requête, puis les textes des skills de l'index **absents du cache** ; le cache est global au
+    processus, LRU de `SKILL_CACHE_MAX` entrées, clé (empreinte `sha256` du texte, modèle, dimension) ; rendre au plus `limit` couples
+    `(score, nom)` par similarité cosinus décroissante, `score` dans `[0, 1]` comme ci-dessus. Fournisseur absent ou en panne :
+    `SEARCH_UNAVAILABLE`. Un index sans skill rend une liste vide, sans consulter le fournisseur, même absent (arbitrage du 2026-12-04 : rien à chercher n'est pas une panne).
+  Aucune erreur ni trace ne porte la requête, un texte de Memory ou de skill.
+
+Must not:
+  Rendre une Memory hors de la portée de l'index, même plus proche (`AC-4`) ; rendre un skill qui n'est pas dans l'index (`AC-6`) ; rendre un corps ;
+    replier par mot-clé.
+
+Raises:
+  `SemanticSearchError` au texte fixe `SEARCH_UNAVAILABLE` ; erreur de requête invalide de `validate`, au texte fixe `invalid query`.
+
+Depends on:
+  /src/embedding/search.sdd, /src/embedding/reconcile.sdd, ./store/vector.sdd, `lymaille`, `vynil_core`.
+
+Tasks:
+  [x] Lot 7, case S4 (après /src/embedding/search.sdd S4a) : tests d'abord (`Scenario` « la recherche reste dans sa portée », « une Memory écrite est trouvée aussitôt », « un
+    fournisseur en panne échoue sans repli » ; banc PostgreSQL, `banc_pg`), puis `MemoryIndex`.
+    Validé le 2026-12-04 (validator, Claude Sonnet) : portée identique pour la réconciliation, la recherche et la relecture ; score 1 − d/2 ; None → SEARCH_UNAVAILABLE ; aucune trace porteuse de contenu ; block_on vérifié depuis un runtime multi_thread ; mutations portée, réconciliation, None→vide et score rouges ; relecture sans portée équivalente (vector_id UNIQUE) ; test ajouté « une panne de réconciliation n'empêche pas la recherche » (Must), mutation correspondante rouge ; banc lymaille::semantic 4/4 ; batterie de case verte.
+  [x] Lot 7, case S5 : tests d'abord (`Scenario` « les skills se cherchent par le sens », « le cache évite de revectoriser » ; fournisseur de test,
+    sans base), puis `SkillIndex`. Après S4.
+    Validé le 2026-12-04 (validator, Claude Sonnet) : cache LRU global clé (sha256 du texte, modèle, dimension), verrou jamais tenu à travers un await ; score (1+cos)/2 = 1 − d/2 ; limit et erreurs sans repli (SEARCH_UNAVAILABLE, invalid query) ; aucune trace porteuse de contenu ; tests sans base indépendants du cache partagé (20 exécutions parallèles stables) ; mutations lecture du cache, tri, modèle hors clé, éviction, LRU→FIFO, limit rouges ; survivants du validator (panne du fournisseur, valeur du score, empreinte sur le nom, dimension hors clé, validate, index vide) comblés par un test chacun, vus rouges sous mutation ; index sans skill ni fournisseur : liste vide (arbitrage du 2026-12-04), testé ; banc lymaille::semantic 15/15 ; batterie de case verte. Équivalent documenté : contrôle de longueur du lot (embed_checked le porte déjà).
+
+Done when:
+  Les `Scenario` sont verts (banc PostgreSQL pour `MemoryIndex`).
+
+Scenario: la recherche reste dans sa portée
+  Given des Memory vectorisées d'`alice` au niveau utilisateur, d'`alice` au niveau session `s1`, et de `bob` au niveau utilisateur, la plus proche de la requête étant celle de `bob`
+  When l'index utilisateur d'`alice` cherche
+  Then seules les Memory utilisateur d'`alice` reviennent, par score décroissant
+
+Scenario: une Memory écrite est trouvée aussitôt
+  Given une Memory utilisateur d'`alice` écrite à l'instant, non vectorisée, aucun step planifié n'ayant tourné
+  When l'index utilisateur d'`alice` cherche son sujet
+  Then elle figure dans les résultats
+
+Scenario: un fournisseur en panne échoue sans repli
+  Given un fournisseur qui échoue
+  When l'index cherche
+  Then l'erreur est `SEARCH_UNAVAILABLE`, sans la requête, et aucun résultat par mot-clé n'est rendu
+
+Scenario: les skills se cherchent par le sens
+  Given un index de trois skills et un fournisseur de test déterministe
+  When une requête proche du deuxième est cherchée avec une limite de 2
+  Then le deuxième vient en tête, deux couples au plus, aucun corps
+
+Scenario: le cache évite de revectoriser
+  Given le même index cherché deux fois
+  When la seconde recherche a lieu
+  Then le fournisseur ne reçoit que la requête, pas les textes des skills

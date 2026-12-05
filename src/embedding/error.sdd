@@ -1,0 +1,56 @@
+Spec: error — erreurs `MRD-EMBEDDING-*`
+
+Platform: Rust/miryad-core/lib — feature `embedding` (implique `triggers`, donc `events`, `workflow` et `db`)
+
+Purpose:
+  L'unique énumération d'erreurs de `src/embedding/` (DSD `miryad-core/embedding`) : un code par cas, un message fixe, et l'enveloppe qui laisse traverser un `DbErr`. Même forme que `../feeds/error.sdd`. Fichier neuf.
+
+Owns:
+  ./error.rs
+
+Can modify:
+  /Cargo.toml
+  /src/lib.rs
+
+References:
+  /dsd/miryad-core/embedding.md — `FR-6`, `DEC-2` ; ../feeds/error.sdd — précédent de forme ; /tooling.sdd — features
+
+Exposes:
+  `EmbeddingError` — enum `pub`, `#[derive(Clone, Debug, PartialEq, Eq)]`, `#[non_exhaustive]`, `Error` et `Display` (`"MRD-EMBEDDING-NNN: <message fixe>"`) :
+    `001 InvalidDeclaration` (déclaration de ressource, nom de table ou de colonne invalide, table enregistrée deux fois ou non enregistrée) ·
+    `002 InvalidQuery` (requête de recherche refusée) · `003 Forbidden` (la politique de lecture refuse l'appelant) ·
+    `004 ExtensionUnavailable` (base non PostgreSQL, extension `vector` absente, non créable ou hors du `search_path`) ·
+    `005 InvalidConfig` (fournisseur ou bornes invalides, base non PostgreSQL au montage).
+  `EmbeddingError::code(&self) -> &'static str` et `message(&self) -> String` (borné à 200 octets).
+  `InvalidDeclaration`, `InvalidQuery` et `InvalidConfig` portent un `&'static str` : le **nom** de la règle ou du paramètre fautif, jamais une valeur d'appelant.
+  `EmbeddingFailure` — enum `pub`, `#[non_exhaustive]`, `Debug` : `Invalid(EmbeddingError)` et `Db(sea_orm::DbErr)` ; `From` des deux ; `Display` (délègue), `Error`.
+
+Must:
+  Les variantes `003` et `004` sont sans donnée. Un code n'est attribué qu'une fois.
+
+Must not:
+  Embarquer dans un message un texte vectorisé, une requête de recherche, une URL de fournisseur ou une valeur d'appelant. Porter un `DbErr` dans `EmbeddingError`. Convertir vers `HookError`.
+
+Depends on:
+  @sea_orm.
+
+Tasks:
+  [x] Lot 3, case E1 : tests d'abord (un par `Scenario`), puis ./error.rs, ./mod.rs réduit à `pub mod error;`, la déclaration `#[cfg(feature = "embedding")] pub mod embedding;` dans /src/lib.rs, et la ligne de feature de /Cargo.toml décrite par /tooling.sdd (amendement `embedding` du 2026-11-29).
+    Validé 2026-11-29 (synthèse validator PASS : cinq @variantes aux @codes exacts, unicité assertée, @Display @« @code : @message », @code()/@message() borné @200 sur frontière, @003/@004 sans donnée, @001/@002/@005 portant un @&'static @str de @nom visible au rendu, @EmbeddingFailure @From/@Display/@Error, @DbErr jamais dans @EmbeddingError et rendu nu sans @code — grep @HookError vide dans @src/embedding/ ; deux @tests un par @Scenario ; ligne @Cargo.toml conforme au byte près à @tooling.sdd, @lymaille @0.4.0 porte @embedder, @tokio @« time » déjà présent ; @batterie ciblée @fmt + @tests @embedding/@all-features @2123/@0 + clippy @embedding et @embedding,lymaille @-D @warnings + @tree @sqlx-postgres une ligne et @lymaille stdout vide + @specdd @lint rc @0 ; @Cargo.lock : @futures-core sur l'entrée @lymaille, effet mécanique de la ligne autorisée).
+    [?] Le commentaire au-dessus de la ligne @embedding du bloc @features (« seule feature, hors @lymaille-pg, qui met @sqlx-postgres dans le graphe ») reste vrai mais ne dit pas que la feature contracte @lymaille?/embedder — le @validator recommande de le mettre à jour (précédent @feeds) plutôt que de laisser un commentaire muet sur son amendement. Choix provisoire : commentaire laissé tel quel (la tâche ne demande que la ligne) ; retouche d'une ligne dans un fichier déjà @Can @modify à arbitrer.
+      Arbitré le 2026-11-30 par le développeur principal : retoucher le commentaire (case K4).
+  [x] Lot correctif C3, case K4 (avec /tooling.sdd) : dans les tests de ./error.rs, le payload `MIRYAD_EMBEDDING_MAX_INPUT_BYTES`, qui imite une variable d'environnement que personne ne lit, devient `batch_size`, un vrai nom de paramètre. Tests seuls, aucun `Scenario` ne change.
+    Validé 2026-11-30 (relecture et vérification par le primary, hors de l'implémenteur) : payload `batch_size`, tests seuls ; même batterie que /tooling.sdd.
+
+Done when:
+  Les `Scenario` sont verts sur `embedding` et `--all-features`.
+
+Scenario: chaque variante a un code et un message fixes
+  Given les cinq variantes
+  When elles sont affichées
+  Then `MRD-EMBEDDING-001` à `005`, distincts, au format `code: message`, et le nom porté par `001`, `002` et `005` y figure
+
+Scenario: un DbErr traverse nu
+  Given un `DbErr`
+  When il est converti en `EmbeddingFailure` puis affiché
+  Then la variante `Db`, le texte de l'erreur d'origine, aucun code `MRD-EMBEDDING`

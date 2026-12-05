@@ -1,0 +1,63 @@
+Spec: vector_migration — colonnes d'embedding des Memory (`m20261204_000001_add_lymaille_memory_embedding`)
+
+Platform: Rust/miryad-core/lib — sea-orm-migration ; features `lymaille` **et** `embedding`
+
+Purpose:
+  Rendre la table des Memory vectorisable (DSD `miryad-core/memoire-semantique`, `FR-3`, `DEC-3` précisé le 2026-12-03) par **une** migration de
+    plus, sur le modèle des entrées de flux (/src/feeds/vector_migration.sdd), sans réécrire les migrations de `lymaille`. Contrat de schéma
+    immuable une fois livré. Fichier neuf.
+
+Owns:
+  ./vector_migration.rs
+
+Can modify:
+  /src/migration/mod.rs — la chaîne `crate::lymaille::store::vector_migrations()` en **toute fin** de la liste centrale, sous
+    `#[cfg(all(feature = "lymaille", feature = "embedding"))]`, et les tests d'ordre d'enregistrement de la liste centrale qui attendent la
+    dernière entrée (précédent `feeds`, case V3 ; `AGENTS.md` : aligner un test d'ordre n'est pas modifier une migration) ; /src/migration/m20260930_000001_index_api_tokens_subject.rs — son seul test d'ordre d'enregistrement, même règle ; ./mod.rs — déclaration
+    du module et ré-export de `vector_migrations` seulement.
+
+References:
+  /dsd/miryad-core/memoire-semantique.md — `DEC-3` ; /src/embedding/migration.sdd — `add_embedding_columns`, `drop_embedding_columns` ;
+    /src/feeds/vector_migration.sdd (précédent) ; ../migration.sdd
+
+Must:
+  Exactement une migration, `m20261204_000001_add_lymaille_memory_embedding`, exposée par `pub(crate) fn vector_migrations() -> Vec<Box<dyn MigrationTrait>>`
+    et chaînée en **toute fin** de la liste centrale (/src/migration/mod.sdd) — jamais dans la liste du module `lymaille`, qui précède
+    chronologiquement les autres modules (relevé à la case S2, 2026-12-03 : sinon l'ordre central n'est plus chronologique).
+  Base **non PostgreSQL** : `up` et `down` ne font rien et réussissent (la recherche exige PostgreSQL ; SQLite reste applicable).
+  PostgreSQL, `up`, dans cet ordre :
+    1. `ALTER TABLE miryad_lymaille_memories ALTER COLUMN memory TYPE jsonb USING memory::jsonb` — `json` n'a pas d'opérateur d'égalité, que le
+      déclencheur de `add_embedding_columns` exige (`IS DISTINCT FROM`) ;
+    2. `ALTER TABLE miryad_lymaille_memories ADD COLUMN vector_id BIGSERIAL UNIQUE` — clé entière de la réconciliation ; la clé composite reste
+      la clé primaire ;
+    3. `add_embedding_columns(db, "miryad_lymaille_memories", &["memory"])`.
+  `down`, ordre inverse : `drop_embedding_columns`, retrait de `vector_id`, retour de `memory` en `json`.
+  Une extension `vector` indisponible fait échouer `up` par `MRD-EMBEDDING-004`, comme pour les entrées de flux.
+  Le store `SeaMemoryStore` (./memory.sdd) n'est pas modifié : `jsonb` se lit et s'écrit comme `json`.
+
+Must not:
+  Modifier une migration existante ; toucher une autre table ; créer l'extension autrement que par `add_embedding_columns`.
+
+Raises:
+  `DbErr` ; `MRD-EMBEDDING-004` (extension indisponible).
+
+Depends on:
+  /src/embedding/migration.sdd, @sea_orm_migration.
+
+Tasks:
+  [x] Lot 7, case S2 : tests d'abord (`Scenario` ci-dessous ; PostgreSQL par le banc, `banc_pg`), puis ./vector_migration.rs et l'entrée de liste.
+    Validé le 2026-12-03 (validator PASS : batterie complète verte (fmt, 4 profils test/clippy, cargo hack 18/18, cargo tree, specdd lint, tests lymaille et embedding,feeds), banc-pg 176 tests ; migration chaînée en fin de liste centrale, ordre chronologique ; mutation « jsonb retiré » tuée sous le banc ; down(Some(1)) puis down(None) propres sous PostgreSQL ; deux tests d'ordre affaiblis relevés puis corrigés (sonde propre à chaque cran dans undo_module_tails, dernière entrée rétablie sous notifications+lymaille+embedding), chacun prouvé par mutation).
+
+Done when:
+  Les `Scenario` sont verts sur SQLite et sous le banc PostgreSQL.
+
+Scenario: la table devient vectorisable sous PostgreSQL
+  Given une base PostgreSQL migrée jusqu'aux migrations de `lymaille`, une Memory déjà écrite
+  When la migration est appliquée, puis la Memory modifiée
+  Then `vector_id` est renseigné et unique, les colonnes d'embedding existent, la Memory est marquée à revectoriser après la modification, et le
+    store la relit à l'identique
+
+Scenario: sans PostgreSQL rien ne change
+  Given une base SQLite migrée
+  When la migration est appliquée puis défaite
+  Then les deux réussissent sans modifier le schéma

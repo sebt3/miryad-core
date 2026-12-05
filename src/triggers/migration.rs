@@ -250,7 +250,7 @@ mod tests {
     //
     // Hôte de test : PostgreSQL uniquement (portée reprise de `../events/migration.sdd` et
     // `../dashboards/migration.sdd` — index unique et `DROP TABLE` sans `IF EXISTS` ne se
-    // prouvent que là). Chaque test monte un schéma neuf `t_<16 hex>` pour repartir d'une
+    // prouvent que là). Chaque test monte un schéma neuf `t_<10 chiffres>_<8 hex>` pour repartir d'une
     // base vide sans gêner les autres. Le connecteur PostgreSQL vient de la dépendance
     // `sea-orm` du graphe `db` (`sqlx-postgres`, `/Cargo.toml`), jamais d'une dépendance de
     // la feature `triggers`.
@@ -268,7 +268,7 @@ mod tests {
         text.replace(url, "<url>")
     }
 
-    /// Base neuve d'un test : un schéma `t_<16 hex>` créé via une connexion d'amorçage,
+    /// Base neuve d'un test : un schéma `t_<10 chiffres>_<8 hex>` créé via une connexion d'amorçage,
     /// puis un pool dont le `search_path` est ce schéma.
     async fn pg_schema_db() -> DatabaseConnection {
         let url = pg_url().expect("MIRYAD_TEST_PG_URL posée pour ce test");
@@ -278,15 +278,12 @@ mod tests {
                 scrub_url(&err.to_string(), &url)
             )
         });
-        let schema = format!("t_{:016x}", rand::random::<u64>());
-        boot.execute_unprepared(&format!("CREATE SCHEMA \"{schema}\""))
-            .await
-            .unwrap_or_else(|err| {
-                panic!(
-                    "création du schéma de test impossible : {}",
-                    scrub_url(&err.to_string(), &url)
-                )
-            });
+        let schema = crate::test_pg::fresh_schema(&boot).await.unwrap_or_else(|err| {
+            panic!(
+                "création du schéma de test impossible : {}",
+                scrub_url(&err.to_string(), &url)
+            )
+        });
         boot.close().await.unwrap_or_else(|err| {
             panic!(
                 "fermeture de l'amorçage impossible : {}",
@@ -303,13 +300,16 @@ mod tests {
         })
     }
 
-    /// Index présents sur `miryad_workflow_triggers`, interrogés via `pg_indexes`.
+    /// Index présents sur `miryad_workflow_triggers`, interrogés via `pg_indexes`, restreinte
+    /// au schéma courant (`schemaname = current_schema()` — lot 3 case C5 : sans ce filtre la
+    /// sonde voit les index homonymes des schémas `t_*` résiduels d'autres tests).
     async fn index_names(db: &DatabaseConnection) -> Vec<String> {
         let rows = db
             .query_all_raw(Statement::from_string(
                 db.get_database_backend(),
                 format!(
-                    "SELECT indexname FROM pg_indexes WHERE tablename = '{TRIGGERS_TABLE}' \
+                    "SELECT indexname FROM pg_indexes WHERE schemaname = current_schema() \
+                     AND tablename = '{TRIGGERS_TABLE}' \
                      AND indexname = ANY(ARRAY['{}','{}']) ORDER BY indexname",
                     TRIGGER_INDEXES[0], TRIGGER_INDEXES[1]
                 ),
@@ -324,14 +324,16 @@ mod tests {
             .collect()
     }
 
-    /// Index présents sur `miryad_trigger_firings`, interrogés via `pg_indexes`
-    /// (amendement 2026-11-26).
+    /// Index présents sur `miryad_trigger_firings`, interrogés via `pg_indexes`, restreinte
+    /// au schéma courant (`schemaname = current_schema()` — lot 3 case C5), (amendement
+    /// 2026-11-26).
     async fn firings_index_names(db: &DatabaseConnection) -> Vec<String> {
         let rows = db
             .query_all_raw(Statement::from_string(
                 db.get_database_backend(),
                 format!(
-                    "SELECT indexname FROM pg_indexes WHERE tablename = '{FIRINGS_TABLE}' \
+                    "SELECT indexname FROM pg_indexes WHERE schemaname = current_schema() \
+                     AND tablename = '{FIRINGS_TABLE}' \
                      AND indexname = ANY(ARRAY['{}']) ORDER BY indexname",
                     FIRINGS_INDEXES.join("','")
                 ),
@@ -347,7 +349,9 @@ mod tests {
     }
 
     /// Colonnes de la clé primaire de `miryad_trigger_firings`, dans l'ordre de la contrainte
-    /// (`information_schema`, amendement 2026-11-26).
+    /// (`information_schema`, amendement 2026-11-26), restreinte au schéma courant
+    /// (`tc.table_schema = current_schema()` — lot 3 case C5 : la jointure `kcu` est alignée
+    /// sur `tc` par `table_schema`, donc le filtre sur `tc` borne aussi `kcu`).
     async fn firings_primary_key_columns(db: &DatabaseConnection) -> Vec<String> {
         let rows = db
             .query_all_raw(Statement::from_string(
@@ -356,7 +360,8 @@ mod tests {
                  JOIN information_schema.key_column_usage kcu \
                    ON tc.constraint_name = kcu.constraint_name \
                   AND tc.table_schema = kcu.table_schema \
-                 WHERE tc.table_name = 'miryad_trigger_firings' \
+                 WHERE tc.table_schema = current_schema() \
+                   AND tc.table_name = 'miryad_trigger_firings' \
                    AND tc.constraint_type = 'PRIMARY KEY' \
                  ORDER BY kcu.ordinal_position"
                     .to_string(),
@@ -411,9 +416,12 @@ mod tests {
             );
         }
         let present = index_names(&db).await;
+        // La sonde rend les noms triés (`ORDER BY indexname`, d'abord `ix_…` puis `uq_…`) :
+        // comparer dans le même ordre, l'attendu suit l'ordre de déclaration du contrat.
+        let mut expected = TRIGGER_INDEXES.into_iter().map(String::from).collect::<Vec<_>>();
+        expected.sort_unstable();
         assert_eq!(
-            present,
-            TRIGGER_INDEXES.into_iter().map(String::from).collect::<Vec<_>>(),
+            present, expected,
             "les deux index doivent exister sur {TRIGGERS_TABLE} après up"
         );
     }

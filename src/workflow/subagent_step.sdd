@@ -26,12 +26,15 @@ References:
     `recommended_options_for`, `handler_name` ; ../lymaille/host.sdd — @SharedHost ; ../lymaille/mcp_access.sdd — `resolve_role`
   ./matrix_step.sdd — précédent de forme (kind conditionné par une seconde feature, couture de test privée)
   /dsd/miryad-core/lymaille.md — `FR-6`, `FR-10`, `DEC-3`, `DEC-10`, `DEC-11`, `DEC-12`, `DEC-27`, `DEC-29`, `OI-4`, `OI-8`, `OI-11`, `AC-10`, `AC-11`, `AC-18`
+  ../lymaille/natives.sdd — `memory_modules`, `register_modules`, `SessionSkills`, `MEMORY_MODULE_NAMES`
   ../lymaille/identity.sdd, ../lymaille/store/mod.sdd, ../lymaille/secret.sdd, ../lymaille/tls.sdd, ../lymaille/resource_module.sdd,
     ../lymaille/error.sdd — briques assemblées
   `lymaille` : `run_batch`, `ResultCollector`, `result_module`, `restore_session`, `TurnRunner`, `TurnConfig`, `assemble`,
     `ScratchpadEngine::builder`, `RigConfig`/`RigProvider`, `CancelHandle`, `SessionState` — API à relire en source (`[?]`)
 
 Must:
+  **Amendement du 2026-12-03 (lot 7, DSD `memoire-semantique`)**, sous `embedding` : `SubagentDeps` gagne `pub embedding: Option<EmbeddingService>` (rupture du littéral, notée au CHANGELOG) ; il est passé à `MemoryEnv` et à `SessionSkills::into_tool` (../natives.sdd ou ../lymaille/natives.sdd).
+  **Amendement du 2026-12-03 (lot 6 « assemblage », DSD `lymaille` `OI-17`, `OI-18`)** : mêmes points (a) et (b) que ../lymaille/interactive/assemble.sdd — prompt rendu avec `SessionSkills::session_meta(identifiant de l'agent, state.created_at())` puis masqué par le redactor du step (clé du fournisseur), échec de rendu en `StepError` non retryable au texte fixe `system prompt template invalid` (le détail de `lymaille`, qui peut citer des lignes du gabarit, part seulement dans un `tracing::warn!`) ; compaction par `ProviderSummarizer` sur le fournisseur et le profil du step, rejeu du profil ; `NoSummarizer` disparaît.
   `SubagentStep` — struct `pub`. `pub struct SubagentDeps { pub db: DatabaseConnection, pub secrets: Arc<dyn SecretResolver>, pub readers:
     Arc<ResourceReaders>, pub host: Option<SharedHost> }` (les dépendances que l'application fournit ; `host` : amendement DEC-27, `None` par défaut). `pub fn new(deps: SubagentDeps) -> Self`.
     `pub fn with_max_secs_ceiling(self, ceiling: u64) -> Result<Self, LymailleError>` (amendement DEC-29) : `ceiling` dans `1..=LONG_CEILING_MAX_SECS`, sinon
@@ -82,6 +85,26 @@ Must:
     `workflow::subagent_step`, comme `DEFAULT_MAX_SECS`). C'est une **surface contractuelle** : c'est sous ce nom que l'utilisateur lie ses serveurs MCP au step, et un
     renommage laisserait silencieusement sans effet les contextes déjà liés en base. Le nom respecte la grammaire de `classify` (`_`, jamais `-` : l'ancien
     `workflow-subagent` était refusé et `get_context` rendait `Ok(None)` sans requête). Le contexte est lu au niveau privé, sous le `subject` du déclencheur.
+  **Amendement du 2026-12-01 (DSD `miryad-core/memoire-semantique`, `FR-1`, `FR-2`, `FR-8`)** — montage commun avec la session interactive :
+    (a) étapes 7 et 9 : les modules `memory_session` et `memory_user` viennent de `memory_modules(AgentKind::Sub, env)` (../lymaille/natives.sdd) ;
+      droits et portées inchangés. `todo` et `result` restent construits ici ; tous s'enregistrent par `register_modules`, qui porte l'`#[allow]`
+      décrit à l'étape 9 ;
+    (b) étape 7 : les noms `taken` de `mount_role` portent `natives::MEMORY_MODULE_NAMES` en plus des modules déjà accordés et de `result` ; un
+      rôle ainsi nommé est une `StepError` non retryable avant tout tour ;
+    (c) étape 9 : le moteur reçoit `session_context_registration(contexte résolu, redactor)` et l'outil `skill` :
+      `SessionSkills::collect(toolsets, présentation, contexte résolu)` puis, l'état connu,
+      `into_tool(identifiant de l'agent, state.created_at(), limites, redactor)` ; segment : `rhai_pad_definition()` puis la définition de l'outil,
+      enregistré par `with_native_tool`. Le `redactor` connaît la clé d'API du provider. Un échec est une `StepError` non retryable ;
+    (d) depuis `lymaille` 0.5.0 (`sebt3/lymaille#24`), un toolset portant un skill `rhai-pad` tombe à l'assemblage (`failures()`) et rejoint les avis
+      qui ouvrent la tâche comme tout toolset omis, avec la raison `a skill name is reserved`. Les définitions d'outils du segment sont dans l'ordre
+      fixe `rhai_pad` puis `skill` (`sebt3/lymaille#23` : un contexte qui change ouvre un segment `Restore`). Seul l'échec d'assemblage dont la raison
+      est `a skill name is reserved` devient un avis ; tout autre échec d'assemblage reste une `StepError` non retryable (arbitrage du 2026-11-23,
+      inchangé) ;
+    (e) **amendement du 2026-12-02 (`lymaille` 0.5.2, `agent-sessions/delegation#FR-15`)** : le budget d'itérations d'un tour (`with_max_steps`)
+      passe de `1` à `DEFAULT_BATCH_MAX_TURNS` (8) — à `1`, lymaille termine le tour en échec dès la deuxième itération, de sorte que le
+      sous-agent ne pouvait faire qu'un appel d'outil, la soumission ; `run_batch` de `lymaille` 0.5.2 termine le tour dès que le collecteur est
+      conclu, sans requête de clôture : le `Scenario` « un rejeu reprend la session sauvegardée » (une seule requête) reste vrai. La documentation de
+      la constante est réécrite en conséquence ; `/Cargo.toml` passe à `lymaille = "0.5.2"` (version minimale, `Cargo.lock` mis à jour).
 
 Must not:
   Utiliser un principal par défaut, ou le `subject` d'une autre source que `RunInfo::trigger` ; relire le `trigger` depuis `config` ou `inputs`.
@@ -94,7 +117,7 @@ Forbids:
   `restate_sdk::*` dans ./subagent_step.rs (kind ordinaire, ./step.sdd)
 
 Depends on:
-  ./step.rs, ../lymaille/{identity,error,secret,tls,resource_module,host,mcp_access,mcp_mount}.rs, ../lymaille/store/mod.rs, @sha2, @hex, @serde, @serde_json, @tokio, `lymaille`
+  ./step.rs, ../lymaille/{identity,error,secret,tls,resource_module,host,mcp_access,mcp_mount,natives}.rs, ../lymaille/store/mod.rs, @sha2, @hex, @serde, @serde_json, @tokio, `lymaille`
 
 Exposes:
   `SubagentStep`, `SubagentDeps`, `DEFAULT_MAX_SECS`, `SUBAGENT_CONTEXT_TYPE` (`"workflow_subagent"`) ; ré-exporté `miryad_core::workflow::{SubagentStep, SubagentDeps}` sous
@@ -173,8 +196,26 @@ Tasks:
     [?] Couture de test `#[cfg(test)] with_admin_only` sur `SubagentDeps` (champ privé `admin_only`, défaut `ADMIN_ONLY_MODULES`) pour tester le refus
     d'une dépendance réservée sans dépendre d'un module d'hôte inexistant en batch — même forme que les coutures `inference`/`mcp` déjà actées.
     Acceptable ? Choix provisoire : conservée, sous `cfg(test)` uniquement.
+  [x] Lot 6, case A4 (prompt rendu et compaction du sous-agent, DSD `lymaille` `OI-17`, `OI-18`) : tests d'abord (`Scenario` « le sous-agent
+    reçoit son prompt rendu », « un gabarit invalide échoue le step sans tour »), puis les deux points dans ./subagent_step.rs. Après
+    ../lymaille/natives.sdd (A1).
+    Validé le 2026-12-03 (validator PASS après un FAIL corrigé : fmt OK ; test --all-features 2252/0 ; clippy --all-features --all-targets, clippy workflow,lymaille, clippy workflow seul et vanyline (test 2193/0 + clippy --all-targets) à zéro warning hors les 3 avis serde de ts-rs préexistants ; Scenario « le sous-agent reçoit son prompt rendu » asserté en entier (Given enrichi d'un paramètre `note` égal à la clé) ; Scenario « un gabarit invalide échoue le step sans tour » ; compaction par ProviderSummarizer sur le fournisseur et le profil du step, rejeu du raisonnement dans le résumé, NoSummarizer retiré de la crate, DynProvider Clone ; rejeu : même prompt rendu et un seul segment Start ; mutations prompt non masqué, erreur retryable, agent de session_meta, started_at à l'instant courant, gabarit brut, ReplayMode::None toutes rouges ; le test de reprise attend 1,5 s réelles faute d'horloge injectable dans le step).
+  [x] Lot 7, case S7 (portée par ../lymaille/interactive/assemble.sdd) : champ `embedding` de `SubagentDeps` passé au montage commun.
+    Validé le 2026-12-04 (validator, Claude Sonnet) : voir ../lymaille/interactive/assemble.sdd S7.
 
   [ ] Modules amont `prometheus`, `loki` et `feeds` (arbitré le 2026-11-23, DSD `lymaille` `DEC-34`) : `SubagentDeps` gagne un champ `pub upstream: Arc<UpstreamModules>` (`Default` : aucun client) ; le registre du step devient `Capabilities::compiled()` + **`upstream.apply(…)`** + `resources` + rôles MCP (mêmes ordre et garde de collision que ./../lymaille/interactive/assemble.sdd) ; la liste `admin_only` lue par `check_grants` (aujourd'hui `&'static [&'static str]`) devient `ADMIN_ONLY_MODULES` ∪ `upstream.reserved_names()` (un `Vec`, la couture `#[cfg(test)] with_admin_only` suit). Test d'abord (un seul `Scenario` ci-dessous), puis ./subagent_step.rs. Après ./../lymaille/upstream.sdd, même branche `feat/upstream`. Fichier : ./subagent_step.rs.
+  [x] Lot 4, case M6 : montage commun de la mémoire — tests d'abord (`Scenario` « un sous-agent lit la mémoire utilisateur sans pouvoir l'écrire »,
+    « un rôle MCP au nom d'un module de mémoire échoue le step »), puis les points (a) et (b) de l'amendement du 2026-12-01 dans
+    ./subagent_step.rs ; les tests existants restent verts. Après ../lymaille/natives.sdd (M1).
+    Validé le 2026-12-02 (validator PASS après un FAIL corrigé : fmt OK ; test --all-features 2224/0 ; clippy --all-features --all-targets, clippy workflow,lymaille, clippy workflow seul et vanyline (test 2165/0 + clippy --all-targets) à zéro warning ; Scenario 1 asserté en entier (lecture utilisateur, création et relecture d'une Memory de session présente au store sous la session du run, écriture utilisateur refusée par `function not found`) ; test de non-régression `todo` ; mutations détectées : portée utilisateur constante, session de Memory fixe, nature `Config`, `register_modules` privé de `memory_user`, de `memory_session` puis de `todo` (7/7 rouges) ; droits et portées identiques à l'ancien câblage : subject du déclencheur, session du sous-agent, `memory_user` en lecture seule).
+  [x] Lot 4, case M7 : outil `skill` et `session_context()` — tests d'abord (`Scenario` « un sous-agent lit un skill et son contexte »), puis les
+    points (c), (d) et (e) dans ./subagent_step.rs (et `/Cargo.toml`, `/Cargo.lock` pour la version minimale de `lymaille`). Après
+    ../lymaille/natives.sdd (M2), M6 et la publication de `lymaille` 0.5.2.
+    Validé le 2026-12-03 (validator PASS après un FAIL corrigé : fmt OK ; test --all-features 2228/0 ; clippy --all-features --all-targets, clippy workflow,lymaille, défaut (test 631/0 + clippy --all-targets) et vanyline (test 2169/0 + clippy --all-targets) à zéro warning ; Scenario « un sous-agent lit un skill et son contexte » asserté en entier (rhai_pad puis skill sur chaque requête, corps de deploy sans la clé, session_context() répond sans la clé, avis « a skill name is reserved » en tête de tâche) ; redactor de l'outil skill testé hors masquage du tour ; échec d'assemblage hors skill réservé fatal sans inférence ; started_at stable au rejeu ; rejeu à une requête prouvé par l'arrêt à la conclusion (lymaille 0.5.1 + 8 itérations : 2 requêtes, rouge) ; mutations détectées : MAX_INFERENCES_PER_TURN = 1, redactor par défaut de l'outil skill et de session_context, ordre inversé, started_at à l'instant courant, tout échec d'assemblage en avis (6/6 rouges) ; Cargo.lock : lymaille 0.5.1 → 0.5.2, arête oauth2 → base64 0.22.1 par re-résolution, sans paquet entrant ni sortant, gardée ; contrôles cargo tree inchangés ; le test started_at attend 1,5 s réelles faute d'horloge injectable dans le step).
+  [x] Lot 4, case M0c (portée par ../lymaille/interactive/assemble.sdd) : `context_roles` de ./subagent_step.rs cesse de lire la forme sérialisée
+    (`ToolsetContext::role_references()`, `lymaille` 0.5.0).
+    Validé le 2026-12-02 (validator PASS : fmt OK ; test --all-features 2147/0 ; clippy --all-features --all-targets, clippy lymaille seule et vanyline (test 2097/0 + clippy --all-targets) à zéro warning ; mutations `take(1)` sur `toolset_context_roles` (2 rouges) et `Vec::new()` sur `context_roles` (9 rouges) détectées ; comportement identique à l'ancienne lecture JSON (même tri, aucun filtrage possible)).
+
 Done when:
   Les `Scenario` unitaires sont verts sous `all(workflow, lymaille)` et `--all-features` ; les specs de ../lymaille/ sont approuvées avant
     ou avec celle-ci ; la spec est relue et approuvée avant ./subagent_step.rs.
@@ -293,3 +334,29 @@ Scenario: un toolset à dépendance amont AdminOnly échoue sans exécution pour
   Given `SubagentDeps` avec `upstream` portant `with_prometheus(client, HostAccess::AdminOnly)`, un toolset du contexte du step qui déclare `prometheus`, et un déclencheur non-admin
   When le step `subagent` s'exécute
   Then `StepError` non retryable nommant `prometheus`, aucune inférence lancée (même forme que le `Scenario` « un toolset à dépendance réservée admin échoue sans exécution »)
+
+Scenario: un sous-agent lit la mémoire utilisateur sans pouvoir l'écrire
+  Given une Memory utilisateur `m` d'`alice` et un step déclenché par `alice`
+  When le script du sous-agent lit `m`, crée une Memory de session et tente d'écrire en mémoire utilisateur
+  Then la lecture et la création de session réussissent, l'écriture utilisateur échoue (fonction inexistante)
+
+Scenario: un rôle MCP au nom d'un module de mémoire échoue le step
+  Given un contexte dont un rôle lié s'appelle `memory_session`, puis un autre `memory_user`
+  When le step est exécuté dans chaque cas
+  Then `StepError { retryable: false }` avant tout tour, sans requête d'inférence ni montage de connecteur
+
+Scenario: un sous-agent lit un skill et son contexte
+  Given un toolset du contexte portant le skill `deploy`, un second toolset, enregistré avant la règle, portant un skill `rhai-pad`, et un provider qui appelle `skill` avec `deploy`, puis `session_context()`, puis soumet son résultat
+  When le step est exécuté
+  Then les requêtes annoncent `rhai_pad` puis `skill`, le corps rendu du skill est reçu sans la clé du provider, `session_context()` répond, et la tâche s'ouvre sur l'avis du toolset écarté, raison `a skill name is reserved`
+
+Scenario: le sous-agent reçoit son prompt rendu
+  Given un agent sous-agent dont le prompt cite `{{context.params.cluster}}`, `{{context.params.note}}` et `{{session.agent_id}}`, et un contexte où
+    `cluster` vaut `prod-1` et `note` la valeur de la clé du fournisseur (rend le masquage observable)
+  When le step est exécuté
+  Then la première requête porte le prompt rendu, sans `{{`, et jamais la clé du fournisseur
+
+Scenario: un gabarit invalide échoue le step sans tour
+  Given un agent sous-agent dont le prompt cite une variable absente
+  When le step est exécuté
+  Then `StepError { retryable: false }` au message exact `system prompt template invalid`, sans requête d'inférence ni ligne du gabarit

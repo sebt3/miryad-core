@@ -27,6 +27,8 @@ Must:
   `301`, `302`, `303`, `307`, `308` : `Location` (relative résolue contre l'URL courante), au plus `max_redirects` redirections suivies.
   `304` : `NotModified`. `200` : refuser si la longueur annoncée dépasse `max_bytes`, puis lire par morceaux et refuser dès que le cumul **reçu** la dépasse ; rendre le corps brut et les en-têtes `ETag` (1024 octets au plus) et `Last-Modified` (128 au plus), absents s'ils débordent.
   Tout autre statut, toute erreur et tout refus rendent `FeedUnavailable`. Tracer en `tracing::debug!` une **catégorie** fixe (`address`, `resolve`, `redirect`, `status`, `size`, `timeout`, `transport`, `url`).
+  **Amendement 2026-11-29 (DSD `feeds` `OI-8`)** : l'hôte littéral se reconnaît à la forme **typée** de l'URL (`Url::host()`), pas à la lecture de `host_str()`, qui rend une adresse IPv6 entre crochets. Une adresse littérale IPv4 ou IPv6 est jugée sans résolution ;
+    le nom d'hôte comparé aux listes d'une adresse IPv6 est l'adresse **sans crochets**. La règle vaut pour l'URL d'origine comme pour chaque redirection.
 
 Must not:
   Tracer ou rendre une URL, un hôte, une adresse, un en-tête, un statut ou un corps. Envoyer un cookie, un `Authorization` ou un `Referer`. Réutiliser un client d'un saut à l'autre. Lire un corps d'erreur.
@@ -41,6 +43,10 @@ Tasks:
   [x] Lot 2, case F6 : tests d'abord (serveur HTTP factice sur `127.0.0.1`, politique de test autorisant `127.0.0.1/32`, résolveur factice), puis ./fetch.rs ; déclarer `mod fetch;` dans ./mod.rs.
     Validé 2026-11-28 (synthèse validator PASS : échéance @GLOBALE sur la boucle des sauts, @normalize_url à chaque saut, @IP littérale sans résolution, nom résolu refusé si une adresse tombe, client @NEUF par saut @resolve_to_addrs + @no_proxy + @redirect(@none), @UA/@Accept exacts, conditionnels ignorés si illisibles, cinq statuts de redirection @≤ @max_redirects, @304, longueur annoncée puis lecture par @chunk refusant au cumul reçu, @ETag ≤1024/@Last-Modified ≤128, huit catégories fixes seules au @debug ; @grep — rien d'une URL/hôte/adresse/en-tête/statut/corps au journal ni aux @Err, aucun corps d'erreur lu ; les huit @Scenario nommément — compteurs de requêtes nuls, @Host capturé, chunked sans longueur, mesure <2 s, capteur @tracing non vide et sans fuite ; @mod fetch; privé avec @allow commenté F10/F14 requis (25 @dead_code sans lui à l'état actuel), allows de @policy.rs retirés ; @Response::chunk() prouvé non gated @stream dans @reqwest 0.12.28 ; batterie ciblée + fmt + @specdd lint rc 0, suite @fetch 1,00 s).
     [?] Comptage de la justification d'@allow : « 23 diagnostics » relevé par l'implementer avec les allows de @policy.rs encore en place (25 à l'état actuel) ; purement comptable, la nécessité est établie dans les deux états. Choix provisoire : commentaire tel quel.
+  [x] Lot 3, case C1 (`OI-8`) : tests d'abord (les deux `Scenario` IPv6, rouges sur le code livré ; serveur factice lié à `[::1]`), puis ./fetch.rs.
+    Validé 2026-11-29 (synthèse validator PASS : reconnaissance typée par @Url::domain() et forme sérialisée de @Url::host(), nom sans crochets passé à @address_allowed comme à @resolve_to_addrs, règle jouée d'origine et à chaque saut via @client_for ; rougeur prouvée sur worktree @HEAD — exactement les deux tests IPv6 en FAILED, le @Scenario 2 révélant que @hyper-util court-circuite le résolveur sur une littérale et contactait le serveur refusé ; @FailResolver prouvant « sans résolution », compteur prouvant « aucune requête » ; batterie ciblée @fmt + tests @feeds @1012/@0 + @all-features @2117/@0 + clippy @feeds/@all-features/@defaut @-D @warnings rc @0 + @specdd @lint ; aucun fichier hors @Owns).
+    [?] Forme de la reconnaissance typée : @url::Host non nommable (`url` absent de @Cargo.toml, seulement réexporté par @reqwest) — discrimination par @Url::domain() et retrait des crochets sur la forme sérialisée de @Url::host(), comportement observable identique vérifié sur @url 2.5.9 par le validator. Choix provisoire : tel quel ; option : dépendance directe `url` pour un @match nominatif, à arbitrer.
+    [?] Lecture du @Scenario 2 « politique par défaut » : une même politique ne peut autoriser le relais `127.0.0.1` et rester stricte pour `::1`. Choix provisoire : deux récupérations — littérale sous @FeedsNetPolicy::default() strict, redirection sous politique de test boucle locale (qui refuse `::1`) ; le validator lit cela comme la seule lecture fidèle possible du Given. Recommandation : garder.
 
 Done when:
   Les `Scenario` sont verts sur `feeds` et `--all-features`, sans accès réseau hors de la machine et sans attente de plus de deux secondes.
@@ -84,3 +90,13 @@ Scenario: les échecs ne se distinguent pas et ne fuient pas
   Given une URL portant `token=secret` vers un serveur qui rend `500` avec un corps `secret-body`
   When `fetch` est appelée
   Then `002`, et ni l'erreur ni le journal ne contiennent `secret`, l'hôte ou le statut
+
+Scenario: une adresse IPv6 littérale autorisée est jointe
+  Given un serveur factice sur `[::1]`, `allowed_cidrs` `::1/128`, un résolveur qui échoue toujours, puis une politique autorisant l'hôte `::1`
+  When `fetch` vise `http://[::1]:port/`
+  Then le corps est rendu les deux fois, sans résolution
+
+Scenario: une adresse IPv6 littérale refusée n'est pas contactée
+  Given la politique par défaut, le serveur sur `[::1]` et un serveur autorisé qui redirige vers lui
+  When `fetch` vise l'adresse littérale, puis la redirection
+  Then `002` deux fois et le serveur sur `[::1]` n'a reçu aucune requête

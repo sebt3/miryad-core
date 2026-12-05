@@ -918,14 +918,15 @@ mod tests {
         )
     }
 
-    /// Colonne texte (ou JSON relu en texte) d'une ligne, pour comparer avant/après.
+    /// Colonne d'une ligne relue en `serde_json::Value`, pour comparer avant/après. Les colonnes
+    /// JSON rendent `json`/`jsonb` sous PostgreSQL, que `String` ne décode pas.
     async fn lire_colonne(
         db: &DatabaseConnection,
         table: &str,
         colonne: &str,
         id_col: &str,
         id: &str,
-    ) -> Option<String> {
+    ) -> Option<serde_json::Value> {
         let mut select = Query::select();
         select
             .column(Alias::new(colonne))
@@ -935,21 +936,49 @@ mod tests {
             .await
             .expect("la colonne se relit")
             .and_then(|row| {
-                row.try_get::<Option<String>>("", colonne)
+                row.try_get::<Option<serde_json::Value>>("", colonne)
+                    .expect("la colonne se relit en JSON")
+            })
+    }
+
+    /// Colonne `version` ou horodatage d'une ligne, relue en texte côté SQL (`CAST(... AS TEXT)`) :
+    /// PostgreSQL ne décode ni un `text` en `serde_json::Value` ni un `timestamptz` en `String`.
+    async fn lire_texte(
+        db: &DatabaseConnection,
+        table: &str,
+        colonne: &str,
+        id_col: &str,
+        id: &str,
+    ) -> Option<String> {
+        let mut select = Query::select();
+        select
+            .expr_as(
+                Expr::col(Alias::new(colonne)).cast_as(Alias::new("text")),
+                Alias::new("valeur"),
+            )
+            .from(Alias::new(table))
+            .and_where(Expr::col(Alias::new(id_col)).eq(id));
+        db.query_one(&select)
+            .await
+            .expect("la colonne se relit")
+            .and_then(|row| {
+                row.try_get::<Option<String>>("", "valeur")
                     .expect("la colonne se relit en texte")
             })
     }
 
     async fn compter(db: &DatabaseConnection, table: &str) -> i64 {
         let mut select = Query::select();
-        select.expr(Expr::cust("COUNT(*)")).from(Alias::new(table));
+        select
+            .expr_as(Expr::cust("COUNT(*)"), Alias::new("n"))
+            .from(Alias::new(table));
         let row = db
             .query_one(&select)
             .await
             .expect("le comptage réussit")
             .expect("COUNT(*) rend une ligne");
-        row.try_get::<i64>("", "COUNT(*)")
-            .or_else(|_| row.try_get::<i32>("", "COUNT(*)").map(i64::from))
+        row.try_get::<i64>("", "n")
+            .or_else(|_| row.try_get::<i32>("", "n").map(i64::from))
             .expect("le comptage est un entier")
     }
 
@@ -1007,7 +1036,7 @@ mod tests {
         .await;
         let avant = (
             lire_colonne(&db, CATALOG_CONTEXTS_TABLE, "context", "name", "G_home").await,
-            lire_colonne(&db, CATALOG_AGENTS_TABLE, "created_at", "agent_id", "G_triage").await,
+            lire_texte(&db, CATALOG_AGENTS_TABLE, "created_at", "agent_id", "G_triage").await,
             lire_provenance(&db, CATALOG_AGENTS_TABLE, "agent_id", "G_triage").await,
         );
         let rendus = publier_trio(
@@ -1029,7 +1058,7 @@ mod tests {
         );
         let apres = (
             lire_colonne(&db, CATALOG_CONTEXTS_TABLE, "context", "name", "G_home").await,
-            lire_colonne(&db, CATALOG_AGENTS_TABLE, "created_at", "agent_id", "G_triage").await,
+            lire_texte(&db, CATALOG_AGENTS_TABLE, "created_at", "agent_id", "G_triage").await,
             lire_provenance(&db, CATALOG_AGENTS_TABLE, "agent_id", "G_triage").await,
         );
         assert_eq!(avant, apres, "aucune ligne n'est réécrite");
@@ -1078,7 +1107,9 @@ mod tests {
         );
         let contenu = lire_colonne(&db, CATALOG_CONTEXTS_TABLE, "context", "name", "G_home").await;
         assert!(
-            contenu.as_deref().is_some_and(|texte| texte.contains("admin")),
+            contenu
+                .as_ref()
+                .is_some_and(|valeur| valeur.to_string().contains("admin")),
             "le contexte garde la modification de l'administrateur : {contenu:?}"
         );
         let (source, version, _) = lire_provenance(&db, CATALOG_CONTEXTS_TABLE, "name", "G_home").await;
@@ -1194,7 +1225,7 @@ mod tests {
         assert!(
             lire_colonne(&db, CATALOG_AGENTS_TABLE, "definition", "agent_id", "G_triage")
                 .await
-                .is_some_and(|texte| texte.contains("vu de l'admin")),
+                .is_some_and(|valeur| valeur.to_string().contains("vu de l'admin")),
             "la ligne non gérée est intacte"
         );
 
@@ -1402,7 +1433,7 @@ mod tests {
             "empreinte SHA-256 hex non nulle"
         );
         assert_eq!(
-            lire_colonne(&db, CATALOG_TOOLSETS_TABLE, "version", "toolset_id", "G_git")
+            lire_texte(&db, CATALOG_TOOLSETS_TABLE, "version", "toolset_id", "G_git")
                 .await
                 .as_deref(),
             Some("2.5.0"),
@@ -1436,7 +1467,7 @@ mod tests {
         .expect("la publication initiale crée la ligne");
         let avant = (
             lire_colonne(&db, CATALOG_TOOLSETS_TABLE, "active", "toolset_id", "G_git").await,
-            lire_colonne(&db, CATALOG_TOOLSETS_TABLE, "created_at", "toolset_id", "G_git").await,
+            lire_texte(&db, CATALOG_TOOLSETS_TABLE, "created_at", "toolset_id", "G_git").await,
             lire_provenance(&db, CATALOG_TOOLSETS_TABLE, "toolset_id", "G_git").await,
         );
         let rendu = ensure_toolset(
@@ -1453,7 +1484,7 @@ mod tests {
         );
         let apres = (
             lire_colonne(&db, CATALOG_TOOLSETS_TABLE, "active", "toolset_id", "G_git").await,
-            lire_colonne(&db, CATALOG_TOOLSETS_TABLE, "created_at", "toolset_id", "G_git").await,
+            lire_texte(&db, CATALOG_TOOLSETS_TABLE, "created_at", "toolset_id", "G_git").await,
             lire_provenance(&db, CATALOG_TOOLSETS_TABLE, "toolset_id", "G_git").await,
         );
         assert_eq!(avant, apres, "aucune ligne n'est réécrite");
@@ -1499,7 +1530,7 @@ mod tests {
             "l'empreinte est recalculée sur le nouveau contenu"
         );
         assert_eq!(
-            lire_colonne(&db, CATALOG_TOOLSETS_TABLE, "version", "toolset_id", "G_git")
+            lire_texte(&db, CATALOG_TOOLSETS_TABLE, "version", "toolset_id", "G_git")
                 .await
                 .as_deref(),
             Some("1.1.0"),
@@ -1528,7 +1559,7 @@ mod tests {
             "une version d'hôte inférieure n'écrit rien, même à contenu changé"
         );
         assert_eq!(
-            lire_colonne(&db, CATALOG_TOOLSETS_TABLE, "version", "toolset_id", "G_git")
+            lire_texte(&db, CATALOG_TOOLSETS_TABLE, "version", "toolset_id", "G_git")
                 .await
                 .as_deref(),
             Some("1.1.0"),
@@ -1569,8 +1600,8 @@ mod tests {
         let contenu = lire_colonne(&db, CATALOG_TOOLSETS_TABLE, "active", "toolset_id", "G_git").await;
         assert!(
             contenu
-                .as_deref()
-                .is_some_and(|texte| texte.contains("vu de l admin")),
+                .as_ref()
+                .is_some_and(|valeur| valeur.to_string().contains("vu de l admin")),
             "le toolset garde la modification de l'administrateur : {contenu:?}"
         );
         assert_eq!(
@@ -1613,7 +1644,7 @@ mod tests {
         assert!(
             lire_colonne(&db, CATALOG_TOOLSETS_TABLE, "active", "toolset_id", "G_git")
                 .await
-                .is_some_and(|texte| texte.contains("toolset de test")),
+                .is_some_and(|valeur| valeur.to_string().contains("toolset de test")),
             "la ligne non gérée est intacte"
         );
         assert!(

@@ -14,12 +14,16 @@ References:
 Exposes:
   `FeedsHostModule` — `pub struct`, champ privé, `FeedsHostModule::new(service: FeedsService) -> Self`, `impl HostModule` : `name()` = `"feed_reader"` (`feeds` est le module amont, DSD `DEC-7`), `access()` = `HostAccess::Authenticated`.
   Fonctions Rhai : `feed_reader::subscriptions(options)`, `feed_reader::entries(options)`, `feed_reader::entry(id)`.
+  **Amendement 2026-11-29 (DSD `embedding` `FR-8`)** — sous `#[cfg(feature = "embedding")]` : `FeedsHostModule::with_search(self, service: EmbeddingService) -> Self` (`#[must_use]`) ajoute `feed_reader::search(query)` et `feed_reader::search(query, options)`.
 
 Must:
+  **Amendement du 2026-12-03 (DSD `scripts-hote#DEC-7`)** : `functions(&self, call: &HostCall)` ; le module lit `call.subject()` comme il lisait `subject`, ignore la session ; adaptation mécanique par la case H1 de ../lymaille/host_module.sdd.
   `subscriptions` accepte une table `{page?, per_page?}` ; `entries` une table `{feed_id?, unread?, liked?, page?, per_page?}` ; une clé inconnue ou un type faux : erreur à message fixe `invalid arguments`.
   Agir pour l'utilisateur de `caller_of(db, subject)` et rendre la même donnée que les services, convertie comme le fait `resource_module` (`json_to_dynamic`, rendue `pub(crate)`).
   Entrée absente ou étrangère : `not found` ; autre échec : `internal error` (détail en `tracing::warn!`, sans contenu).
   L'application l'enregistre elle-même dans `HostModules` : rien n'est monté d'office.
+  Sans `with_search`, aucune fonction `search` n'est exposée. `with_search` panique si les entrées ne sont pas enregistrées dans le service.
+    `options` : table `{limit?, max_distance?}`, clé inconnue ou type faux : `invalid arguments` ; une requête ou un seuil refusés par ./search.sdd : `invalid arguments` ; agir pour l'utilisateur de `caller_of` ; rendre le `SearchResults<EntryItem>` converti comme les autres fonctions (`distance` : `()` en mode dégradé) ; tout autre échec : `internal error`.
 
 Must not:
   Écrire, récupérer une URL ou accepter un identifiant d'utilisateur. Recopier le contrôle d'accès central de `host_module`.
@@ -30,6 +34,18 @@ Depends on:
 Tasks:
   [x] Lot 2, case F19 : tests d'abord (module monté par `mount_host_modules` sur SQLite migré, script Rhai), puis ./host.rs ; déclarer `#[cfg(feature = "lymaille")] pub mod host;` dans ./mod.rs ; /src/lymaille/resource_module.rs est modifiable pour la seule visibilité de `json_to_dynamic`.
     Validé 2026-11-29 (synthèse validator PASS : @name @feed_reader, @HostAccess::@Authenticated, trois @fonctions exactement — @grep aucune écriture ni @fetch dans la production ; @clés connues seulement (@user_id jamais admis, testé), @invalid @arguments à message fixe ; @caller_of à chaque appel, jamais d'identifiant accepté ; @json_to_dynamic — le @diff de @resource_module.rs est la @visibilité d'une ligne ; @not @found sans distinction, @internal @error détail @warn! sans contenu ; l'@authentification jugée par le @Guarded de @host_module, aucune recopie ; rien monté d'office (@grep) ; les trois @Scenario nommément — @script @Rhai réel via @mount_host_modules, @page @2/@per_page @1 respectés, rien de @ben ne transparaît, contenu rendu ; @gating @cfg(@lymaille) vérifié compilé ; @rouge @E0432 de fichier neuf accepté au patron @F4 ; @batterie ciblée + fmt + @specdd lint rc 0).
+  [x] Lot 3, case V9 : tests d'abord (`Scenario` neuf, scripts Rhai réels, `banc_pg`), puis ./host.rs.
+      Validé 2026-11-30 (synthèse validator PASS : banc rejoué par le primary après
+      correction — 1 passed rc 0 — ses seules entrées, leurre chez autrui écarté,
+      `user_id` refusé, sans `with_search` fonction inconnue aux deux arités ; premier
+      échec au banc dû à la fixture `current_thread` refusée par le pont — le patron des
+      bancs avec scripts est `multi_thread` ; sept refus fixes sur Mock à zéro attente,
+      énumération exacte, panique hors cible, nom et politique intacts, crédit jamais
+      consommé).
+      [?] Le banc d'abord rouge n'était pas un écart de contrat mais de fixture : la
+          trace qui dit la cause part dans le vide sans subscriber en test. Choix
+          provisoire : le message fixe du contrat suffit, le commentaire du test porte la
+          cause.
 
 Done when:
   Les `Scenario` sont verts sur `--features feeds,lymaille` et `--all-features`.
@@ -48,3 +64,8 @@ Scenario: le module ne porte aucune écriture
   Given le module monté
   When ses fonctions sont énumérées
   Then exactement `subscriptions`, `entries` et `entry`, sous le nom `feed_reader`
+
+Scenario: un script cherche dans ses flux
+  Given sur le banc un module avec puis sans `with_search`, des entrées vectorisées de deux comptes
+  When le script de l'un appelle `feed_reader::search("…", #{limit: 2})`, puis avec la clé `user_id`, puis sur le module sans recherche
+  Then deux entrées de ses flux au plus, `invalid arguments`, puis fonction introuvable

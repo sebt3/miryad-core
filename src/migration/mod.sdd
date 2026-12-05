@@ -133,6 +133,9 @@ Must:
     entrées `events` et, le cas échéant, `triggers`. Même table de suivi ; `down` la défait en tête. Aucune exception de modification en place.
   **Amendement 2026-11-27 (`feeds`)** : sous `#[cfg(feature = "feeds")]`, @migrations ajoute `crate::feeds::migrations()` (`../feeds/migration.sdd` : `m20261129_000001_create_feeds`) en **toute fin de liste**, après les entrées
     `events`, `triggers` et, le cas échéant, `notifications`. Même table de suivi ; `down` la défait en tête. Aucune exception de modification en place.
+  **Amendement 2026-11-29 (`embedding` et `feeds`)** : sous `#[cfg(all(feature = "feeds", feature = "embedding"))]`, @migrations ajoute `crate::feeds::vector_migrations()` (`../feeds/vector_migration.sdd` : `m20261130_000001_add_feed_entry_embedding`) en **toute fin de liste**. L'une des deux features seule n'ajoute rien de plus.
+  **Amendement 2026-12-03 (`lymaille` et `embedding`, lot 7 case S2)** : sous `#[cfg(all(feature = "lymaille", feature = "embedding"))]`, @migrations ajoute `crate::lymaille::store::vector_migrations()` (`../lymaille/store/vector_migration.sdd`, `m20261204_000001_add_lymaille_memory_embedding`) en **toute fin** de liste, après celle des entrées de flux ; les tests d'ordre qui attendent la dernière entrée suivent.
+  **Amendement 2026-12-04 (`lymaille`, lot 7 case Q1)** : sous `#[cfg(feature = "lymaille")]`, @migrations ajoute `crate::lymaille::store::draft_migrations()` (`../lymaille/store/draft_migration.sdd`, `m20261205_000001_lymaille_toolset_draft_jsonb`) en **toute fin** de liste, après celle de la vectorisation des Memory ; les tests d'ordre qui attendent la dernière entrée suivent, y compris leurs gardes `cfg` (un test « dernière entrée = X » porte `not(feature = "lymaille")` dès que X précède cette migration).
 
 Must not:
   Réordonner, retirer ou renommer un enregistrement de @migrations ou son fichier fille :
@@ -366,6 +369,24 @@ Tasks:
   [x] Lot 2, case F3 (2026-11-27) : après la case F2. Tests d'abord (le Scenario neuf ci-dessous), puis ./mod.rs ; retirer les `allow` de /src/feeds/ liés à `migrations()` ; aligner les verrous
     d'énumération des tests de ./mod.rs et de ./m20260930_000001_index_api_tokens_subject.rs (tests seuls, ratifié dans `/AGENTS.md`). Ces fichiers sont modifiables pour cette case.
     Validé 2026-11-28 (synthèse validator PASS : chaînage @cfg(feeds) en toute fin de liste, diff purement additif, @up/@down de @m20260930_000001 intouchables (test seul) ; les six points du piège N3 tenus — @cfg!(feeds) en tête des trois @expected_last, @feeds en tête de @undo_module_tails, cran @feeds du test @dashboards, @push gatés aux deux énumérations, gate @cfg(not(feeds)) du verrou « dernière entrée » au patron @cfg(not(events)), sonde durcie aux deux tables @events ; @grep @allow vide dans @src/feeds/ ; @feeds_tables_are_applied_last_and_removed_first verrouille le @Scenario neuf (@get_migration_files, @tracking, quatre tables posées puis défaites par @down @Some(1), @notifications en place) ; six tests d'ordre verts nommément sous @--all-features, @triggers seul joué par prudence rc 0 ; fmt + @specdd lint rc 0).
+  [x] Lot 3, case V3 (après V1 et V2) : tests d'abord (nom en fin de liste sous les deux features, absent sous une seule ; `up` puis `down` complets sur SQLite sous `--all-features`), puis ./mod.rs. L'alignement du test inline d'ordre est admis (ratifié le 2026-11-26).
+      Validé 2026-11-30 (synthèse validator PASS au deuxième passage — le premier était
+      FAIL pour un `manual_contains` du test d'absence, rouge sur defaut/feeds/embedding
+      et invisible aux deux profils joués d'abord ; corrigé, cinq clippy rc 0) : chaînage
+      `vector_migrations` en toute fin de liste sous les deux features seules, absent
+      sous une seule, verrouillé aux deux graphes ; alignement du test inline d'ordre sans
+      toucher up/down ; allows V3 retirés, nécessité de chaque retrait vérifiée par le
+      graphe.
+      [?] « up puis down complets » : interprété au patron du fichier — up(None) complet
+          puis crans bornés, le down(None) intégral butant sur la frontière lymaille
+          consignée. Choix provisoire : le patron des cases antérieures.
+      [?] Le Scenario F3 « la migration des flux ferme la liste » garde un Given
+          `--all-features` dont le Then « feeds dernier nom » est battu par
+          l'amendement 2026-11-29 ; le test gate cette clause et le test neuf la reprend
+          sur vector. Choix provisoire : le test mord sous feeds seul, l'amendement du
+          texte attend un cycle éditorial.
+          Soldé le 2026-11-30 : le `Scenario` est restreint à `feeds` sans `embedding` et
+          un second dit la fin de liste sous les deux features.
 
 Done when:
   Les dix `Scenario` (neuf originaux, un pour l'amendement 2026-09-23) sont chacun vérifiés par au
@@ -476,6 +497,11 @@ Scenario: les notifications s'ajoutent en fin de liste et se défont en tête
   Then `m20261128_000001_create_notifications` est la dernière entrée, ses deux tables existent après `up` et disparaissent après le `down`, les tables d'`events` restant en place
 
 Scenario: la migration des flux ferme la liste
-  Given les graphes `feeds` seul et `--all-features`
+  Given le graphe `feeds` sans `embedding`
   When les noms de @migrations sont lus et la chaîne complète montée sur SQLite
   Then `m20261129_000001_create_feeds` est le dernier nom et les quatre tables `miryad_feeds*` existent
+
+Scenario: sous feeds et embedding, la vectorisation des entrées ferme la liste
+  Given les graphes `feeds,embedding` et `--all-features`
+  When les noms de @migrations sont lus et la chaîne complète montée sur SQLite
+  Then `m20261130_000001_add_feed_entry_embedding` est le dernier nom, juste après `m20261129_000001_create_feeds`, et les quatre tables `miryad_feeds*` existent

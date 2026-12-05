@@ -25,6 +25,11 @@ use crate::resource::MiryadResource;
 /// ./toolset.sdd.
 pub const DEFAULT_RENDER_CAP_CHARS: u64 = 8_000;
 
+/// Nom réservé au skill intégré de `lymaille` (`rhai-pad`). Copie de `RESERVED_SKILL_NAME`
+/// (`src/toolsets/native.rs`, lymaille 0.5.1) : la constante amont est `pub(crate)`, donc
+/// inaccessible. Même règle que `assemble` (`a skill name is reserved`).
+const SKILL_NOM_RESERVE: &str = "rhai-pad";
+
 /// Toolset du catalogue persisté — la table `miryad_lymaille_catalog_toolsets` posée par
 /// `../migration.rs`, colonnes du contrat `Must` de ./toolset.sdd.
 #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Serialize, Deserialize, utoipa::ToSchema, ts_rs::TS)]
@@ -202,6 +207,13 @@ impl MiryadResource for Entity {
 pub(crate) fn check_toolset(toolset: &::lymaille::Toolset) -> ::lymaille::ToolsetsResult<()> {
     ::lymaille::extract_contract(toolset.source())?;
     for skill in toolset.skills().values() {
+        if skill.name() == SKILL_NOM_RESERVE {
+            return Err(::lymaille::ToolsetsError::InvalidToolset {
+                name: toolset.name().to_owned(),
+                reason: "a skill name is reserved",
+                detail: String::new(),
+            });
+        }
         skill.check_size(DEFAULT_RENDER_CAP_CHARS)?;
         ::lymaille::check_template(
             &format!("skill {} description", skill.name()),
@@ -279,6 +291,23 @@ mod tests {
             draft: Set(draft),
             created_at: NotSet,
         }
+    }
+
+    /// Version sérialisée de `name` portant, en plus, les skills `skills`, insérés dans le JSON : la
+    /// désérialisation le accepte (elle ne passe pas par `Toolset::with_skill`, qui refuse
+    /// `rhai-pad` en amont).
+    fn version_json_avec_skills(name: &str, skills: &[&str]) -> serde_json::Value {
+        let mut valeur = version_json(name, "1.0.0");
+        for nom in skills {
+            let skill = ::lymaille::Skill::new(
+                nom.to_string(),
+                "skill de test".to_string(),
+                "corps de test".to_string(),
+            )
+            .expect("le skill de fixture se construit");
+            valeur["skills"][skill.name()] = serde_json::to_value(&skill).expect("le skill se sérialise");
+        }
+        valeur
     }
 
     fn modele(toolset_id: &str) -> Model {
@@ -483,6 +512,51 @@ mod tests {
             ),
             Ok(_) => panic!("une version non objet doit être refusée"),
         }
+    }
+
+    /// Scenario « un skill nommé rhai-pad est refusé à l'écriture » (amendement du 2026-12-02) :
+    /// la version désérialisée qui porte `rhai-pad` est refusée par le hook, avec la règle nommée.
+    #[tokio::test]
+    async fn before_create_refuse_un_skill_rhai_pad() {
+        let rendu = Entity::before_create(
+            &hook_db(),
+            active_avec(
+                Some(version_json_avec_skills("G_git", &["deploy", "rhai-pad"])),
+                None,
+            ),
+            &principal(),
+        )
+        .await;
+        match rendu {
+            Err(erreur) => {
+                assert!(erreur.code.is_none(), "aucun code sur un `HookError` de la crate");
+                assert!(
+                    erreur.message.starts_with("invalid toolset:"),
+                    "la forme `invalid toolset: …` est gardée : {erreur:?}"
+                );
+                assert!(
+                    erreur.message.contains("a skill name is reserved"),
+                    "la règle du nom réservé est nommée : {erreur:?}"
+                );
+            }
+            Ok(_) => panic!("un skill `rhai-pad` doit être refusé à l'écriture"),
+        }
+    }
+
+    /// Contrôle du même Scenario : le même toolset sans le skill `rhai-pad` est accepté.
+    #[tokio::test]
+    async fn before_create_accepte_le_toolset_sans_skill_rhai_pad() {
+        let rendu = Entity::before_create(
+            &hook_db(),
+            active_avec(
+                Some(version_json_avec_skills("G_git", &["deploy", "rhai-pad2"])),
+                None,
+            ),
+            &principal(),
+        )
+        .await
+        .expect("un toolset dont le skill n'est pas réservé est accepté");
+        assert_eq!(rendu.toolset_id, Set("G_git".to_string()));
     }
 
     /// Scenario « `resource_openapi` compile et décrit la ressource » (issue #79, amendement du
