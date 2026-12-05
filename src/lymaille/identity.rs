@@ -625,9 +625,12 @@ mod tests {
     /// (amendement `identity.sdd` du 2026-11-11) — une seule ligne `const ADMIN_ONLY…` dans tout
     /// `src/`, dans ce fichier ; et `interactive/assemble.rs`, `interactive/activation.rs`,
     /// `workflow/subagent_step.rs` et `definitions/private_toolset.rs` l'importent (la nomment
-    /// sans la déclarer). `definitions/private_agent.rs` en est retiré (arbitrage du 2026-11-23) :
-    /// depuis le retrait du contrôle dans les hooks (amendement 2026-11-22, DSD
-    /// `miryad-core/lymaille#DEC-32`), ce fichier ne nomme la constante que dans un doc-comment.
+    /// sans la déclarer). Les consommateurs sont lus **sur le code seul** (arbitrage du
+    /// 2026-12-05, réserve du validator du 2026-12-05) : commentaires et doc-comments exclus,
+    /// même filtre `collect_code_lines` que les déclarations. `definitions/private_agent.rs` en
+    /// est retiré (arbitrage du 2026-11-23) : depuis le retrait du contrôle dans les hooks
+    /// (amendement 2026-11-22, DSD `miryad-core/lymaille#DEC-32`), ce fichier ne nomme la
+    /// constante que dans un doc-comment.
     #[test]
     fn admin_only_modules_has_a_single_declaration() {
         // Le motif est reconstruit par concat pour que ce test ne se relève pas lui-même.
@@ -654,9 +657,13 @@ mod tests {
             "l'unique déclaration doit être dans ./identity.rs, trouvée dans {found}"
         );
 
-        // Les quatre consommateurs nomment la constante (import + usage) sans la déclarer ;
-        // `definitions/private_agent.rs` en est sorti (DEC-32 : elle n'y survit plus que dans un
-        // doc-comment, et le test ne doit plus passer par cette ligne de doc).
+        // Les quatre consommateurs nomment la constante dans une ligne de code (import + usage),
+        // sans la déclarer ; `definitions/private_agent.rs` en est sorti (DEC-32 : elle n'y survit
+        // plus que dans un doc-comment, et le test ne doit plus passer par cette ligne de doc).
+        // Arbitrage du 2026-12-05 (réserve du validator du 2026-12-05) : le contrôle passe du
+        // `contains` sur tout le fichier au filtre `collect_code_lines` déjà appliqué aux
+        // déclarations — un consommateur doit nommer `ADMIN_ONLY_MODULES` dans une ligne de
+        // code, commentaires et doc-comments exclus.
         for importer in [
             "src/lymaille/interactive/assemble.rs",
             "src/lymaille/interactive/activation.rs",
@@ -664,11 +671,17 @@ mod tests {
             "src/lymaille/definitions/private_toolset.rs",
         ] {
             let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(importer);
-            let content = std::fs::read_to_string(&path)
+            let parent = path
+                .parent()
+                .unwrap_or_else(|| panic!("{importer} porte un répertoire parent"));
+            let mut hits = Vec::new();
+            collect_code_lines(parent, "ADMIN_ONLY_MODULES", &mut hits)
                 .unwrap_or_else(|err| panic!("{importer} doit être lisible : {err}"));
+            let prefix = format!("{}:", path.display());
             assert!(
-                content.contains("ADMIN_ONLY_MODULES"),
-                "{importer} doit importer et employer ADMIN_ONLY_MODULES de ./identity.rs"
+                hits.iter().any(|hit| hit.starts_with(&prefix)),
+                "{importer} doit importer et employer ADMIN_ONLY_MODULES de ./identity.rs dans \
+                 une ligne de code (lignes de code trouvées : {hits:?})"
             );
         }
     }
