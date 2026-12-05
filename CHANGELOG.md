@@ -3,15 +3,26 @@
 Format inspiré de [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). L'API reste
 instable avant `1.0` : un changement de version mineure peut être cassant.
 
-## [0.5.0] — 2026-11-27
+## [0.5.0] — 2026-12-05
 
 Migration sur `lymaille` 0.5.2 et `vynil-core` 0.10.0 (DSD `miryad-core/lymaille#DEC-32`, `OI-19`), la mémoire et l'outil `skill` des
 sessions d'agents et leur recherche sémantique (DSD `miryad-core/memoire-semantique`, deux lots), le fil Matrix vérifié, et les Solutions
 neuves `dashboards`, `events`, `triggers` (lot 1, corrigées par les lots correctifs C1 et C2), `notifications` et `feeds` (lot 2),
-`embedding` (lot 3, avec ses correctifs pour `feeds`).
+`embedding` (lot 3, avec ses correctifs pour `feeds`), la politique d'échec `on_failure` des steps de workflow (#26) et des enums d'erreur
+exhaustifs.
 
 ### Ruptures
 
+- **`workflow`, `StepDefinition`** : gagne le champ public `on_failure: OnFailure` (#26, DSD `miryad-core/workflow` `FR-22`, `DEC-16`). Un
+  littéral de struct doit l'initialiser (`on_failure: OnFailure::default()`, soit `Fail`, le comportement d'avant). Le JSON des DAG ne
+  change pas : un DAG sans ce champ se relit et se réécrit à l'identique.
+- **Enums d'erreur exhaustifs** (DSD `miryad-core` `DEC-5`) : les dix-huit enums d'erreur publics sont exhaustifs — cinq étaient publiés avec
+  `#[non_exhaustive]` (`LymailleError`, `MatrixError`, `StoreError`, `McpError`, `SystemOneError`), les treize autres sont nouveaux dans cette version —
+  `DashboardsError`, `DashboardsFailure`, `EventsError`, `EventsFailure`, `TriggersError`, `TriggersFailure`, `NotificationsError`,
+  `NotificationsFailure`, `FeedsError`, `FeedsFailure`, `EmbeddingError`, `EmbeddingFailure`, `ProviderError`, `McpError`, `MatrixError`,
+  `StoreError`, `SystemOneError`, `LymailleError`. Un `match` de l'hôte sur l'un d'eux n'a plus besoin de bras `_` (un bras `_` devenu
+  inutile est signalé par `unreachable_patterns`) ; en contrepartie, une variante ajoutée par une version future cassera la compilation de
+  ce `match`, volontairement. Les structs `HostCall` et `MatrixMessage` gardent l'attribut.
 - **`lymaille` 0.5.2** (au lieu de 0.3, feature `ts-rs` conservée ; la 0.5.0 est retirée pour un défaut de portée mémoire de sa
   façade `SessionHost`, que la crate n'utilise pas) et **`vynil-core` 0.10.0** (au lieu de 0.9.1). Les types de `lymaille`
   vus par l'hôte changent : une définition d'agent ne porte plus aucun droit (`AgentDefinition::modules`, `Grants` et leurs dérivés
@@ -73,6 +84,10 @@ neuves `dashboards`, `events`, `triggers` (lot 1, corrigées par les lots correc
 
 ### Ajouts
 
+- **`workflow`, politique d'échec d'un step** (#26) : `on_failure: "continue"` absorbe un échec terminal du step (échec du kind, d'un run
+  enfant `subworkflow`, profondeur maximale, `config` invalide, annulation du step isolé) : le step se termine avec la sortie
+  `{"error": {"message": …}}` et ses dépendants s'exécutent ; un repli se déclare par un `when` `exists` sur `/error`. Un échec transitoire
+  reste rejoué par Restate ; `OnFailure` est ré-exporté à plat (`workflow::OnFailure`).
 - **`lymaille`, contexte d'appel des modules d'hôte** (DSD `miryad-core/scripts-hote` `FR-8`, `DEC-7`) : `HostCall` (`subject`, session
   facultative, extensible) et `HostSession`, émetteur lié à **sa** session, construit par `EventHub::host_session` ; `emit(kind, payload)`
   publie un événement `host` (rendu en SSE sous le type `host`) dans la seule session qui appelle — jamais dans une autre. Toute session du
@@ -164,6 +179,13 @@ neuves `dashboards`, `events`, `triggers` (lot 1, corrigées par les lots correc
 
 ### Corrections
 
+- **`notifications`, liste groupée sous PostgreSQL** : `GET /api/v1/notifications` (et l'outil MCP correspondant) rendait une erreur 500 —
+  le nombre de non lues d'un groupe était un `SUM`, que PostgreSQL rend en `NUMERIC` ; c'est désormais un `COUNT`. Trouvé par les tests
+  de `notifications` passés sur PostgreSQL (vague 1 de DSD `miryad-core` `DEC-4`).
+- **`workflow`, chaînes périodiques** (`Periodic`, horloges d'`events` et de `triggers`) : après une coupure du service, une chaîne
+  reprenait jusqu'à 60 s plus tard (le `run` en attente est rejoué par Restate, intervalle d'essai plafonné) ; le plafond passe à 10 s
+  (DSD `miryad-core/triggers` `DEC-9`), sous le plus petit intervalle permis aux liaisons. Ni doublon ni rafale, mesuré sur un vrai
+  `restate-server`.
 - **`lymaille`, activation d'un brouillon de toolset sous PostgreSQL** : impossible depuis le lot 2 interactif (« operator does not exist:
   json = jsonb », réponse 500) — la garde comparait une colonne `json`, sans opérateur d'égalité sous PostgreSQL ; corrigée par
   `m20261205_000001`. Les tests de `lymaille` tournent désormais sur PostgreSQL dans le job CI `banc-pg`.
@@ -213,7 +235,12 @@ neuves `dashboards`, `events`, `triggers` (lot 1, corrigées par les lots correc
 - **Mémoire des sessions** : la recherche sémantique exige PostgreSQL (avec `pgvector`) et un fournisseur d'embedding ; aucune surface d'administration ne lit ni ne purge la mémoire utilisateur d'un autre compte, et les données d'un utilisateur qui disparaît (ses Memory) ne sont pas retirées — la crate ne supprime aucun compte (DSD `OI-10`, dette assumée) ; une
   session reprise pile entre les deux suppressions d'une purge garde sa ligne mais perd sa mémoire (`DEC-5`).
 - Les relais des features amont (`lymaille-prometheus`, `lymaille-loki`, `lymaille-embedder`, `lymaille-feeds`, `DEC-33`) sont **reportés** à une version suivante.
-- Les tests d'intégration Restate `#[ignore]` (conditions `when` et exports, #84/#85) n'ont jamais tourné contre un vrai `restate-server`.
+- Les tests d'intégration Restate `#[ignore]` (conditions `when` et exports #84/#85, `on_failure` #26, chaînes périodiques) ont été joués
+  le 2026-12-05 contre un vrai `restate-server` (banc podman) ; ils ne tournent pas en CI. Le banc Matrix (`tests/matrix_live.rs`) a été
+  rejoué contre Palpo/MAS pour la vérification de la racine d'un fil (statut `404 M_NOT_FOUND` de Palpo) ; il ne tourne pas en CI non plus.
+- **Tests sur PostgreSQL** : les tests de `lymaille`, `feeds`, `notifications`, `embedding` et `triggers` choisissent PostgreSQL quand
+  `MIRYAD_TEST_PG_URL` est posée (job CI `banc-pg`) et SQLite sinon ; SQLite sort des tests puis du produit progressivement (DSD
+  `miryad-core` `DEC-4`), sans être une cible supportée.
 - **`feeds`** : les entrées (`miryad_feeds_entries`) ne sont jamais purgées dans cette version — la table ne connait aucune
   rétention (règle reportée après la 0.5.0, DSD `miryad-core/feeds` `OI-5`).
 - **`feeds`** : les scénarios de concurrence PostgreSQL — abonnement/désabonnement simultanés sur une même URL, plafond tenu
@@ -233,7 +260,10 @@ Livraison de #84 à #87 et solde des reliquats de #86, #91 et #105.
 ### Ruptures
 
 - **`matrix-sdk` 0.19** (au lieu de 0.18, feature `matrix`) : la feature `matrix` implique `rustls` (provider `ring`) ; `McpError` est `#[non_exhaustive]`
-  (un `match` exhaustif côté appelant doit prévoir un bras par défaut).
+  (un `match` exhaustif côté appelant doit prévoir un bras par défaut ; attribut retiré en 0.5.0).
+- **`workflow`, `StepDefinition`** (constat rétroactif du 2026-12-05) : gagne trois champs publics, `when`, `run_if_skipped` et `exports` (#84,
+  #85) ; un littéral de struct ne compile plus sans eux. Rupture livrée dans une version corrective par erreur — non signalée à la
+  publication ; le JSON des DAG, lui, ne change pas.
 - **`matrix::Sender`** : `send` prend un paramètre `relation: Option<&MessageRelation>` et le trait gagne `edit` ; toute implémentation et tout appelant sont à adapter.
 
 ### Ajouts
