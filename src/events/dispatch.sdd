@@ -120,6 +120,11 @@ Tasks:
     /tests/events_dispatch.rs est modifiable pour cette case. Tests seuls ; preuve : les deux `Scenario` verts sur le banc. Un échec restant qui mettrait en cause ./dispatch.rs arrête la case et pose la question.
     Validé 2026-11-29 (synthèse validator PASS : migrations d'@events @pub(@crate) inatteignables, @Migrator public entraînant tous les modules — le @miroir est le seul choix conforme ; parité @miroir ↔ @up vérifiée énoncé par énoncé (@dedup_key @varchar(255) @NULL, @uq_@dedup_key @unique, @ix_@due @consumer/@state/@next_attempt_at, @PK @composite, @json jamais @jsonb) ; trois @test-bugs jamais joués corrigés, production hors cause établie au @source (@git show @HEAD sans incrément, préconditions @EchecPremierAppel/@recus jamais atteignables avant le banc) ; @banc rejoué par le @validator — @2 @passed rc @0 ; @dispatch.rs @intact ; batterie ciblée @fmt + @events + clippy @events @-D @warnings + @specdd @lint rc @0).
     [?] Le warning de @manifest @package.homepage (cargo récent, « @redundant @homepage ») échappe à @-D @warnings et n'est pas dans la @baseline de @tooling.sdd — les @validator des cases @C4 et @C6 demandent : @nettoyage autonome du @manifest ou ligne de dette dans @tooling.sdd ? Choix provisoire : ne rien toucher, hors périmètre du lot.
+  [ ] Vague 1 de `DEC-4`, case W6b (arbitrée le 2026-12-05, `OI-2` du Domain) : dans /tests/events_dispatch.rs, aucun pool ne traverse deux runtimes —
+    le helper `block()` (un runtime neuf par appel, pool sqlx partagé) fait échouer parfois `scenario_la_purge_respecte_la_retention_et_la_remise_a_tous`
+    sous PostgreSQL (« Tokio context … being shutdown ») ; chaque scénario s'exécute entier dans un seul runtime, pool créé dedans. Aucune
+    assertion ne change. Preuve : le fichier vert dix fois de suite sur le banc local (`MIRYAD_TEST_PG_URL` posée), sans `--ignored` puis
+    avec. Fichier : /tests/events_dispatch.rs.
 
 Done when:
   Les `Scenario` sont verts sur `events` et `--all-features` (ceux qui exigent PostgreSQL passent sous `MIRYAD_TEST_PG_URL`) ; la spec est relue et approuvée avant ./dispatch.rs.

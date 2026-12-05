@@ -27,6 +27,26 @@ Can modify:
     /tests/workflow_restate.rs. Les commentaires qui renvoient encore au « pattern `src/matrix/store/test_support.rs` » dans
     ./dashboards/migration.rs, ./dashboards/resolve.rs et ./events/migration.rs renvoient à ce fichier.
 
+  **Amendement du 2026-12-05 (vague 1 de `DEC-4`, `OI-2` du Domain, arbitrage du développeur principal : précédent `lymaille`)** : les
+    helpers SQLite locaux des tests des zones où les moteurs diffèrent sont remplacés par `test_db` / `test_db_bare` ci-dessous — dans
+    chaque fichier, **seuls** le helper local (sa définition et ses appels) et l'import nécessaire changent ; aucune assertion ne change,
+    sauf si elle échoue sous PostgreSQL (case W8). Fichiers, par case :
+    W2 `feeds` : ./feeds/audience.rs, ./feeds/entity.rs, ./feeds/entries.rs, ./feeds/host.rs, ./feeds/ingest.rs, ./feeds/mcp.rs,
+      ./feeds/migration.rs, ./feeds/poll.rs, ./feeds/rest.rs, ./feeds/step.rs, ./feeds/subscriptions.rs, ./feeds/vector.rs ;
+    W3 `notifications` : ./notifications/consumer.rs, ./notifications/entity.rs, ./notifications/inbox.rs, ./notifications/migration.rs,
+      ./notifications/mute.rs, ./notifications/preferences.rs, ./notifications/purge.rs, ./notifications/rest.rs ;
+    W4 `embedding` et `triggers` : ./embedding/target.rs, ./embedding/rest.rs, ./embedding/mcp.rs, ./triggers/entity.rs, ./triggers/schedule.rs ;
+    W5 `lymaille` : ./lymaille/identity.rs, ./lymaille/definitions/private_agent.rs, ./lymaille/definitions/private_toolset.rs,
+      ./lymaille/definitions/user_context.rs, ./lymaille/host_module.rs, ./lymaille/resource_module.rs, et ./lymaille/store/mod.rs
+      (`test_support::test_db` délègue à `crate::test_pg::test_db`, `pg_schema_db` y est déplacée ; `test_db_pg_une_connexion` reste) ;
+    W6 tests d'intégration, qui n'atteignent pas `crate::test_pg` : /tests/notifications_rest.rs, /tests/notifications_mcp.rs,
+      /tests/feeds_mcp.rs — copie locale de la même bascule, nommage au format horodaté (même règle que Matrix ci-dessus).
+    **Hors vague, gardés sur SQLite à dessein** (ils prouvent la branche « hors PostgreSQL » du code de production et partiront avec elle) :
+    ./lymaille/store/vector_migration.rs, ./lymaille/store/draft_migration.rs, ./lymaille/store/vector.rs, ./feeds/vector_migration.rs
+    (`base_sqlite_*`), ./embedding/config.rs et ./embedding/migration.rs (refus d'une base non PostgreSQL), ./lymaille/turn_lock.rs et
+    ./lymaille/interactive/pg_relay.rs (refus hors PostgreSQL). Hors vague aussi, CRUD portable laissé à plus tard (`DEC-4`) : `users`,
+    `rest`, `auth`, `mcp`, `rbac`, `matrix`, les migrations du socle.
+
 References:
   /dsd/miryad-core.md — `DEC-4` (PostgreSQL seul moteur), `OI-2` ; ./embedding/test_support.sdd (`pg_db`) ; ./lymaille/store/mod.sdd
     (`test_support::test_db`)
@@ -50,9 +70,15 @@ Must:
   La reconnaissance des noms (format, horodatage, péremption) est une fonction pure, testée **sans base** ; toute mutation de ce filtre se
     prouve sur ces tests purs, jamais contre le banc.
 
+  **Amendement du 2026-12-05 (vague 1 de `DEC-4`)** : `pub(crate) async fn test_db() -> DatabaseConnection` — base neuve **migrée**
+    (`crate::migration::Migrator::up`) ; sans `MIRYAD_TEST_PG_URL` (absente ou vide) : SQLite mémoire, une seule connexion ; avec : un schéma
+    neuf par `fresh_schema` et un pool dont le `search_path` est ce schéma **puis `public`** (extension `vector`) — la logique de
+    `pg_schema_db` de ./lymaille/store/mod.rs, déplacée ici. `pub(crate) async fn test_db_bare() -> DatabaseConnection` — même bascule,
+    **sans** migration (tests « table absente »). Aucun message d'échec ne cite l'URL (elle porte un mot de passe).
+
 Must not:
   Afficher l'URL du banc ; supprimer un schéma récent ; exister hors de `cfg(test)` ; modifier autre chose que la création du schéma dans
-    les dix sites.
+    les dix sites (cases Q4/Q4b) ; dans les fichiers de la vague 1, modifier autre chose que le helper local et son import (cases W1-W6).
 
 Raises:
   `DbErr` à la création du schéma neuf (la purge n'en lève pas).
@@ -78,6 +104,18 @@ Tasks:
     minutes (`STALE_AFTER_SECS = 900`) ; tests de seuil alignés (exactement quinze minutes : épargné ; une seconde de plus : périmé) ;
     mutation « seuil d'une heure » rouge, en test pur, jamais contre le banc.
     Validé le 2026-12-04 (validator, Claude Sonnet) : seuil de péremption à 900 s, borne stricte (900 épargné, 901 périmé), constante épinglée par le test ; cinq commentaires de doc seuls modifiés hors `test_pg.rs` ; mutation « seuil d'une heure » rouge en test pur sans banc ; fmt, clippy quatre profils et `specdd lint` verts ; `cargo test` vert en socle et défaut (l'échec vanyline/complet relevait de Q5, en cours).
+  [ ] Vague 1 de `DEC-4` (`OI-2` du Domain, arbitrée le 2026-12-05), case W1 : `test_db` et `test_db_bare` dans ./test_pg.rs ; tests d'abord
+    (les deux `Scenario` « test_db… » ci-dessous). Fichier : ./test_pg.rs.
+  [ ] Case W2 (`feeds`), après W1 : les douze fichiers de la liste W2 de `Can modify` passent à `crate::test_pg::test_db`/`test_db_bare`.
+    Preuve : `cargo test --all-features --lib feeds::` vert sans `MIRYAD_TEST_PG_URL`, puis rejoué sur le banc local avec la variable ; un
+    échec propre à PostgreSQL n'est **pas** corrigé ici : il est rapporté et ouvre W8.
+  [ ] Case W3 (`notifications`), après W1 : liste W3, même preuve sur `notifications::`.
+  [ ] Case W4 (`embedding`, `triggers`), après W1 : liste W4, même preuve sur `embedding::` et `triggers::`.
+  [ ] Case W5 (`lymaille`), après W1 : liste W5, même preuve sur `lymaille::` ; `test_support::test_db` garde son nom et ses appelants.
+  [ ] Case W6 (tests d'intégration) : liste W6, même preuve sur `--test notifications_rest`, `--test notifications_mcp`, `--test feeds_mcp`.
+  [ ] Case W8 (correctifs PostgreSQL), après W2-W6 : pour chaque échec rapporté sous le banc, une ligne ici (test, message, cause) puis un
+    arbitrage du développeur principal (défaut de production, ou test qui dépendait d'une propriété de SQLite) avant toute correction.
+    Case close sans travail si aucun échec n'a été rapporté.
 Done when:
   Les `Scenario` sont verts sous le banc ; les dix sites passent par `fresh_schema` ; le banc et les suites `--include-ignored` qui créent
     des schémas restent verts.
@@ -97,3 +135,13 @@ Scenario: une purge en échec n'empêche pas le test
   Given une purge qui échoue (un schéma périmé qu'un autre processus vient de supprimer)
   When `fresh_schema` est appelé
   Then le schéma neuf est créé et rendu, et l'échec est tracé sans l'URL
+
+Scenario: test_db sans banc ouvre une base SQLite migrée
+  Given `MIRYAD_TEST_PG_URL` absente
+  When `test_db` puis `test_db_bare` sont appelées
+  Then la première rend une base où les tables des migrations existent, la seconde une base vide, toutes deux SQLite
+
+Scenario: test_db sous le banc ouvre un schéma neuf migré
+  Given `MIRYAD_TEST_PG_URL` posée vers le banc
+  When `test_db` est appelée deux fois
+  Then deux schémas distincts au format horodaté sont créés et migrés, le `search_path` de chaque pool est « schéma, public », et aucun message ne cite l'URL
