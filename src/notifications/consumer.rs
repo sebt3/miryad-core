@@ -163,21 +163,18 @@ mod tests {
     use crate::events::config::EventsConfig;
     use crate::events::dispatch::Delivery;
     use crate::events::dispatch::EventConsumer;
-    use crate::migration::Migrator;
     use crate::notifications::entity;
     use crate::notifications::mute;
+    use crate::test_pg::test_db;
     use sea_orm::ActiveModelTrait as _;
     use sea_orm::ActiveValue::{NotSet, Set};
     use sea_orm::ColumnTrait as _;
-    use sea_orm::ConnectOptions;
     use sea_orm::ConnectionTrait as _;
-    use sea_orm::Database;
     use sea_orm::DatabaseConnection;
     use sea_orm::EntityTrait as _;
     use sea_orm::QueryFilter as _;
     use sea_orm::QueryOrder as _;
     use sea_orm::sea_query::Expr;
-    use sea_orm_migration::MigratorTrait as _;
     use std::sync::Arc;
     use std::sync::Mutex;
 
@@ -189,24 +186,11 @@ mod tests {
     // fixe ; la configuration d'`events` arrive en paramètre de la couture (la cellule
     // `OnceLock` du processus reste vierge, patron de `/src/triggers/consumer.rs`).
 
-    /// Base SQLite en mémoire migrée, une seule connexion.
-    async fn db_migree() -> DatabaseConnection {
-        let mut opts = ConnectOptions::new("sqlite::memory:");
-        opts.max_connections(1).min_connections(1);
-        let db = Database::connect(opts)
-            .await
-            .expect("base SQLite mémoire ouverte");
-        Migrator::up(&db, None)
-            .await
-            .expect("les migrations de la crate montent la base de test");
-        db
-    }
-
     /// Base migrée dont les deux tables du module ont été retirées : toute requête de la
     /// couture vers elles échoue — c'est la preuve « sans autre requête » de l'`audience vide`
     /// (le `Must` de ./consumer.sdd rend `Ok(Done)` avant toute requête).
     async fn db_sans_tables() -> DatabaseConnection {
-        let db = db_migree().await;
+        let db = test_db().await;
         db.execute_unprepared("DROP TABLE miryad_notifications")
             .await
             .expect("la table des notifications est retirée");
@@ -358,7 +342,7 @@ mod tests {
     /// portant le type, la portée, la charge utile et la date de l'événement, et `Ok(Done)`.
     #[tokio::test]
     async fn scenario_chaque_membre_de_laudience_recoit_sa_notification() {
-        let db = db_migree().await;
+        let db = test_db().await;
         let event = evenement(
             42,
             "feeds.entry.created",
@@ -401,7 +385,7 @@ mod tests {
     /// deux lignes, celle d'`ana` toujours lue (`ON CONFLICT DO NOTHING`, pas de réouverture).
     #[tokio::test]
     async fn scenario_une_remise_rejouee_ne_cree_ni_ne_rouvre_rien() {
-        let db = db_migree().await;
+        let db = test_db().await;
         let event = evenement(
             42,
             "feeds.entry.created",
@@ -440,7 +424,7 @@ mod tests {
     /// notification.
     #[tokio::test]
     async fn scenario_une_coupure_ne_prive_que_son_auteur() {
-        let db = db_migree().await;
+        let db = test_db().await;
         inserer_coupure(&db, 11, "feeds.entry.created", "feed/42").await;
         inserer_coupure(&db, 12, "feeds.entry.created", "autre/portee").await;
         let rendu = notify_for_event(
@@ -478,7 +462,7 @@ mod tests {
         .into_iter()
         .enumerate()
         {
-            let db = db_migree().await;
+            let db = test_db().await;
             let rendu = notify_for_event(&db, config, &event).await;
             assert_eq!(rendu, Ok(Delivery::Done), "cas {i} : la remise rend `Done`");
             assert!(
@@ -499,7 +483,7 @@ mod tests {
     /// 1 201 notifications existent (écriture par lots de 500 au plus).
     #[tokio::test]
     async fn scenario_une_grande_audience_est_ecrite_en_entier() {
-        let db = db_migree().await;
+        let db = test_db().await;
         let comptes: Vec<i32> = (1..=1_201).collect();
         let rendu = notify_for_event(
             &db,
@@ -519,7 +503,7 @@ mod tests {
     /// le journal ne contiennent `secret`.
     #[tokio::test]
     async fn scenario_une_panne_de_base_fait_reessayer_sans_fuite() {
-        let db = db_migree().await;
+        let db = test_db().await;
         db.execute_unprepared("DROP TABLE miryad_notifications")
             .await
             .expect("la table des notifications est retirée");

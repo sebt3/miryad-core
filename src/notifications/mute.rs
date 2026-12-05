@@ -42,14 +42,10 @@ mod tests {
     use super::ActiveModel;
     use super::Entity;
     use super::covers;
-    use crate::migration::Migrator;
+    use crate::test_pg::test_db;
     use sea_orm::ActiveModelTrait as _;
     use sea_orm::ActiveValue::{NotSet, Set};
-    use sea_orm::ConnectOptions;
-    use sea_orm::Database;
-    use sea_orm::DatabaseConnection;
     use sea_orm::EntityTrait as _;
-    use sea_orm_migration::MigratorTrait as _;
 
     // ── Banc ─────────────────────────────────────────────────────────────────────────
     //
@@ -57,19 +53,6 @@ mod tests {
     // `notifications` y est chaînée depuis la case N3). Une seule connexion, comme dans
     // ./entity.rs : sinon chaque connexion du pool verrait sa propre base mémoire. `covers`
     // est pure : les deux premiers Scenario n'ouvrent aucune base (`Must not` de ./mute.sdd).
-
-    /// Base SQLite en mémoire migrée, une seule connexion.
-    async fn db_migree() -> DatabaseConnection {
-        let mut opts = ConnectOptions::new("sqlite::memory:");
-        opts.max_connections(1).min_connections(1);
-        let db = Database::connect(opts)
-            .await
-            .expect("base SQLite mémoire ouverte");
-        Migrator::up(&db, None)
-            .await
-            .expect("les migrations de la crate montent la base de test");
-        db
-    }
 
     /// Scenario « la coupure couvre la portée et ses sous-chemins seulement » : une coupure
     /// du type `feeds.entry.created` sur `feeds/1` couvre `feeds/1` et `feeds/1/entry/9`,
@@ -121,7 +104,7 @@ mod tests {
     /// insérée par `ActiveModel`, relue : les quatre champs sont rendus à l'identique.
     #[tokio::test]
     async fn le_modele_relit_ce_que_la_table_porte() {
-        let db = db_migree().await;
+        let db = test_db().await;
         let inseree = ActiveModel {
             id: NotSet,
             user_id: Set(7),

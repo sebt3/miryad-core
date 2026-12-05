@@ -251,8 +251,8 @@ mod tests {
     use super::notifications_router;
     use crate::auth::oidc::MockOidcClient;
     use crate::auth::{MiryadAuthState, issue_token};
-    use crate::migration::Migrator;
     use crate::notifications::{entity, mute};
+    use crate::test_pg::test_db;
     use crate::users::resolve_user;
     use axum::Router;
     use axum::body::Body;
@@ -260,25 +260,10 @@ mod tests {
     use chrono::Utc;
     use sea_orm::ActiveModelTrait as _;
     use sea_orm::ActiveValue::{NotSet, Set};
-    use sea_orm::{ConnectOptions, Database, DatabaseConnection, EntityTrait as _};
-    use sea_orm_migration::MigratorTrait as _;
+    use sea_orm::{DatabaseConnection, EntityTrait as _};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicI64, Ordering};
     use tower::ServiceExt;
-
-    /// Base SQLite en mémoire migrée, une seule connexion (patron de ./entity.rs : sinon
-    /// chaque connexion du pool verrait sa propre base mémoire).
-    async fn test_db() -> DatabaseConnection {
-        let mut opts = ConnectOptions::new("sqlite::memory:");
-        opts.max_connections(1).min_connections(1);
-        let db = Database::connect(opts)
-            .await
-            .expect("base SQLite mémoire ouverte");
-        Migrator::up(&db, None)
-            .await
-            .expect("les migrations de la crate montent la base de test");
-        db
-    }
 
     /// État d'authentification minimal (patron de /src/rest/tokens.rs) : client OIDC simulé,
     /// clé de cookie fixe, poivre de token connu.

@@ -61,9 +61,10 @@ fn nombre_de_groupes(user_id: i32, include_read: bool) -> SelectStatement {
     comptage.clone()
 }
 
-/// Lit un compteur agrégé (`COUNT`/`SUM`) d'une ligne brute en `u64` : `COUNT` remonte un
-/// signé selon la base ; une valeur négative est une anomalie de base, rendue `Db` sans
-/// panic.
+/// Lit un compteur agrégé (`COUNT`, jamais `SUM` — « Agrégats portables » de ./inbox.sdd :
+/// PostgreSQL rend le `SUM` d'entiers en `NUMERIC`, que le décodage en `i64` refuse) d'une
+/// ligne brute en `u64` : `COUNT` remonte un signé selon la base ; une valeur négative est
+/// une anomalie de base, rendue `Db` sans panic.
 fn lire_compteur(ligne: &sea_orm::QueryResult, alias: &str) -> Result<u64, NotificationsFailure> {
     let brut: i64 = ligne.try_get("", alias).map_err(NotificationsFailure::Db)?;
     u64::try_from(brut)
@@ -120,17 +121,16 @@ pub async fn list_groups(
     include_read: bool,
     pagination: Pagination,
 ) -> Result<PagedResult<NotificationGroup>, NotificationsFailure> {
-    // Une rangée par groupe, agrégée en base : count de la sélection, somme des non lues,
-    // MAX(id) trié décroissant, page découpée par LIMIT/OFFSET.
+    // Une rangée par groupe, agrégée en base : count de la sélection, nombre des non lues
+    // (`COUNT`, jamais `SUM` — « Agrégats portables » de ./inbox.sdd), MAX(id) trié
+    // décroissant, page découpée par LIMIT/OFFSET.
     let mut page_groupes = Query::select();
     page_groupes
         .expr_as(colonne("kind"), Alias::new("kind"))
         .expr_as(colonne("scope"), Alias::new("scope"))
         .expr_as(Expr::col(Asterisk).count(), Alias::new("cnt"))
         .expr_as(
-            Expr::case(colonne("read_at").is_null(), 1_i64)
-                .finally(0_i64)
-                .sum(),
+            Expr::case(colonne("read_at").is_null(), 1_i64).count(),
             Alias::new("unread"),
         )
         .expr_as(colonne("id").max(), Alias::new("latest_id"))
@@ -404,37 +404,21 @@ pub struct NotificationCounts {
 #[cfg(test)]
 mod tests {
     use super::{counts, list_groups, list_items, mark_all_read, mark_group_read, mark_read};
-    use crate::migration::Migrator;
     use crate::notifications::entity;
     use crate::notifications::entity::ActiveModel;
     use crate::notifications::error::{NotificationsError, NotificationsFailure};
     use crate::query::Pagination;
+    use crate::test_pg::test_db;
     use sea_orm::ActiveModelTrait as _;
     use sea_orm::ActiveValue::{NotSet, Set};
-    use sea_orm::ConnectOptions;
-    use sea_orm::Database;
     use sea_orm::DatabaseConnection;
     use sea_orm::EntityTrait as _;
-    use sea_orm_migration::MigratorTrait as _;
 
     // ── Banc ─────────────────────────────────────────────────────────────────────────
     //
     // SQLite en mémoire monté par le `Migrator` de la crate (la migration du module
     // `notifications` y est chaînée depuis la case N3). Une seule connexion, comme dans
     // ./entity.rs : sinon chaque connexion du pool verrait sa propre base mémoire.
-
-    /// Base SQLite en mémoire migrée, une seule connexion.
-    async fn db_migree() -> DatabaseConnection {
-        let mut opts = ConnectOptions::new("sqlite::memory:");
-        opts.max_connections(1).min_connections(1);
-        let db = Database::connect(opts)
-            .await
-            .expect("base SQLite mémoire ouverte");
-        Migrator::up(&db, None)
-            .await
-            .expect("les migrations de la crate montent la base de test");
-        db
-    }
 
     /// Instant de fixture décalé de `secondes` : chaque ligne porte une date distincte,
     /// aucune horloge de test ne filtre dans les assertions.
@@ -504,7 +488,7 @@ mod tests {
     /// ligne.
     #[tokio::test]
     async fn douze_faits_semblables_font_un_groupe_de_douze() {
-        let db = db_migree().await;
+        let db = test_db().await;
         let mut ids: Vec<i64> = Vec::new();
         for n in 1..=12_i64 {
             ids.push(notifier(&db, ANA, "feed/1", n, false).await);
@@ -545,7 +529,7 @@ mod tests {
     /// `count` 3 et 1, `unread` 2 et 0, et le `latest_id` de `a` est la lue la plus récente.
     #[tokio::test]
     async fn les_lues_n_apparaissent_que_sur_demande() {
-        let db = db_migree().await;
+        let db = test_db().await;
         notifier(&db, ANA, "a", 1, false).await;
         let id_deuxieme = notifier(&db, ANA, "a", 2, false).await;
         let id_troisieme = notifier(&db, ANA, "a", 3, false).await;
@@ -610,7 +594,7 @@ mod tests {
     /// les deux plus grands `id` avec `total_items` 5.
     #[tokio::test]
     async fn les_groupes_et_leurs_elements_se_paginent() {
-        let db = db_migree().await;
+        let db = test_db().await;
         notifier(&db, ANA, "g1", 1, false).await;
         let mut ids_g2: Vec<i64> = Vec::new();
         for n in 2..=6_i64 {
@@ -660,7 +644,7 @@ mod tests {
     /// rend cinq lignes non lues et `unread_groups` 2.
     #[tokio::test]
     async fn les_compteurs_disent_les_lignes_et_les_groupes_non_lus() {
-        let db = db_migree().await;
+        let db = test_db().await;
         for n in 1..=2_i64 {
             notifier(&db, ANA, "x", n, false).await;
         }
@@ -682,7 +666,7 @@ mod tests {
     /// et la ligne de ben reste non lue.
     #[tokio::test]
     async fn personne_ne_voit_ni_ne_marque_le_bien_d_autrui() {
-        let db = db_migree().await;
+        let db = test_db().await;
         let id_de_ben = notifier(&db, BEN, "doc/9", 1, false).await;
         notifier(&db, BEN, "doc/9", 2, true).await;
         let groupes = list_groups(&db, ANA, false, Pagination::from_raw(None, None))
@@ -746,7 +730,7 @@ mod tests {
     /// de ben.
     #[tokio::test]
     async fn marquer_une_notification_est_idempotent() {
-        let db = db_migree().await;
+        let db = test_db().await;
         let id = notifier(&db, ANA, "feed/1", 1, false).await;
         let id_de_ben = notifier(&db, BEN, "feed/1", 2, false).await;
         mark_read(&db, ANA, id)
@@ -778,7 +762,7 @@ mod tests {
     /// et le groupe `h` restent non lus.
     #[tokio::test]
     async fn un_groupe_se_marque_jusqua_la_derniere_vue() {
-        let db = db_migree().await;
+        let db = test_db().await;
         let mut ids: Vec<i64> = Vec::new();
         for n in 1..=4_i64 {
             ids.push(notifier(&db, ANA, "g", n, false).await);
@@ -840,7 +824,7 @@ mod tests {
     /// jusqu'à N marque les quatre et ne laisse que la récente non lue.
     #[tokio::test]
     async fn tout_marquer_respecte_la_meme_borne() {
-        let db = db_migree().await;
+        let db = test_db().await;
         for n in 1..=2_i64 {
             notifier(&db, ANA, "g", n, false).await;
         }

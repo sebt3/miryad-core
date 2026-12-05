@@ -205,17 +205,14 @@ mod tests {
     use crate::events::audience::Audience;
     use crate::events::config::EventKinds;
     use crate::events::config::EventsConfig;
-    use crate::migration::Migrator;
     use crate::notifications::error::{NotificationsError, NotificationsFailure};
     use crate::notifications::mute;
+    use crate::test_pg::test_db;
     use sea_orm::ActiveModelTrait as _;
     use sea_orm::ActiveValue::{NotSet, Set};
-    use sea_orm::ConnectOptions;
-    use sea_orm::Database;
     use sea_orm::DatabaseConnection;
     use sea_orm::EntityTrait as _;
     use sea_orm::QueryOrder as _;
-    use sea_orm_migration::MigratorTrait as _;
     use std::sync::Arc;
 
     // ── Banc ─────────────────────────────────────────────────────────────────────────
@@ -225,19 +222,6 @@ mod tests {
     // configuration d'`events` arrive en paramètre des coutures (la cellule `OnceLock` du
     // processus reste vierge) ; les fonctions publiques, elles, lisent la cellule — jamais posée
     // dans ce binaire, c'est la preuve du `005` de délégation.
-
-    /// Base SQLite en mémoire migrée, une seule connexion.
-    async fn db_migree() -> DatabaseConnection {
-        let mut opts = ConnectOptions::new("sqlite::memory:");
-        opts.max_connections(1).min_connections(1);
-        let db = Database::connect(opts)
-            .await
-            .expect("base SQLite mémoire ouverte");
-        Migrator::up(&db, None)
-            .await
-            .expect("les migrations de la crate montent la base de test");
-        db
-    }
 
     /// Règle d'audience factice sans comportement observable ici : seule sa présence compte,
     /// le catalogue ne teste pas l'audience elle-même (patron de ./consumer.rs).
@@ -332,7 +316,7 @@ mod tests {
     /// octets et à caractère de contrôle (quatre `002`) — et la table reste vide.
     #[tokio::test]
     async fn scenario_une_coupure_invalide_n_ecrit_rien() {
-        let db = db_migree().await;
+        let db = test_db().await;
         let config = config_avec_types();
         let rendu = add_mute_with(None, &db, 11, "a.audible", None).await;
         assert_eq!(
@@ -381,7 +365,7 @@ mod tests {
     /// la portée absente est rendue `None`, `list_mutes` les rend par `id` croissant.
     #[tokio::test]
     async fn scenario_couper_deux_fois_ne_cree_qu_une_ligne() {
-        let db = db_migree().await;
+        let db = test_db().await;
         let config = config_avec_types();
         let premiere = add_mute_with(Some(&config), &db, 11, "a.audible", Some("feeds/1"))
             .await
@@ -433,7 +417,7 @@ mod tests {
     /// la ligne de `ben` reste.
     #[tokio::test]
     async fn scenario_chacun_ne_gere_que_ses_coupures() {
-        let db = db_migree().await;
+        let db = test_db().await;
         let config = config_avec_types();
         let coupure = add_mute_with(Some(&config), &db, 12, "a.audible", None)
             .await
@@ -463,7 +447,7 @@ mod tests {
     /// `remove_mute` par son auteur réussit et la ligne a disparu.
     #[tokio::test]
     async fn scenario_une_coupure_d_un_type_disparu_se_retire() {
-        let db = db_migree().await;
+        let db = test_db().await;
         let inseree = mute::ActiveModel {
             id: NotSet,
             user_id: Set(11),
@@ -487,7 +471,7 @@ mod tests {
         let err = rendu.expect_err("la cellule n'est jamais posée dans ce binaire");
         assert_eq!(err, NotificationsError::NotConfigured, "{err}");
         assert_eq!(err.code(), "MRD-NOTIFICATIONS-005");
-        let db = db_migree().await;
+        let db = test_db().await;
         let rendu = add_mute(&db, 11, "a.audible", None).await;
         assert_eq!(
             code_du_rendu(&rendu),

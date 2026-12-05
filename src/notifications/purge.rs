@@ -170,45 +170,19 @@ mod tests {
     use super::NotificationsLimits;
     use super::purge_notifications;
     use super::start_notifications;
-    use crate::migration::Migrator;
     use crate::notifications::entity;
     use crate::notifications::error::NotificationsError;
+    use crate::test_pg::{test_db, test_db_bare};
     use crate::workflow::client::WorkflowConfig;
     use crate::workflow::periodic::PeriodicJob as _;
     use sea_orm::ActiveModelTrait as _;
     use sea_orm::ActiveValue::Set;
-    use sea_orm::ConnectOptions;
-    use sea_orm::Database;
     use sea_orm::DatabaseConnection;
     use sea_orm::DbBackend;
     use sea_orm::EntityTrait as _;
     use sea_orm::MockDatabase;
-    use sea_orm_migration::MigratorTrait as _;
     use std::io::Read as _;
     use std::io::Write as _;
-
-    /// Base SQLite en mémoire migrée, une seule connexion (patron de `./entity.rs` : sinon
-    /// chaque connexion du pool verrait sa propre base mémoire).
-    async fn db_migree() -> DatabaseConnection {
-        let mut opts = ConnectOptions::new("sqlite::memory:");
-        opts.max_connections(1).min_connections(1);
-        let db = Database::connect(opts)
-            .await
-            .expect("base SQLite mémoire ouverte");
-        Migrator::up(&db, None)
-            .await
-            .expect("les migrations de la crate montent la base de test");
-        db
-    }
-
-    /// Base SQLite en mémoire **non migrée** : la table `miryad_notifications` y est absente.
-    async fn db_sans_table() -> DatabaseConnection {
-        let mut opts = ConnectOptions::new("sqlite::memory:");
-        opts.max_connections(1).min_connections(1);
-        Database::connect(opts)
-            .await
-            .expect("base SQLite mémoire ouverte")
-    }
 
     /// Instant fixe de fixture : aucune horloge de test ne filtre dans les assertions.
     fn instant_fixe() -> chrono::DateTime<chrono::Utc> {
@@ -314,7 +288,7 @@ mod tests {
     /// supprime rien de plus.
     #[tokio::test]
     async fn chaque_etat_a_sa_retention() {
-        let db = db_migree().await;
+        let db = test_db().await;
         inserer(&db, 1, il_y_a_jours(31), true).await; // lue de 31 j → supprimée
         inserer(&db, 2, il_y_a_jours(31), false).await; // non lue de 31 j → laissée
         inserer(&db, 3, il_y_a_jours(91), true).await; // lue de 91 j → supprimée
@@ -369,7 +343,7 @@ mod tests {
     /// l'erreur en `error`.
     #[tokio::test]
     async fn un_tick_en_panne_ne_rompt_rien() {
-        let db = db_sans_table().await;
+        let db = test_db_bare().await;
         let job = NotificationsJob::new(db, NotificationsLimits::default())
             .expect("les bornes par défaut sont acceptées");
         let (_garde, traces) = capturer_traces();

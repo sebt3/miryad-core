@@ -53,33 +53,16 @@ impl ActiveModelBehavior for ActiveModel {}
 mod tests {
     use super::ActiveModel;
     use super::Entity;
-    use crate::migration::Migrator;
+    use crate::test_pg::test_db;
     use sea_orm::ActiveModelTrait as _;
     use sea_orm::ActiveValue::{NotSet, Set};
-    use sea_orm::ConnectOptions;
-    use sea_orm::Database;
-    use sea_orm::DatabaseConnection;
     use sea_orm::EntityTrait as _;
-    use sea_orm_migration::MigratorTrait as _;
 
     // ── Banc ─────────────────────────────────────────────────────────────────────────
     //
     // SQLite en mémoire monté par le `Migrator` de la crate (la migration du module
     // `notifications` y est chaînée en fin de liste depuis la case N3). Une seule connexion,
     // comme dans ./migration.rs : sinon chaque connexion du pool verrait sa propre base mémoire.
-
-    /// Base SQLite en mémoire migrée, une seule connexion.
-    async fn db_migree() -> DatabaseConnection {
-        let mut opts = ConnectOptions::new("sqlite::memory:");
-        opts.max_connections(1).min_connections(1);
-        let db = Database::connect(opts)
-            .await
-            .expect("base SQLite mémoire ouverte");
-        Migrator::up(&db, None)
-            .await
-            .expect("les migrations de la crate montent la base de test");
-        db
-    }
 
     /// Instant fixe de fixture : aucune horloge de test ne filtre dans les assertions.
     fn instant_fixe() -> chrono::DateTime<chrono::Utc> {
@@ -93,7 +76,7 @@ mod tests {
     /// l'identique, la charge utile comprise.
     #[tokio::test]
     async fn le_modele_relit_ce_que_la_table_porte() {
-        let db = db_migree().await;
+        let db = test_db().await;
         let inseree = ActiveModel {
             id: NotSet,
             user_id: Set(7),

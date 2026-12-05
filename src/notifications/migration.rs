@@ -179,7 +179,8 @@ impl MigrationTrait for Migration {
 
 #[cfg(test)]
 mod tests {
-    use sea_orm::{ConnectOptions, ConnectionTrait, Database, DatabaseConnection};
+    use crate::test_pg::test_db_bare;
+    use sea_orm::{ConnectionTrait, DatabaseConnection};
     use sea_orm_migration::prelude::*;
 
     /// Nom de la table des notifications (préfixe `miryad_` de `miryad-core#CON-6`), sous sa
@@ -211,15 +212,6 @@ mod tests {
     // vide » : c'est l'hôte contractuel de cette spec, contrairement aux sœurs `events` et
     // `dashboards` dont les Scenario exigent PostgreSQL. Une seule connexion (pattern
     // `tests/matrix_live.rs`) : sinon chaque connexion du pool verrait sa propre base mémoire.
-
-    /// Base SQLite en mémoire vide, une seule connexion.
-    async fn fresh_db() -> DatabaseConnection {
-        let mut opts = ConnectOptions::new("sqlite::memory:");
-        opts.max_connections(1).min_connections(1);
-        Database::connect(opts)
-            .await
-            .expect("base SQLite mémoire ouverte")
-    }
 
     /// Ligne de notification (`Scenario` de l'unicité) : `read_at` est laissé `NULL` (non lue),
     /// `payload` est un JSON vide, l'horodatage est posé par le test — aucun défaut serveur
@@ -274,7 +266,7 @@ mod tests {
     /// sondes de tables et de colonnes, puis deux doublons refusés.
     #[tokio::test]
     async fn up_pose_les_deux_tables_et_leurs_unicites() {
-        let db = fresh_db().await;
+        let db = test_db_bare().await;
         let manager = SchemaManager::new(&db);
         super::Migration
             .up(&manager)
@@ -331,7 +323,7 @@ mod tests {
     /// `up` les repose.
     #[tokio::test]
     async fn down_defait_et_up_se_rejoue() {
-        let db = fresh_db().await;
+        let db = test_db_bare().await;
         let manager = SchemaManager::new(&db);
         super::Migration
             .up(&manager)
