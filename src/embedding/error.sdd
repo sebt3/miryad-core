@@ -41,7 +41,8 @@ Tasks:
       Arbitré le 2026-11-30 par le développeur principal : retoucher le commentaire (case K4).
   [x] Lot correctif C3, case K4 (avec /tooling.sdd) : dans les tests de ./error.rs, le payload `MIRYAD_EMBEDDING_MAX_INPUT_BYTES`, qui imite une variable d'environnement que personne ne lit, devient `batch_size`, un vrai nom de paramètre. Tests seuls, aucun `Scenario` ne change.
     Validé 2026-11-30 (relecture et vérification par le primary, hors de l'implémenteur) : payload `batch_size`, tests seuls ; même batterie que /tooling.sdd.
-  [ ] Purge `#[non_exhaustive]` (amendement 2026-12-05, DSD `miryad-core` `DEC-5`, case P de /miryad-core.sdd) : retirer l'attribut de `EmbeddingError` et `EmbeddingFailure` dans ./error.rs ; retirer, dans la crate et dans `tests/`, les bras `_` que ce retrait rend inutiles (`unreachable_patterns`) ; aucun `Scenario` neuf, aucun code `MRD-*` neuf, comportement inchangé. Rupture listée au CHANGELOG 0.5.0.
+  [x] Purge `#[non_exhaustive]` (amendement 2026-12-05, DSD `miryad-core` `DEC-5`, case P de /miryad-core.sdd) : retirer l'attribut de `EmbeddingError` et `EmbeddingFailure` dans ./error.rs ; retirer, dans la crate et dans `tests/`, les bras `_` que ce retrait rend inutiles (`unreachable_patterns`) ; aucun `Scenario` neuf, aucun code `MRD-*` neuf, comportement inchangé. Rupture listée au CHANGELOG 0.5.0.
+    Validé 2026-12-05 (validator PASS : attribut retiré des dix-huit enums, grep ne rend que `MatrixMessage`/`HostCall`, trois bras `other @ …::Invalid(_)` et deux `_` de `tests/` retirés à comportement constant ; batterie complet/defaut/vanyline + clippy par feature verts, specdd lint 0/0).
 
 Done when:
   Les `Scenario` sont verts sur `embedding` et `--all-features`.

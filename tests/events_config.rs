@@ -172,7 +172,6 @@ fn assert_refus_sans_ecriture(failure: EventsFailure, mrd: &str, db: DatabaseCon
     match failure {
         EventsFailure::Invalid(err) => assert_eq!(err.code(), mrd, "{contexte} : {err}"),
         EventsFailure::Db(err) => panic!("une écriture en base est surprenante : {contexte} : {err}"),
-        _ => panic!("variante inattendue pour {contexte} : {failure}"),
     }
     assert!(
         statements_du_log(db).is_empty(),

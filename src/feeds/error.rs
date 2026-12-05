@@ -10,7 +10,6 @@ use std::fmt;
 /// Erreur interne du module `feeds`. Chaque variante porte un code `MRD-FEEDS-NNN` et un
 /// message fixe, sans URL, adresse, statut HTTP, corps ni valeur d'appelant.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum FeedsError {
     /// `MRD-FEEDS-001` — URL refusée avant toute requête : syntaxe, schéma, identifiants,
     /// longueur.
@@ -92,7 +91,6 @@ fn truncate_message(text: &str) -> String {
 /// Enveloppe des fonctions du module qui touchent la base : un `sea_orm::DbErr` traverse nu,
 /// jamais recodé en `MRD-FEEDS-*`.
 #[derive(Debug)]
-#[non_exhaustive]
 pub enum FeedsFailure {
     /// Rejet exprimable en `MRD-FEEDS-NNN`.
     Invalid(FeedsError),
@@ -193,7 +191,9 @@ mod tests {
                 rendered_db_err,
                 "la variante Db doit porter l'erreur d'origine, non une copie recodée"
             ),
-            other => panic!("un DbErr doit atteindre la variante Db, jamais être recodé : {other}"),
+            other @ FeedsFailure::Invalid(_) => {
+                panic!("un DbErr doit atteindre la variante Db, jamais être recodé : {other}")
+            }
         }
         let rendered = failure.to_string();
         assert_eq!(

@@ -16,7 +16,6 @@ const MAX_MESSAGE_BYTES: usize = 200;
 /// et un message fixe ; les champs chargés d'un identifiant de widget sont les seules données
 /// variables, jamais une `config`, un `script`, une valeur ou une URL.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum DashboardsError {
     /// `MRD-DASHBOARDS-001` — plus de widgets que le maximum autorisé dans une définition.
     TooManyWidgets,
@@ -225,7 +224,6 @@ fn truncate_message(text: &str) -> String {
 /// Enveloppe des fonctions du module qui touchent la base : un `sea_orm::DbErr` traverse nu,
 /// jamais recodé en `MRD-DASHBOARDS-*`.
 #[derive(Debug)]
-#[non_exhaustive]
 pub enum DashboardsFailure {
     /// Rejet exprimable en `MRD-DASHBOARDS-NNN`.
     Invalid(DashboardsError),

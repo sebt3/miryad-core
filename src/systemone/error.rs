@@ -8,7 +8,6 @@ use thiserror::Error;
 /// `reqwest::Error` embarqué interdit `Clone` et `PartialEq` : le type ne dérive que `Debug`
 /// et `Error`. Pas de `From<reqwest::Error>` : le client choisit explicitement la variante.
 #[derive(Debug, Error)]
-#[non_exhaustive]
 pub enum SystemOneError {
     /// `MRD-SYSTEMONE-001` — `Config` : `base_url`, `timeout_secs` ou schéma refusés à la
     /// construction du client.

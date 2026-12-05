@@ -35,7 +35,8 @@ Tasks:
           anglais minimal aligné sur `../dashboards/error.rs` (`unknown event kind {kind}`,
           `events are not configured`, …). Options : français, ou wording figé dans la spec.
           Recommandation : garder l'anglais minimal.
-  [ ] Purge `#[non_exhaustive]` (amendement 2026-12-05, DSD `miryad-core` `DEC-5`, case P de /miryad-core.sdd) : retirer l'attribut de `EventsError` et `EventsFailure` dans ./error.rs ; retirer, dans la crate et dans `tests/`, les bras `_` que ce retrait rend inutiles (`unreachable_patterns`) ; aucun `Scenario` neuf, aucun code `MRD-*` neuf, comportement inchangé. Rupture listée au CHANGELOG 0.5.0.
+  [x] Purge `#[non_exhaustive]` (amendement 2026-12-05, DSD `miryad-core` `DEC-5`, case P de /miryad-core.sdd) : retirer l'attribut de `EventsError` et `EventsFailure` dans ./error.rs ; retirer, dans la crate et dans `tests/`, les bras `_` que ce retrait rend inutiles (`unreachable_patterns`) ; aucun `Scenario` neuf, aucun code `MRD-*` neuf, comportement inchangé. Rupture listée au CHANGELOG 0.5.0.
+    Validé 2026-12-05 (validator PASS : attribut retiré des dix-huit enums, grep ne rend que `MatrixMessage`/`HostCall`, trois bras `other @ …::Invalid(_)` et deux `_` de `tests/` retirés à comportement constant ; batterie complet/defaut/vanyline + clippy par feature verts, specdd lint 0/0).
 
 Done when:
   Les `Scenario` sont verts sur `events` et `--all-features` ; la spec est relue et approuvée avant ./error.rs.

@@ -22,7 +22,7 @@ References:
     vise que les @MiryadResource (un outil applicatif en est exempté, `dsd/miryad-core/mcp.md` `DEC-1`)
   /dsd/miryad-core/mcp.md — `FR-6` à `FR-10`, `DEC-1` à `DEC-4`, `OI-2`, `OI-3`
   ./registry.sdd — @McpToolRegistry::register_tool (assertions d'enregistrement, table des outils) ; ./handler.sdd — liste et dispatch ;
-    ./error.sdd — @McpError (`#[non_exhaustive]` depuis cette même tâche, `DEC-4`)
+    ./error.sdd — @McpError (`#[non_exhaustive]` posé par cette même tâche, `DEC-4`, puis retiré le 2026-12-05, `miryad-core` `DEC-5`)
   /src/rbac.sdd — nouvelle fonction `policy_verdict` (voir `Tasks`) ; /src/users.rs — @resolve_user
   jsonschema `0.60.2` — `Validator`, `validator_for`/`options().build`, `iter_errors` — présent dans le graphe sous `lymaille` ;
     à relire en source à l'implémentation (features, API de construction, message d'erreur)

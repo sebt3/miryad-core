@@ -63,7 +63,6 @@ impl fmt::Debug for Embedding {
 /// L'erreur du port d'embedding (`./provider.sdd`, `Exposes`) : deux variantes, un `Display`
 /// fixe, aucun champ — ni adresse, ni clé, ni texte.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum ProviderError {
     /// Panne passagère ou réponse inexploitable : le lot entier sera retenté
     /// (`./provider.sdd`, `Exposes`).

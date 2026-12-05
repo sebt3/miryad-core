@@ -14,7 +14,6 @@ const MAX_MESSAGE_BYTES: usize = 200;
 /// message fixe ; seul le nom de type fourni par l'appelant (`UnknownKind`) peut apparaître
 /// dans le message, jamais une charge utile ni une portée.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum EventsError {
     /// `MRD-EVENTS-001` — type d'événement inconnu ; `kind` est le nom fourni par l'appelant.
     UnknownKind {
@@ -104,7 +103,6 @@ fn truncate_message(text: &str) -> String {
 /// Enveloppe des fonctions du module qui touchent la base : un `sea_orm::DbErr` traverse nu,
 /// jamais recodé en `MRD-EVENTS-*`.
 #[derive(Debug)]
-#[non_exhaustive]
 pub enum EventsFailure {
     /// Rejet exprimable en `MRD-EVENTS-NNN`.
     Invalid(EventsError),

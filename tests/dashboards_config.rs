@@ -846,7 +846,6 @@ fn assert_echec_invalid(echec: DashboardsFailure, mrd: &str, contexte: &str) {
     match echec {
         DashboardsFailure::Invalid(err) => assert_eq!(err.code(), mrd, "{contexte} : {err}"),
         DashboardsFailure::Db(err) => panic!("une écriture en base est surprenante : {contexte} : {err}"),
-        _ => panic!("variante inattendue pour {contexte} : {echec}"),
     }
 }
 

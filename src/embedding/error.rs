@@ -11,7 +11,6 @@ use std::fmt;
 /// message fixe, sans texte vectorisé, requête de recherche, URL de fournisseur ni valeur
 /// d'appelant.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum EmbeddingError {
     /// `MRD-EMBEDDING-001` — déclaration de ressource, nom de table ou de colonne invalide,
     /// table enregistrée deux fois ou non enregistrée. Porte le **nom** de la règle ou de la
@@ -92,7 +91,6 @@ fn truncate_message(text: &str) -> String {
 /// Enveloppe des fonctions du module qui touchent la base : un `sea_orm::DbErr` traverse nu,
 /// jamais recodé en `MRD-EMBEDDING-*`.
 #[derive(Debug)]
-#[non_exhaustive]
 pub enum EmbeddingFailure {
     /// Rejet exprimable en `MRD-EMBEDDING-NNN`.
     Invalid(EmbeddingError),
@@ -202,7 +200,9 @@ mod tests {
                 rendered_db_err,
                 "la variante Db doit porter l'erreur d'origine, non une copie recodée"
             ),
-            other => panic!("un DbErr doit atteindre la variante Db, jamais être recodé : {other}"),
+            other @ EmbeddingFailure::Invalid(_) => {
+                panic!("un DbErr doit atteindre la variante Db, jamais être recodé : {other}")
+            }
         }
         let rendered = failure.to_string();
         assert_eq!(

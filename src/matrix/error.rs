@@ -5,7 +5,6 @@ use crate::matrix::store::StoreError;
 /// Erreur du client Matrix. Chaque variante porte un code `MRD-MATRIX-NNN` ; aucune ne contient
 /// de jeton, de passphrase ni de contenu de message.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum MatrixError {
     /// Configuration invalide.
     #[error("MRD-MATRIX-001: invalid configuration: {0}")]

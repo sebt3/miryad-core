@@ -17,7 +17,6 @@ const MAX_MESSAGE_BYTES: usize = 200;
 /// message fixe ; seul le nom statique d'un champ immuable (`ImmutableField`) peut apparaître
 /// dans le message, jamais une variable de run ni une charge utile.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum TriggersError {
     /// `MRD-TRIGGERS-001` — source invalide : `source_kind` hors {`schedule`, `event`},
     /// champs d'une source sur l'autre, ou `vars` hors contrat (`./model.sdd`).
@@ -124,7 +123,6 @@ fn truncate_message(text: &str) -> String {
 /// Enveloppe des fonctions du module qui touchent la base : un `sea_orm::DbErr` traverse nu,
 /// jamais recodé en `MRD-TRIGGERS-*`.
 #[derive(Debug)]
-#[non_exhaustive]
 pub enum TriggersFailure {
     /// Rejet exprimable en `MRD-TRIGGERS-NNN`.
     Invalid(TriggersError),

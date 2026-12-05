@@ -4,7 +4,6 @@
 /// aucune ne contient de secret, de contenu de session ni de prompt : les causes sont
 /// transportées en `String` déjà expurgées, jamais un `DbErr` ni un type de `lymaille`.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum LymailleError {
     /// Le `subject` de la session OIDC n'a aucun compte local : refus explicite, jamais un
     /// principal vide (DSD `DEC-3`).

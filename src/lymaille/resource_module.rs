@@ -187,7 +187,7 @@ impl From<EmbeddingFailure> for Failure {
             EmbeddingFailure::Db(err) => Self::log(err),
             EmbeddingFailure::Invalid(EmbeddingError::Forbidden) => Self::Forbidden,
             EmbeddingFailure::Invalid(EmbeddingError::InvalidQuery(_)) => Self::InvalidArguments,
-            other => Self::log(other),
+            other @ EmbeddingFailure::Invalid(_) => Self::log(other),
         }
     }
 }

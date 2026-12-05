@@ -13,7 +13,6 @@ const MAX_MESSAGE_BYTES: usize = 200;
 /// Erreur interne du module `notifications`. Chaque variante porte un code
 /// `MRD-NOTIFICATIONS-NNN` et un message fixe, sans valeur d'appelant ni charge utile.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum NotificationsError {
     /// `MRD-NOTIFICATIONS-001` — type non déclaré ou sans règle d'audience.
     UnknownKind,
@@ -83,7 +82,6 @@ fn truncate_message(text: &str) -> String {
 /// Enveloppe des fonctions du module qui touchent la base : un `sea_orm::DbErr` traverse nu,
 /// jamais recodé en `MRD-NOTIFICATIONS-*`.
 #[derive(Debug)]
-#[non_exhaustive]
 pub enum NotificationsFailure {
     /// Rejet exprimable en `MRD-NOTIFICATIONS-NNN`.
     Invalid(NotificationsError),

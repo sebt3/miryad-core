@@ -5,7 +5,6 @@ use sea_orm::DbErr;
 
 /// Erreur du store de chiffrement `SeaORM`.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum StoreError {
     /// Échec de la base de données (traverse nu, non recodé).
     #[error("MRD-MXSTORE-001: database error: {0}")]
