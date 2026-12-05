@@ -15,6 +15,14 @@
 //! possible (le parallélisme réel de `SKIP LOCKED` exige la base) : il est `#[ignore]`, comme
 //! les scénarios PostgreSQL de `./emit.sdd`, et documenté ci-dessous.
 //!
+//! Un seul runtime par scénario (case W6b, `OI-2` du Domain, arbitrée le 2026-12-05) : le corps
+//! de chaque scénario — voie `MockDatabase` comprise — s'exécute **entier** dans un unique runtime
+//! tokio (`block` / `block_multi`), dans lequel le pool PostgreSQL du complément est créé ; aucun
+//! pool ne traverse deux runtimes. Le helper historique `block()` (un runtime neuf par appel)
+//! faisait échouer parfois `scenario_la_purge_respecte_la_retention_et_la_remise_a_tous` sous PostgreSQL
+//! (« Tokio context … being shutdown ») : le pool sqlx, créé dans un runtime déjà terminé, était
+//! réutilisé depuis les runtimes suivants.
+//!
 //! Preuves par journal d'énoncés (leçon du cycle, consignée dans la spec) : la remise est
 //! conditionnelle — un événement sans ligne de remise pour le consommateur, prouvé par le
 //! `NOT EXISTS` dans le `SELECT` — et n'est jamais reprise deux fois : un second cycle ne
@@ -330,7 +338,9 @@ fn assert_fils_vert(output: &Output, quoi: &str) {
 }
 
 /// Exécute le corps dans un runtime courant dédié (fonctions de scénario synchrones, séquence
-/// du processus fils).
+/// du processus fils). Case W6b : chaque scénario appelle ce helper **une seule fois**, pour son
+/// corps entier — le pool PostgreSQL du complément y est créé et n'est jamais traversé par un
+/// autre runtime (un pool partagé entre runtimes fait échouer parfois la purge sous PostgreSQL).
 fn block<T>(future: impl std::future::Future<Output = T>) -> T {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -339,6 +349,9 @@ fn block<T>(future: impl std::future::Future<Output = T>) -> T {
         .block_on(future)
 }
 
+/// Idem `block`, en multi-thread : le scénario des deux répliques y exécute son corps **entier**
+/// (case W6b) — le pool PostgreSQL y est créé dans ce même runtime, puis le `tokio::join!` des
+/// deux cycles, les compteurs et la fermeture.
 fn block_multi<T>(future: impl std::future::Future<Output = T>) -> T {
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -388,243 +401,225 @@ fn scrub_url(texte: &str, url: &str) -> String {
 /// l'index de due `ix_miryad_event_deliveries_due` (`consumer`, `state`, `next_attempt_at`) sur
 /// `miryad_event_deliveries`, déjà à six colonnes (`state`/`attempts`/`next_attempt_at`/
 /// `settled_at`, clé primaire composite) depuis le même amendement.
-fn pg_schema_neuf(url: &str) -> DatabaseConnection {
-    block(async {
-        let amorçage = sea_orm::Database::connect(url).await.unwrap_or_else(|err| {
+async fn pg_schema_neuf(url: &str) -> DatabaseConnection {
+    let amorçage = sea_orm::Database::connect(url).await.unwrap_or_else(|err| {
+        panic!(
+            "connexion PostgreSQL impossible : {}",
+            scrub_url(&err.to_string(), url)
+        )
+    });
+    let maintenant = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |duree| duree.as_secs());
+    let schema = format!("t_{maintenant:010}_{:08x}", rand::random::<u32>());
+    amorçage
+        .execute_unprepared(&format!("CREATE SCHEMA \"{schema}\""))
+        .await
+        .unwrap_or_else(|err| {
             panic!(
-                "connexion PostgreSQL impossible : {}",
+                "création du schéma de test impossible : {}",
                 scrub_url(&err.to_string(), url)
             )
         });
-        let maintenant = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |duree| duree.as_secs());
-        let schema = format!("t_{maintenant:010}_{:08x}", rand::random::<u32>());
-        amorçage
-            .execute_unprepared(&format!("CREATE SCHEMA \"{schema}\""))
-            .await
-            .unwrap_or_else(|err| {
-                panic!(
-                    "création du schéma de test impossible : {}",
-                    scrub_url(&err.to_string(), url)
-                )
-            });
-        amorçage.close().await.expect("fermeture de l'amorçage");
-        let mut opts = sea_orm::ConnectOptions::new(url.to_string());
-        opts.set_schema_search_path(schema);
-        let db = sea_orm::Database::connect(opts).await.unwrap_or_else(|err| {
-            panic!(
-                "pool sur le schéma de test impossible : {}",
-                scrub_url(&err.to_string(), url)
-            )
-        });
-        db.execute_unprepared(
-            "CREATE TABLE \"miryad_events\" (\"id\" bigserial NOT NULL, \
+    amorçage.close().await.expect("fermeture de l'amorçage");
+    let mut opts = sea_orm::ConnectOptions::new(url.to_string());
+    opts.set_schema_search_path(schema);
+    let db = sea_orm::Database::connect(opts).await.unwrap_or_else(|err| {
+        panic!(
+            "pool sur le schéma de test impossible : {}",
+            scrub_url(&err.to_string(), url)
+        )
+    });
+    db.execute_unprepared(
+        "CREATE TABLE \"miryad_events\" (\"id\" bigserial NOT NULL, \
              \"kind\" varchar(128) NOT NULL, \"scope\" varchar(255) NOT NULL, \
              \"payload\" json NOT NULL, \"created_at\" timestamp with time zone NOT NULL, \
              \"dedup_key\" varchar(255) NULL, \
              PRIMARY KEY (\"id\"))",
-        )
-        .await
-        .expect("le miroir du DDL de ./migration.sdd se pose (miryad_events)");
-        db.execute_unprepared(
-            "CREATE INDEX \"ix_miryad_events_created_at\" ON \"miryad_events\" (\"created_at\")",
-        )
-        .await
-        .expect("l'index de created_at se pose");
-        db.execute_unprepared(
-            "CREATE UNIQUE INDEX \"uq_miryad_events_dedup_key\" ON \"miryad_events\" (\"dedup_key\")",
-        )
-        .await
-        .expect("l'index unique de dedup_key se pose");
-        db.execute_unprepared(
-            "CREATE TABLE \"miryad_event_deliveries\" (\"event_id\" bigint NOT NULL, \
+    )
+    .await
+    .expect("le miroir du DDL de ./migration.sdd se pose (miryad_events)");
+    db.execute_unprepared(
+        "CREATE INDEX \"ix_miryad_events_created_at\" ON \"miryad_events\" (\"created_at\")",
+    )
+    .await
+    .expect("l'index de created_at se pose");
+    db.execute_unprepared(
+        "CREATE UNIQUE INDEX \"uq_miryad_events_dedup_key\" ON \"miryad_events\" (\"dedup_key\")",
+    )
+    .await
+    .expect("l'index unique de dedup_key se pose");
+    db.execute_unprepared(
+        "CREATE TABLE \"miryad_event_deliveries\" (\"event_id\" bigint NOT NULL, \
              \"consumer\" varchar(64) NOT NULL, \
              \"state\" varchar(16) NOT NULL, \
              \"attempts\" integer NOT NULL, \
              \"next_attempt_at\" timestamp with time zone NOT NULL, \
              \"settled_at\" timestamp with time zone NULL, \
              PRIMARY KEY (\"event_id\", \"consumer\"))",
-        )
-        .await
-        .expect("le miroir du DDL de ./migration.sdd se pose (miryad_event_deliveries)");
-        db.execute_unprepared(
-            "CREATE INDEX \"ix_miryad_event_deliveries_due\" ON \"miryad_event_deliveries\" \
+    )
+    .await
+    .expect("le miroir du DDL de ./migration.sdd se pose (miryad_event_deliveries)");
+    db.execute_unprepared(
+        "CREATE INDEX \"ix_miryad_event_deliveries_due\" ON \"miryad_event_deliveries\" \
              (\"consumer\", \"state\", \"next_attempt_at\")",
-        )
-        .await
-        .expect("l'index de due des remises se pose");
-        db
-    })
+    )
+    .await
+    .expect("l'index de due des remises se pose");
+    db
 }
 
 /// Insère `n` événements récents, rend leurs `id` dans l'ordre.
-fn inserer_evenements(db: &DatabaseConnection, n: i64) -> Vec<i64> {
-    block(async {
-        let mut ids = Vec::new();
-        for i in 1..=n {
-            db.execute_unprepared(&format!(
-                "INSERT INTO \"miryad_events\" (\"kind\", \"scope\", \"payload\", \"created_at\") \
+async fn inserer_evenements(db: &DatabaseConnection, n: i64) -> Vec<i64> {
+    let mut ids = Vec::new();
+    for i in 1..=n {
+        db.execute_unprepared(&format!(
+            "INSERT INTO \"miryad_events\" (\"kind\", \"scope\", \"payload\", \"created_at\") \
                  VALUES ('feeds.entry.created', 'feed/{i}', '{{}}', now())"
-            ))
-            .await
-            .expect("l'insertion d'événement de fixture réussit");
-        }
-        let lignes = db
-            .query_all_raw(sea_orm::Statement::from_string(
-                db.get_database_backend(),
-                "SELECT \"id\" FROM \"miryad_events\" ORDER BY \"id\"".to_string(),
-            ))
-            .await
-            .expect("la lecture des identifiants réussit");
-        for ligne in &lignes {
-            ids.push(ligne.try_get::<i64>("", "id").expect("id est un entier"));
-        }
-        ids
-    })
+        ))
+        .await
+        .expect("l'insertion d'événement de fixture réussit");
+    }
+    let lignes = db
+        .query_all_raw(sea_orm::Statement::from_string(
+            db.get_database_backend(),
+            "SELECT \"id\" FROM \"miryad_events\" ORDER BY \"id\"".to_string(),
+        ))
+        .await
+        .expect("la lecture des identifiants réussit");
+    for ligne in &lignes {
+        ids.push(ligne.try_get::<i64>("", "id").expect("id est un entier"));
+    }
+    ids
 }
 
 /// Insère un événement horodaté `secondes` dans le passé, rend son `id`.
-fn inserer_evenement_ancien(db: &DatabaseConnection, secondes: i64) -> i64 {
-    block(async {
-        db.execute_unprepared(&format!(
-            "INSERT INTO \"miryad_events\" (\"kind\", \"scope\", \"payload\", \"created_at\") \
+async fn inserer_evenement_ancien(db: &DatabaseConnection, secondes: i64) -> i64 {
+    db.execute_unprepared(&format!(
+        "INSERT INTO \"miryad_events\" (\"kind\", \"scope\", \"payload\", \"created_at\") \
              VALUES ('feeds.entry.created', 'feed/ancien', '{{}}', \
              now() - interval '{secondes} seconds') RETURNING \"id\""
+    ))
+    .await
+    .expect("l'insertion de l'événement ancien réussit");
+    let lignes = db
+        .query_all_raw(sea_orm::Statement::from_string(
+            db.get_database_backend(),
+            "SELECT \"id\" FROM \"miryad_events\" ORDER BY \"id\" DESC LIMIT 1".to_string(),
         ))
         .await
-        .expect("l'insertion de l'événement ancien réussit");
-        let lignes = db
-            .query_all_raw(sea_orm::Statement::from_string(
-                db.get_database_backend(),
-                "SELECT \"id\" FROM \"miryad_events\" ORDER BY \"id\" DESC LIMIT 1".to_string(),
-            ))
-            .await
-            .expect("la lecture de l'identifiant réussit");
-        match lignes.first() {
-            Some(ligne) => ligne.try_get::<i64>("", "id").expect("id est un entier"),
-            None => panic!("l'événement inséré est présent"),
-        }
-    })
+        .expect("la lecture de l'identifiant réussit");
+    match lignes.first() {
+        Some(ligne) => ligne.try_get::<i64>("", "id").expect("id est un entier"),
+        None => panic!("l'événement inséré est présent"),
+    }
 }
 
 /// Insère une ligne de remise `delivered` de fixture (PG).
-fn inserer_remise(db: &DatabaseConnection, id: i64, consommateur: &str) {
-    inserer_remise_etat(db, id, consommateur, "delivered");
+async fn inserer_remise(db: &DatabaseConnection, id: i64, consommateur: &str) {
+    inserer_remise_etat(db, id, consommateur, "delivered").await;
 }
 
 /// Insère une ligne de remise de fixture à l'état donné, `settled_at` posé si soldée (PG).
-fn inserer_remise_etat(db: &DatabaseConnection, id: i64, consommateur: &str, etat: &str) {
+async fn inserer_remise_etat(db: &DatabaseConnection, id: i64, consommateur: &str, etat: &str) {
     let solde = matches!(etat, "delivered" | "abandoned");
     let settled = if solde { "now()" } else { "NULL" };
     let attempts = if etat == "abandoned" { "2" } else { "1" };
-    block(async {
-        db.execute_unprepared(&format!(
-            "INSERT INTO \"miryad_event_deliveries\" \
+    db.execute_unprepared(&format!(
+        "INSERT INTO \"miryad_event_deliveries\" \
              (\"event_id\", \"consumer\", \"state\", \"attempts\", \"next_attempt_at\", \"settled_at\") \
              VALUES ({id}, '{consommateur}', '{etat}', {attempts}, now(), {settled})"
-        ))
-        .await
-        .expect("l'insertion de la ligne de remise de fixture réussit");
-    });
+    ))
+    .await
+    .expect("l'insertion de la ligne de remise de fixture réussit");
 }
 
-fn compter_remises(db: &DatabaseConnection, consommateur: &str) -> i64 {
-    block(async {
-        let lignes = db
-            .query_all_raw(sea_orm::Statement::from_string(
-                db.get_database_backend(),
-                format!(
-                    "SELECT COUNT(*) AS n FROM \"miryad_event_deliveries\" WHERE \"consumer\" = '{consommateur}'"
-                ),
-            ))
-            .await
-            .expect("le comptage des remises réussit");
-        match lignes.first() {
-            Some(ligne) => ligne.try_get::<i64>("", "n").expect("COUNT rend un entier"),
-            None => panic!("COUNT rend exactement une ligne"),
-        }
-    })
+async fn compter_remises(db: &DatabaseConnection, consommateur: &str) -> i64 {
+    let lignes = db
+        .query_all_raw(sea_orm::Statement::from_string(
+            db.get_database_backend(),
+            format!(
+                "SELECT COUNT(*) AS n FROM \"miryad_event_deliveries\" WHERE \"consumer\" = '{consommateur}'"
+            ),
+        ))
+        .await
+        .expect("le comptage des remises réussit");
+    match lignes.first() {
+        Some(ligne) => ligne.try_get::<i64>("", "n").expect("COUNT rend un entier"),
+        None => panic!("COUNT rend exactement une ligne"),
+    }
 }
 
 /// L'état et le nombre d'essais de la ligne (`id`, `consommateur`) (PG).
-fn ligne_de(db: &DatabaseConnection, id: i64, consommateur: &str) -> (String, i32) {
-    block(async {
-        let lignes = db
-            .query_all_raw(sea_orm::Statement::from_string(
-                db.get_database_backend(),
-                format!(
-                    "SELECT \"state\", \"attempts\" FROM \"miryad_event_deliveries\" \
+async fn ligne_de(db: &DatabaseConnection, id: i64, consommateur: &str) -> (String, i32) {
+    let lignes = db
+        .query_all_raw(sea_orm::Statement::from_string(
+            db.get_database_backend(),
+            format!(
+                "SELECT \"state\", \"attempts\" FROM \"miryad_event_deliveries\" \
                      WHERE \"event_id\" = {id} AND \"consumer\" = '{consommateur}'"
-                ),
-            ))
-            .await
-            .expect("la lecture de la ligne de remise réussit");
-        match lignes.first() {
-            Some(ligne) => (
-                ligne
-                    .try_get::<String>("", "state")
-                    .expect("state est une chaîne"),
-                ligne
-                    .try_get::<i32>("", "attempts")
-                    .expect("attempts est un entier"),
             ),
-            None => panic!("la ligne de remise demandée est présente"),
-        }
-    })
+        ))
+        .await
+        .expect("la lecture de la ligne de remise réussit");
+    match lignes.first() {
+        Some(ligne) => (
+            ligne
+                .try_get::<String>("", "state")
+                .expect("state est une chaîne"),
+            ligne
+                .try_get::<i32>("", "attempts")
+                .expect("attempts est un entier"),
+        ),
+        None => panic!("la ligne de remise demandée est présente"),
+    }
 }
 
 /// Comptage des lignes d'un consommateur par état (PG).
-fn compter_remises_etat(db: &DatabaseConnection, consommateur: &str, etat: &str) -> i64 {
-    block(async {
-        let lignes = db
-            .query_all_raw(sea_orm::Statement::from_string(
-                db.get_database_backend(),
-                format!(
-                    "SELECT COUNT(*) AS n FROM \"miryad_event_deliveries\" \
+async fn compter_remises_etat(db: &DatabaseConnection, consommateur: &str, etat: &str) -> i64 {
+    let lignes = db
+        .query_all_raw(sea_orm::Statement::from_string(
+            db.get_database_backend(),
+            format!(
+                "SELECT COUNT(*) AS n FROM \"miryad_event_deliveries\" \
                      WHERE \"consumer\" = '{consommateur}' AND \"state\" = '{etat}'"
-                ),
-            ))
-            .await
-            .expect("le comptage des remises par état réussit");
-        match lignes.first() {
-            Some(ligne) => ligne.try_get::<i64>("", "n").expect("COUNT rend un entier"),
-            None => panic!("COUNT rend exactement une ligne"),
-        }
-    })
+            ),
+        ))
+        .await
+        .expect("le comptage des remises par état réussit");
+    match lignes.first() {
+        Some(ligne) => ligne.try_get::<i64>("", "n").expect("COUNT rend un entier"),
+        None => panic!("COUNT rend exactement une ligne"),
+    }
 }
 
-fn compter_evenements(db: &DatabaseConnection) -> i64 {
-    block(async {
-        let lignes = db
-            .query_all_raw(sea_orm::Statement::from_string(
-                db.get_database_backend(),
-                "SELECT COUNT(*) AS n FROM \"miryad_events\"".to_string(),
-            ))
-            .await
-            .expect("le comptage des événements réussit");
-        match lignes.first() {
-            Some(ligne) => ligne.try_get::<i64>("", "n").expect("COUNT rend un entier"),
-            None => panic!("COUNT rend exactement une ligne"),
-        }
-    })
+async fn compter_evenements(db: &DatabaseConnection) -> i64 {
+    let lignes = db
+        .query_all_raw(sea_orm::Statement::from_string(
+            db.get_database_backend(),
+            "SELECT COUNT(*) AS n FROM \"miryad_events\"".to_string(),
+        ))
+        .await
+        .expect("le comptage des événements réussit");
+    match lignes.first() {
+        Some(ligne) => ligne.try_get::<i64>("", "n").expect("COUNT rend un entier"),
+        None => panic!("COUNT rend exactement une ligne"),
+    }
 }
 
 /// Nombre de lignes de remise attachées à un événement donné (PG).
-fn compter_remises_dun(db: &DatabaseConnection, id: i64) -> i64 {
-    block(async {
-        let lignes = db
-            .query_all_raw(sea_orm::Statement::from_string(
-                db.get_database_backend(),
-                format!("SELECT COUNT(*) AS n FROM \"miryad_event_deliveries\" WHERE \"event_id\" = {id}"),
-            ))
-            .await
-            .expect("le comptage des remises d'un événement réussit");
-        match lignes.first() {
-            Some(ligne) => ligne.try_get::<i64>("", "n").expect("COUNT rend un entier"),
-            None => panic!("COUNT rend exactement une ligne"),
-        }
-    })
+async fn compter_remises_dun(db: &DatabaseConnection, id: i64) -> i64 {
+    let lignes = db
+        .query_all_raw(sea_orm::Statement::from_string(
+            db.get_database_backend(),
+            format!("SELECT COUNT(*) AS n FROM \"miryad_event_deliveries\" WHERE \"event_id\" = {id}"),
+        ))
+        .await
+        .expect("le comptage des remises d'un événement réussit");
+    match lignes.first() {
+        Some(ligne) => ligne.try_get::<i64>("", "n").expect("COUNT rend un entier"),
+        None => panic!("COUNT rend exactement une ligne"),
+    }
 }
 
 /// Complément PostgreSQL d'un scénario : trace `stderr` explicite quand `MIRYAD_TEST_PG_URL`
@@ -643,84 +638,28 @@ fn saut_pg(scenario: &str) {
 const MODE_REMISE: &str = "chaque_evenement_remis_une_fois";
 
 fn corps_remise_une_fois() {
-    let a = Conso::nouvelle("a", Comportement::Reussite);
-    let b = Conso::nouvelle("b", Comportement::Reussite);
-    poser_cellule(vec![
-        Arc::clone(&a) as Arc<dyn EventConsumer>,
-        Arc::clone(&b) as Arc<dyn EventConsumer>,
-    ]);
-    let db = MockDatabase::new(DbBackend::Postgres)
-        // consommateur a : sélection (1) [e1..3], trois lignes insérées, sélection (2) vide.
-        .append_query_results([[ev(1), ev(2), ev(3)]])
-        .append_query_results([[liv(1, "a")], [liv(2, "a")], [liv(3, "a")]])
-        .append_query_results([vide_ev()])
-        // consommateur b : idem.
-        .append_query_results([[ev(1), ev(2), ev(3)]])
-        .append_query_results([[liv(1, "b")], [liv(2, "b")], [liv(3, "b")]])
-        .append_query_results([vide_ev()])
-        // purge : candidats vides.
-        .append_query_results([vide_ev()])
-        .into_connection();
-    let rapport = block(dispatch_once(&db)).expect("la remise doit réussir");
-    assert_eq!(
-        rapport,
-        DispatchReport {
-            delivered: 6,
-            failed: 0,
-            deferred: 0,
-            abandoned: 0,
-            purged: 0,
-        },
-        "`delivered` vaut 6 (trois événements × deux consommateurs)"
-    );
-    assert_eq!(a.recus(), vec![1, 2, 3], "a reçoit les trois dans l'ordre des id");
-    assert_eq!(b.recus(), vec![1, 2, 3], "b reçoit les trois dans l'ordre des id");
-    let statements = statements_du_log(db);
-    assert_eq!(
-        compte_contenant(&statements, "NOT EXISTS"),
-        2,
-        "deux sélections (1) — une par consommateur — sans ligne de remise : {statements:?}"
-    );
-    assert_eq!(
-        statements
-            .iter()
-            .filter(|s| { s.starts_with("SELECT") && s.contains("FOR UPDATE") && s.contains("SKIP LOCKED") })
-            .count(),
-        4,
-        "les deux sélections par consommateur verrouillent `FOR UPDATE SKIP LOCKED` : {statements:?}"
-    );
-    assert_eq!(
-        compte_contenant(&statements, "INSERT INTO \"miryad_event_deliveries\""),
-        6,
-        "six lignes de remise écrites : {statements:?}"
-    );
-    for nom in ["'a'", "'b'"] {
-        assert_eq!(
-            statements
-                .iter()
-                .filter(|s| s.starts_with("INSERT INTO \"miryad_event_deliveries\"")
-                    && s.contains(&format!(", {nom},")))
-                .count(),
-            3,
-            "trois lignes de remise pour le consommateur {nom}"
-        );
-    }
-    assert_eq!(
-        compte_contenant(&statements, "DELETE FROM"),
-        0,
-        "aucun événement remis récemment n'est purgé : {statements:?}"
-    );
-    if let Some(url) = pg_url() {
-        let db = pg_schema_neuf(&url);
-        inserer_evenements(&db, 3);
-        // Lot 3, case C6 : le complément PG tourne dans le même fils que la voie MockDatabase,
-        // qui a déjà alimenté `recus` (ids 1, 2, 3). Remise à zéro avant le cycle PG — le
-        // schéma neuf rebascule les ids à 1..3, la phase PG doit être muette sur MockDatabase.
-        // (Jusqu'ici le complément échouait plus tôt sur le miroir sans `dedup_key` ; jamais
-        // joué, ce compteur partagé n'avait jamais été constaté.)
-        *a.recus.lock().expect("test mutex is not poisoned") = Vec::new();
-        *b.recus.lock().expect("test mutex is not poisoned") = Vec::new();
-        let rapport = block(dispatch_once(&db)).expect("la remise PostgreSQL doit réussir");
+    // Case W6b : le corps s'exécute entier dans un seul runtime — le pool PostgreSQL du
+    // complément y est créé, aucun pool ne traverse deux runtimes.
+    block(async {
+        let a = Conso::nouvelle("a", Comportement::Reussite);
+        let b = Conso::nouvelle("b", Comportement::Reussite);
+        poser_cellule(vec![
+            Arc::clone(&a) as Arc<dyn EventConsumer>,
+            Arc::clone(&b) as Arc<dyn EventConsumer>,
+        ]);
+        let db = MockDatabase::new(DbBackend::Postgres)
+            // consommateur a : sélection (1) [e1..3], trois lignes insérées, sélection (2) vide.
+            .append_query_results([[ev(1), ev(2), ev(3)]])
+            .append_query_results([[liv(1, "a")], [liv(2, "a")], [liv(3, "a")]])
+            .append_query_results([vide_ev()])
+            // consommateur b : idem.
+            .append_query_results([[ev(1), ev(2), ev(3)]])
+            .append_query_results([[liv(1, "b")], [liv(2, "b")], [liv(3, "b")]])
+            .append_query_results([vide_ev()])
+            // purge : candidats vides.
+            .append_query_results([vide_ev()])
+            .into_connection();
+        let rapport = dispatch_once(&db).await.expect("la remise doit réussir");
         assert_eq!(
             rapport,
             DispatchReport {
@@ -730,16 +669,80 @@ fn corps_remise_une_fois() {
                 abandoned: 0,
                 purged: 0,
             },
-            "PostgreSQL réel : six remises, rien de purgé"
+            "`delivered` vaut 6 (trois événements × deux consommateurs)"
         );
-        assert_eq!(a.recus(), vec![1, 2, 3]);
-        assert_eq!(b.recus(), vec![1, 2, 3]);
-        assert_eq!(compter_remises(&db, "a"), 3, "trois lignes 'a' en base");
-        assert_eq!(compter_remises(&db, "b"), 3, "trois lignes 'b' en base");
-        let _ = block(db.close());
-    } else {
-        saut_pg("chaque événement est remis une fois à chaque consommateur");
-    }
+        assert_eq!(a.recus(), vec![1, 2, 3], "a reçoit les trois dans l'ordre des id");
+        assert_eq!(b.recus(), vec![1, 2, 3], "b reçoit les trois dans l'ordre des id");
+        let statements = statements_du_log(db);
+        assert_eq!(
+            compte_contenant(&statements, "NOT EXISTS"),
+            2,
+            "deux sélections (1) — une par consommateur — sans ligne de remise : {statements:?}"
+        );
+        assert_eq!(
+            statements
+                .iter()
+                .filter(|s| {
+                    s.starts_with("SELECT") && s.contains("FOR UPDATE") && s.contains("SKIP LOCKED")
+                })
+                .count(),
+            4,
+            "les deux sélections par consommateur verrouillent `FOR UPDATE SKIP LOCKED` : {statements:?}"
+        );
+        assert_eq!(
+            compte_contenant(&statements, "INSERT INTO \"miryad_event_deliveries\""),
+            6,
+            "six lignes de remise écrites : {statements:?}"
+        );
+        for nom in ["'a'", "'b'"] {
+            assert_eq!(
+                statements
+                    .iter()
+                    .filter(|s| s.starts_with("INSERT INTO \"miryad_event_deliveries\"")
+                        && s.contains(&format!(", {nom},")))
+                    .count(),
+                3,
+                "trois lignes de remise pour le consommateur {nom}"
+            );
+        }
+        assert_eq!(
+            compte_contenant(&statements, "DELETE FROM"),
+            0,
+            "aucun événement remis récemment n'est purgé : {statements:?}"
+        );
+        if let Some(url) = pg_url() {
+            let db = pg_schema_neuf(&url).await;
+            inserer_evenements(&db, 3).await;
+            // Lot 3, case C6 : le complément PG tourne dans le même fils que la voie MockDatabase,
+            // qui a déjà alimenté `recus` (ids 1, 2, 3). Remise à zéro avant le cycle PG — le
+            // schéma neuf rebascule les ids à 1..3, la phase PG doit être muette sur MockDatabase.
+            // (Jusqu'ici le complément échouait plus tôt sur le miroir sans `dedup_key` ; jamais
+            // joué, ce compteur partagé n'avait jamais été constaté.)
+            *a.recus.lock().expect("test mutex is not poisoned") = Vec::new();
+            *b.recus.lock().expect("test mutex is not poisoned") = Vec::new();
+            let rapport = dispatch_once(&db)
+                .await
+                .expect("la remise PostgreSQL doit réussir");
+            assert_eq!(
+                rapport,
+                DispatchReport {
+                    delivered: 6,
+                    failed: 0,
+                    deferred: 0,
+                    abandoned: 0,
+                    purged: 0,
+                },
+                "PostgreSQL réel : six remises, rien de purgé"
+            );
+            assert_eq!(a.recus(), vec![1, 2, 3]);
+            assert_eq!(b.recus(), vec![1, 2, 3]);
+            assert_eq!(compter_remises(&db, "a").await, 3, "trois lignes 'a' en base");
+            assert_eq!(compter_remises(&db, "b").await, 3, "trois lignes 'b' en base");
+            let _ = db.close().await;
+        } else {
+            saut_pg("chaque événement est remis une fois à chaque consommateur");
+        }
+    });
 }
 
 #[test]
@@ -764,75 +767,81 @@ fn scenario_chaque_evenement_est_remis_une_fois_a_chaque_consommateur() {
 const MODE_SECOND: &str = "second_cycle";
 
 fn corps_second_cycle() {
-    let a = Conso::nouvelle("a", Comportement::Reussite);
-    let b = Conso::nouvelle("b", Comportement::Reussite);
-    poser_cellule(vec![
-        Arc::clone(&a) as Arc<dyn EventConsumer>,
-        Arc::clone(&b) as Arc<dyn EventConsumer>,
-    ]);
-    // État simulé : toutes les lignes de remise existent déjà → chaque sélection (1) est vide
-    // et chaque sélection (2) aussi (aucune ligne `pending` : tout est `delivered`).
-    let db = MockDatabase::new(DbBackend::Postgres)
-        .append_query_results([vide_ev()])
-        .append_query_results([vide_ev()])
-        .append_query_results([vide_ev()])
-        .append_query_results([vide_ev()])
-        .append_query_results([vide_ev()])
-        .into_connection();
-    let rapport = block(dispatch_once(&db)).expect("le second cycle doit réussir");
-    assert_eq!(
-        rapport,
-        DispatchReport {
-            delivered: 0,
-            failed: 0,
-            deferred: 0,
-            abandoned: 0,
-            purged: 0,
-        },
-        "`delivered` vaut 0 : aucune remise, donc aucun appel"
-    );
-    assert!(
-        a.recus().is_empty() && b.recus().is_empty(),
-        "aucun consommateur n'est appelé"
-    );
-    let statements = statements_du_log(db);
-    assert_eq!(
-        compte_contenant(&statements, "NOT EXISTS"),
-        2,
-        "la sélection (1) porte toujours la condition « sans ligne de remise » : {statements:?}"
-    );
-    assert_eq!(
-        statements
-            .iter()
-            .filter(|s| { s.starts_with("SELECT") && s.contains("FOR UPDATE") && s.contains("SKIP LOCKED") })
-            .count(),
-        4,
-        "les deux sélections par consommateur sont émis sous verrou `SKIP LOCKED` : {statements:?}"
-    );
-    assert_eq!(
-        compte_contenant(&statements, "INSERT INTO"),
-        0,
-        "le second cycle n'écrit aucune ligne de remise : {statements:?}"
-    );
-    if let Some(url) = pg_url() {
-        complement_second_cycle(&a, &b, &url);
-    } else {
-        saut_pg("un second cycle ne remet rien");
-    }
+    // Case W6b : le corps s'exécute entier dans un seul runtime — le pool PostgreSQL du
+    // complément y est créé, aucun pool ne traverse deux runtimes.
+    block(async {
+        let a = Conso::nouvelle("a", Comportement::Reussite);
+        let b = Conso::nouvelle("b", Comportement::Reussite);
+        poser_cellule(vec![
+            Arc::clone(&a) as Arc<dyn EventConsumer>,
+            Arc::clone(&b) as Arc<dyn EventConsumer>,
+        ]);
+        // État simulé : toutes les lignes de remise existent déjà → chaque sélection (1) est vide
+        // et chaque sélection (2) aussi (aucune ligne `pending` : tout est `delivered`).
+        let db = MockDatabase::new(DbBackend::Postgres)
+            .append_query_results([vide_ev()])
+            .append_query_results([vide_ev()])
+            .append_query_results([vide_ev()])
+            .append_query_results([vide_ev()])
+            .append_query_results([vide_ev()])
+            .into_connection();
+        let rapport = dispatch_once(&db).await.expect("le second cycle doit réussir");
+        assert_eq!(
+            rapport,
+            DispatchReport {
+                delivered: 0,
+                failed: 0,
+                deferred: 0,
+                abandoned: 0,
+                purged: 0,
+            },
+            "`delivered` vaut 0 : aucune remise, donc aucun appel"
+        );
+        assert!(
+            a.recus().is_empty() && b.recus().is_empty(),
+            "aucun consommateur n'est appelé"
+        );
+        let statements = statements_du_log(db);
+        assert_eq!(
+            compte_contenant(&statements, "NOT EXISTS"),
+            2,
+            "la sélection (1) porte toujours la condition « sans ligne de remise » : {statements:?}"
+        );
+        assert_eq!(
+            statements
+                .iter()
+                .filter(|s| {
+                    s.starts_with("SELECT") && s.contains("FOR UPDATE") && s.contains("SKIP LOCKED")
+                })
+                .count(),
+            4,
+            "les deux sélections par consommateur sont émis sous verrou `SKIP LOCKED` : {statements:?}"
+        );
+        assert_eq!(
+            compte_contenant(&statements, "INSERT INTO"),
+            0,
+            "le second cycle n'écrit aucune ligne de remise : {statements:?}"
+        );
+        if let Some(url) = pg_url() {
+            complement_second_cycle(&a, &b, &url).await;
+        } else {
+            saut_pg("un second cycle ne remet rien");
+        }
+    });
 }
 
 /// Complément PostgreSQL du scénario « un second cycle ne remet rien » : premier cycle puis
 /// second silencieux, en base réelle.
-fn complement_second_cycle(a: &Conso, b: &Conso, url: &str) {
-    let db = pg_schema_neuf(url);
-    inserer_evenements(&db, 3);
-    block(dispatch_once(&db)).expect("première remise PostgreSQL");
+async fn complement_second_cycle(a: &Conso, b: &Conso, url: &str) {
+    let db = pg_schema_neuf(url).await;
+    inserer_evenements(&db, 3).await;
+    dispatch_once(&db).await.expect("première remise PostgreSQL");
     // reset des compteurs de consommation : seul le second cycle doit être silencieux.
     {
         *a.recus.lock().expect("test mutex") = Vec::new();
         *b.recus.lock().expect("test mutex") = Vec::new();
     }
-    let rapport = block(dispatch_once(&db)).expect("second cycle PostgreSQL");
+    let rapport = dispatch_once(&db).await.expect("second cycle PostgreSQL");
     assert_eq!(
         rapport,
         DispatchReport {
@@ -845,7 +854,7 @@ fn complement_second_cycle(a: &Conso, b: &Conso, url: &str) {
         "PostgreSQL réel : le second cycle ne remet rien"
     );
     assert!(a.recus().is_empty() && b.recus().is_empty());
-    let _ = block(db.close());
+    let _ = db.close().await;
 }
 
 #[test]
@@ -867,86 +876,96 @@ fn scenario_un_second_cycle_ne_remiet_rien() {
 const MODE_ECHEC: &str = "echec_ne_bloque_pas";
 
 fn corps_echec_ne_bloque_pas() {
-    let a = Conso::nouvelle("a", Comportement::EchecPremierAppel);
-    poser_cellule(vec![Arc::clone(&a) as Arc<dyn EventConsumer>]);
-    let db = MockDatabase::new(DbBackend::Postgres)
-        // cycle 1 : trois sans ligne ; e1 échoue → ligne `pending` à attempts 1, e2 et e3 →
-        // lignes `delivered` ; sélection (2) vide (échéance pas encore venue) ; purge vide.
-        .append_query_results([[ev(1), ev(2), ev(3)]])
-        .append_query_results(vec![
-            vec![liv_pending(1, "a", 1)],
-            vec![liv(2, "a")],
-            vec![liv(3, "a")],
-        ])
-        .append_query_results([vide_ev()])
-        .append_query_results([vide_ev()])
-        // cycle 2 : plus rien sans ligne ; la sélection (2) rend e1, ligne lue à attempts 1,
-        // réussite → UPDATE `delivered` ; purge vide.
-        .append_query_results([vide_ev()])
-        .append_query_results([[ev(1)]])
-        .append_query_results([[liv_pending(1, "a", 1)]])
-        .append_query_results([[liv(1, "a")]])
-        .append_query_results([vide_ev()])
-        .into_connection();
-    let premier = block(dispatch_once(&db)).expect("le premier cycle doit rendre un rapport");
-    assert_eq!(
-        premier,
-        DispatchReport {
-            delivered: 2,
-            failed: 1,
-            deferred: 0,
-            abandoned: 0,
-            purged: 0,
-        },
-        "le premier cycle remet 2 événements, `failed` vaut 1"
-    );
-    let second = block(dispatch_once(&db)).expect("le second cycle doit rendre un rapport");
-    assert_eq!(
-        second,
-        DispatchReport {
-            delivered: 1,
-            failed: 0,
-            deferred: 0,
-            abandoned: 0,
-            purged: 0,
-        },
-        "le second cycle, l'échéance passée, retente le premier et le remet"
-    );
-    assert_eq!(
-        a.recus(),
-        vec![2, 3, 1],
-        "l'événement en échec n'a pas bloqué les suivants ; le retentement a lieu"
-    );
-    let statements = statements_du_log(db);
-    assert_eq!(
-        compte_contenant(&statements, "INSERT INTO \"miryad_event_deliveries\""),
-        3,
-        "trois lignes de remise au total, la ligne du premier étant écrite au premier cycle : {statements:?}"
-    );
-    assert_eq!(
-        statements
-            .iter()
-            .filter(|s| {
-                s.starts_with("INSERT INTO \"miryad_event_deliveries\"")
-                    && s.contains("(1, 'a', 'pending', 1,")
-            })
-            .count(),
-        1,
-        "l'échec du premier cycle écrit une ligne `pending` à attempts 1 : {statements:?}"
-    );
-    assert_eq!(
-        statements
-            .iter()
-            .filter(|s| { s.starts_with("UPDATE \"miryad_event_deliveries\"") && s.contains("'delivered'") })
-            .count(),
-        1,
-        "la reprise du second cycle solde la ligne par un UPDATE `delivered` : {statements:?}"
-    );
-    if let Some(url) = pg_url() {
-        complement_echec_ne_bloque_pas(&a, &url);
-    } else {
-        saut_pg("un échec ne bloque pas les autres événements");
-    }
+    // Case W6b : le corps s'exécute entier dans un seul runtime — le pool PostgreSQL du
+    // complément y est créé, aucun pool ne traverse deux runtimes.
+    block(async {
+        let a = Conso::nouvelle("a", Comportement::EchecPremierAppel);
+        poser_cellule(vec![Arc::clone(&a) as Arc<dyn EventConsumer>]);
+        let db = MockDatabase::new(DbBackend::Postgres)
+            // cycle 1 : trois sans ligne ; e1 échoue → ligne `pending` à attempts 1, e2 et e3 →
+            // lignes `delivered` ; sélection (2) vide (échéance pas encore venue) ; purge vide.
+            .append_query_results([[ev(1), ev(2), ev(3)]])
+            .append_query_results(vec![
+                vec![liv_pending(1, "a", 1)],
+                vec![liv(2, "a")],
+                vec![liv(3, "a")],
+            ])
+            .append_query_results([vide_ev()])
+            .append_query_results([vide_ev()])
+            // cycle 2 : plus rien sans ligne ; la sélection (2) rend e1, ligne lue à attempts 1,
+            // réussite → UPDATE `delivered` ; purge vide.
+            .append_query_results([vide_ev()])
+            .append_query_results([[ev(1)]])
+            .append_query_results([[liv_pending(1, "a", 1)]])
+            .append_query_results([[liv(1, "a")]])
+            .append_query_results([vide_ev()])
+            .into_connection();
+        let premier = dispatch_once(&db)
+            .await
+            .expect("le premier cycle doit rendre un rapport");
+        assert_eq!(
+            premier,
+            DispatchReport {
+                delivered: 2,
+                failed: 1,
+                deferred: 0,
+                abandoned: 0,
+                purged: 0,
+            },
+            "le premier cycle remet 2 événements, `failed` vaut 1"
+        );
+        let second = dispatch_once(&db)
+            .await
+            .expect("le second cycle doit rendre un rapport");
+        assert_eq!(
+            second,
+            DispatchReport {
+                delivered: 1,
+                failed: 0,
+                deferred: 0,
+                abandoned: 0,
+                purged: 0,
+            },
+            "le second cycle, l'échéance passée, retente le premier et le remet"
+        );
+        assert_eq!(
+            a.recus(),
+            vec![2, 3, 1],
+            "l'événement en échec n'a pas bloqué les suivants ; le retentement a lieu"
+        );
+        let statements = statements_du_log(db);
+        assert_eq!(
+            compte_contenant(&statements, "INSERT INTO \"miryad_event_deliveries\""),
+            3,
+            "trois lignes de remise au total, la ligne du premier étant écrite au premier cycle : {statements:?}"
+        );
+        assert_eq!(
+            statements
+                .iter()
+                .filter(|s| {
+                    s.starts_with("INSERT INTO \"miryad_event_deliveries\"")
+                        && s.contains("(1, 'a', 'pending', 1,")
+                })
+                .count(),
+            1,
+            "l'échec du premier cycle écrit une ligne `pending` à attempts 1 : {statements:?}"
+        );
+        assert_eq!(
+            statements
+                .iter()
+                .filter(|s| {
+                    s.starts_with("UPDATE \"miryad_event_deliveries\"") && s.contains("'delivered'")
+                })
+                .count(),
+            1,
+            "la reprise du second cycle solde la ligne par un UPDATE `delivered` : {statements:?}"
+        );
+        if let Some(url) = pg_url() {
+            complement_echec_ne_bloque_pas(&a, &url).await;
+        } else {
+            saut_pg("un échec ne bloque pas les autres événements");
+        }
+    });
 }
 
 /// Complément PostgreSQL du scénario « un échec ne bloque pas les autres événements » : le
@@ -959,13 +978,13 @@ fn corps_echec_ne_bloque_pas() {
 /// vidé : « premier appel » redevient l'appel suivant) pour que la phase PG rejoue le scénario
 /// complet — jusqu'ici jamais exécutée, le miroir sans `dedup_key` faisait échouer le premier
 /// `dispatch_once` avant toute assertion.
-fn complement_echec_ne_bloque_pas(a: &Conso, url: &str) {
+async fn complement_echec_ne_bloque_pas(a: &Conso, url: &str) {
     *a.comportement.lock().expect("test mutex is not poisoned") = Comportement::EchecPremierAppel;
     a.tentes.lock().expect("test mutex is not poisoned").clear();
     a.recus.lock().expect("test mutex is not poisoned").clear();
-    let db = pg_schema_neuf(url);
-    inserer_evenements(&db, 3);
-    let premier = block(dispatch_once(&db)).expect("premier cycle PostgreSQL");
+    let db = pg_schema_neuf(url).await;
+    inserer_evenements(&db, 3).await;
+    let premier = dispatch_once(&db).await.expect("premier cycle PostgreSQL");
     assert_eq!(
         premier,
         DispatchReport {
@@ -977,8 +996,8 @@ fn complement_echec_ne_bloque_pas(a: &Conso, url: &str) {
         },
         "PostgreSQL réel : l'échec sur le premier n'a pas bloqué les deux autres"
     );
-    std::thread::sleep(Duration::from_secs(6));
-    let second = block(dispatch_once(&db)).expect("second cycle PostgreSQL");
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    let second = dispatch_once(&db).await.expect("second cycle PostgreSQL");
     assert_eq!(
         second,
         DispatchReport {
@@ -990,13 +1009,17 @@ fn complement_echec_ne_bloque_pas(a: &Conso, url: &str) {
         },
         "PostgreSQL réel : le premier événement, échéance passée, est retenté puis remis"
     );
-    assert_eq!(compter_remises(&db, "a"), 3, "les trois lignes existent à la fin");
     assert_eq!(
-        ligne_de(&db, 1, "a"),
+        compter_remises(&db, "a").await,
+        3,
+        "les trois lignes existent à la fin"
+    );
+    assert_eq!(
+        ligne_de(&db, 1, "a").await,
         ("delivered".to_string(), 1),
         "la ligne du premier événement, retentée puis soldée, porte attempts 1"
     );
-    let _ = block(db.close());
+    let _ = db.close().await;
 }
 
 #[test]
@@ -1021,79 +1044,33 @@ fn scenario_un_echec_ne_bloque_pas_les_autres_evenements() {
 const MODE_INDEPENDANCE: &str = "consommateurs_independants";
 
 fn corps_independance() {
-    let a = Conso::nouvelle("a", Comportement::EchecPermanent);
-    let b = Conso::nouvelle("b", Comportement::Reussite);
-    poser_cellule(vec![
-        Arc::clone(&a) as Arc<dyn EventConsumer>,
-        Arc::clone(&b) as Arc<dyn EventConsumer>,
-    ]);
-    let db = MockDatabase::new(DbBackend::Postgres)
-        // a : sélection (1) [e1..3], trois échecs → trois lignes `pending` (l'échec
-        // s'enregistre, case 14) ; sélection (2) vide (échéance pas venue).
-        .append_query_results([[ev(1), ev(2), ev(3)]])
-        .append_query_results(vec![
-            vec![liv_pending(1, "a", 1)],
-            vec![liv_pending(2, "a", 1)],
-            vec![liv_pending(3, "a", 1)],
-        ])
-        .append_query_results([vide_ev()])
-        // b : idem, mais réussites → lignes `delivered`.
-        .append_query_results([[ev(1), ev(2), ev(3)]])
-        .append_query_results([[liv(1, "b")], [liv(2, "b")], [liv(3, "b")]])
-        .append_query_results([vide_ev()])
-        // purge : candidats vides.
-        .append_query_results([vide_ev()])
-        .into_connection();
-    let rapport = block(dispatch_once(&db)).expect("le cycle doit rendre un rapport");
-    assert_eq!(
-        rapport,
-        DispatchReport {
-            delivered: 3,
-            failed: 3,
-            deferred: 0,
-            abandoned: 0,
-            purged: 0,
-        },
-        "b remet les trois (delivered 3), a échoue sur les trois (failed 3)"
-    );
-    assert_eq!(b.recus(), vec![1, 2, 3], "b a reçu tous les événements");
-    assert!(a.recus().is_empty(), "a n'a rien enregistré");
-    let statements = statements_du_log(db);
-    let inserts: Vec<&String> = statements
-        .iter()
-        .filter(|s| s.starts_with("INSERT INTO \"miryad_event_deliveries\""))
-        .collect();
-    assert_eq!(
-        inserts.len(),
-        6,
-        "six lignes écrites : trois tentatives pour a, trois remises pour b"
-    );
-    assert!(
-        inserts
-            .iter()
-            .all(|s| !s.contains(", 'a',") || s.contains("'pending'")),
-        "les lignes de a sont toutes `pending` — un échec s'enregistre mais ne se solde pas : {inserts:?}"
-    );
-    assert_eq!(
-        inserts
-            .iter()
-            .filter(|s| s.contains(", 'a',") && s.contains("'pending'"))
-            .count(),
-        3,
-        "a a trois lignes `pending` : {inserts:?}"
-    );
-    assert_eq!(
-        inserts
-            .iter()
-            .filter(|s| s.contains(", 'b',") && s.contains("'delivered'"))
-            .count(),
-        3,
-        "b a trois lignes `delivered` : {inserts:?}"
-    );
-    if let Some(url) = pg_url() {
-        let db = pg_schema_neuf(&url);
-        inserer_evenements(&db, 3);
-        let rapport = block(dispatch_once(&db)).expect("cycle PostgreSQL");
+    // Case W6b : le corps s'exécute entier dans un seul runtime — le pool PostgreSQL du
+    // complément y est créé, aucun pool ne traverse deux runtimes.
+    block(async {
+        let a = Conso::nouvelle("a", Comportement::EchecPermanent);
+        let b = Conso::nouvelle("b", Comportement::Reussite);
+        poser_cellule(vec![
+            Arc::clone(&a) as Arc<dyn EventConsumer>,
+            Arc::clone(&b) as Arc<dyn EventConsumer>,
+        ]);
+        let db = MockDatabase::new(DbBackend::Postgres)
+            // a : sélection (1) [e1..3], trois échecs → trois lignes `pending` (l'échec
+            // s'enregistre, case 14) ; sélection (2) vide (échéance pas venue).
+            .append_query_results([[ev(1), ev(2), ev(3)]])
+            .append_query_results(vec![
+                vec![liv_pending(1, "a", 1)],
+                vec![liv_pending(2, "a", 1)],
+                vec![liv_pending(3, "a", 1)],
+            ])
+            .append_query_results([vide_ev()])
+            // b : idem, mais réussites → lignes `delivered`.
+            .append_query_results([[ev(1), ev(2), ev(3)]])
+            .append_query_results([[liv(1, "b")], [liv(2, "b")], [liv(3, "b")]])
+            .append_query_results([vide_ev()])
+            // purge : candidats vides.
+            .append_query_results([vide_ev()])
+            .into_connection();
+        let rapport = dispatch_once(&db).await.expect("le cycle doit rendre un rapport");
         assert_eq!(
             rapport,
             DispatchReport {
@@ -1103,22 +1080,72 @@ fn corps_independance() {
                 abandoned: 0,
                 purged: 0,
             },
-            "PostgreSQL réel : b n'est pas retenu par l'échec de a"
+            "b remet les trois (delivered 3), a échoue sur les trois (failed 3)"
+        );
+        assert_eq!(b.recus(), vec![1, 2, 3], "b a reçu tous les événements");
+        assert!(a.recus().is_empty(), "a n'a rien enregistré");
+        let statements = statements_du_log(db);
+        let inserts: Vec<&String> = statements
+            .iter()
+            .filter(|s| s.starts_with("INSERT INTO \"miryad_event_deliveries\""))
+            .collect();
+        assert_eq!(
+            inserts.len(),
+            6,
+            "six lignes écrites : trois tentatives pour a, trois remises pour b"
+        );
+        assert!(
+            inserts
+                .iter()
+                .all(|s| !s.contains(", 'a',") || s.contains("'pending'")),
+            "les lignes de a sont toutes `pending` — un échec s'enregistre mais ne se solde pas : {inserts:?}"
         );
         assert_eq!(
-            compter_remises_etat(&db, "b", "delivered"),
+            inserts
+                .iter()
+                .filter(|s| s.contains(", 'a',") && s.contains("'pending'"))
+                .count(),
             3,
-            "b a enregistré tous les événements"
+            "a a trois lignes `pending` : {inserts:?}"
         );
         assert_eq!(
-            compter_remises_etat(&db, "a", "pending"),
+            inserts
+                .iter()
+                .filter(|s| s.contains(", 'b',") && s.contains("'delivered'"))
+                .count(),
             3,
-            "a a trois lignes en attente de reprise, rien de soldé"
+            "b a trois lignes `delivered` : {inserts:?}"
         );
-        let _ = block(db.close());
-    } else {
-        saut_pg("un consommateur ne dépend pas de l'autre");
-    }
+        if let Some(url) = pg_url() {
+            let db = pg_schema_neuf(&url).await;
+            inserer_evenements(&db, 3).await;
+            let rapport = dispatch_once(&db).await.expect("cycle PostgreSQL");
+            assert_eq!(
+                rapport,
+                DispatchReport {
+                    delivered: 3,
+                    failed: 3,
+                    deferred: 0,
+                    abandoned: 0,
+                    purged: 0,
+                },
+                "PostgreSQL réel : b n'est pas retenu par l'échec de a"
+            );
+            assert_eq!(
+                compter_remises_etat(&db, "b", "delivered").await,
+                3,
+                "b a enregistré tous les événements"
+            );
+            assert_eq!(
+                compter_remises_etat(&db, "a", "pending").await,
+                3,
+                "a a trois lignes en attente de reprise, rien de soldé"
+            );
+            let _ = db.close().await;
+        } else {
+            saut_pg("un consommateur ne dépend pas de l'autre");
+        }
+    });
 }
 
 #[test]
@@ -1144,61 +1171,65 @@ fn scenario_un_consommateur_ne_depend_pas_de_l_autre() {
 const MODE_CRASH: &str = "crash_entre_handle_et_remise";
 
 fn corps_crash() {
-    let c = Conso::nouvelle("c", Comportement::Reussite);
-    poser_cellule(vec![Arc::clone(&c) as Arc<dyn EventConsumer>]);
-    // Cycle 1 simulé : handle réussit, puis l'écriture de la ligne de remise échoue (crash
-    // avant commit — aucune ligne de remise n'existe après coup). MockDatabase rejette l'INSERT.
-    let db = MockDatabase::new(DbBackend::Postgres)
-        .append_query_results([[ev(1)]])
-        .append_query_errors(vec![DbErr::Query(RuntimeErr::Internal(
-            "crash simulé avant la ligne de remise".to_string(),
-        ))])
-        // Cycle 2 : l'événement est toujours sans ligne → re-remis, écriture réussie cette
-        // fois, puis sélections (2) et purge vides.
-        .append_query_results([[ev(1)]])
-        .append_query_results([[liv(1, "c")]])
-        .append_query_results([vide_ev()])
-        .append_query_results([vide_ev()])
-        .into_connection();
-    let premier = block(dispatch_once(&db));
-    assert!(
-        matches!(premier, Err(EventsFailure::Db(_))),
-        "la perte de l'écriture de remise atteint EventsFailure::Db, jamais une perte silencieuse : {premier:?}"
-    );
-    assert_eq!(c.recus(), vec![1], "handle a bien été appelé une première fois");
-    let second = block(dispatch_once(&db)).expect("le second cycle doit réussir");
-    assert_eq!(
-        second,
-        DispatchReport {
-            delivered: 1,
-            failed: 0,
-            deferred: 0,
-            abandoned: 0,
-            purged: 0,
-        },
-        "sans ligne de remise, l'événement est re-sélectionné et re-remis"
-    );
-    assert_eq!(
-        c.recus(),
-        vec![1, 1],
-        "l'événement est passé deux fois au consommateur (au moins une fois), jamais zéro"
-    );
-    let statements = statements_du_log(db);
-    assert!(
-        compte_contenant(&statements, "INSERT INTO \"miryad_event_deliveries\"") >= 1,
-        "la ligne de remise est écrite au cycle 2 (la transaction du cycle 1 est annulée, \
+    // Case W6b : le corps s'exécute entier dans un seul runtime (aucun pool PG ici — le crash
+    // n'est pas injectable —, mais le scénario suit le même protocole).
+    block(async {
+        let c = Conso::nouvelle("c", Comportement::Reussite);
+        poser_cellule(vec![Arc::clone(&c) as Arc<dyn EventConsumer>]);
+        // Cycle 1 simulé : handle réussit, puis l'écriture de la ligne de remise échoue (crash
+        // avant commit — aucune ligne de remise n'existe après coup). MockDatabase rejette l'INSERT.
+        let db = MockDatabase::new(DbBackend::Postgres)
+            .append_query_results([[ev(1)]])
+            .append_query_errors(vec![DbErr::Query(RuntimeErr::Internal(
+                "crash simulé avant la ligne de remise".to_string(),
+            ))])
+            // Cycle 2 : l'événement est toujours sans ligne → re-remis, écriture réussie cette
+            // fois, puis sélections (2) et purge vides.
+            .append_query_results([[ev(1)]])
+            .append_query_results([[liv(1, "c")]])
+            .append_query_results([vide_ev()])
+            .append_query_results([vide_ev()])
+            .into_connection();
+        let premier = dispatch_once(&db).await;
+        assert!(
+            matches!(premier, Err(EventsFailure::Db(_))),
+            "la perte de l'écriture de remise atteint EventsFailure::Db, jamais une perte silencieuse : {premier:?}"
+        );
+        assert_eq!(c.recus(), vec![1], "handle a bien été appelé une première fois");
+        let second = dispatch_once(&db).await.expect("le second cycle doit réussir");
+        assert_eq!(
+            second,
+            DispatchReport {
+                delivered: 1,
+                failed: 0,
+                deferred: 0,
+                abandoned: 0,
+                purged: 0,
+            },
+            "sans ligne de remise, l'événement est re-sélectionné et re-remis"
+        );
+        assert_eq!(
+            c.recus(),
+            vec![1, 1],
+            "l'événement est passé deux fois au consommateur (au moins une fois), jamais zéro"
+        );
+        let statements = statements_du_log(db);
+        assert!(
+            compte_contenant(&statements, "INSERT INTO \"miryad_event_deliveries\"") >= 1,
+            "la ligne de remise est écrite au cycle 2 (la transaction du cycle 1 est annulée, \
          seule sa trace committed figure au journal) : {statements:?}"
-    );
-    // Complément PostgreSQL : le crash (SIGKILL entre handle et commit) n'est pas injectable
-    // par la surface publique ; la voie MockDatabase est la preuve contractuelle de l'ordre
-    // handle-puis-ligne. Rien d'autre à exercer ici.
-    if pg_url().is_none() {
-        eprintln!(
-            "scénario « un crash entre handle et l'écriture de remise » : la preuve est la voie \
+        );
+        // Complément PostgreSQL : le crash (SIGKILL entre handle et commit) n'est pas injectable
+        // par la surface publique ; la voie MockDatabase est la preuve contractuelle de l'ordre
+        // handle-puis-ligne. Rien d'autre à exercer ici.
+        if pg_url().is_none() {
+            eprintln!(
+                "scénario « un crash entre handle et l'écriture de remise » : la preuve est la voie \
              MockDatabase (écriture de remise rejetée puis re-remise) ; le SIGKILL réel n'est \
              pas injectable par la surface publique — {PG_URL_VAR} n'y change rien"
-        );
-    }
+            );
+        }
+    });
 }
 
 #[test]
@@ -1251,40 +1282,43 @@ fn scenario_deux_repliques_ne_remettent_pas_le_meme_evenement_en_parallele() {
         Arc::clone(&a) as Arc<dyn EventConsumer>,
         Arc::clone(&b) as Arc<dyn EventConsumer>,
     ]);
-    let db = pg_schema_neuf(&url);
-    inserer_evenements(&db, 6);
-    let (r1, r2) = block_multi(async {
+    // Case W6b : le corps du fils s'exécute **entier** dans le runtime multi-thread ci-dessous —
+    // le pool PostgreSQL y est créé dans ce même runtime, puis le `tokio::join!` des deux
+    // cycles, les compteurs et la fermeture.
+    block_multi(async {
+        let db = pg_schema_neuf(&url).await;
+        inserer_evenements(&db, 6).await;
         let (db1, db2) = (db.clone(), db.clone());
-        tokio::join!(dispatch_once(&db1), dispatch_once(&db2))
+        let (r1, r2) = tokio::join!(dispatch_once(&db1), dispatch_once(&db2));
+        let (r1, r2) = (r1.expect("dispatch réplique 1"), r2.expect("dispatch réplique 2"));
+        let recus_a = {
+            let mut v = a.recus();
+            v.sort_unstable();
+            v
+        };
+        let recus_b = {
+            let mut v = b.recus();
+            v.sort_unstable();
+            v
+        };
+        let attendu: Vec<i64> = (1..=6).collect();
+        assert_eq!(
+            recus_a, attendu,
+            "a reçoit chaque événement une fois seule, appels réunis"
+        );
+        assert_eq!(
+            recus_b, attendu,
+            "b reçoit chaque événement une fois seule, appels réunis"
+        );
+        assert_eq!(
+            r1.delivered + r2.delivered,
+            12,
+            "six remises par consommateur au total, sans doublon ({r1:?} + {r2:?})"
+        );
+        assert_eq!(compter_remises(&db, "a").await, 6);
+        assert_eq!(compter_remises(&db, "b").await, 6);
+        let _ = db.close().await;
     });
-    let (r1, r2) = (r1.expect("dispatch réplique 1"), r2.expect("dispatch réplique 2"));
-    let recus_a = {
-        let mut v = a.recus();
-        v.sort_unstable();
-        v
-    };
-    let recus_b = {
-        let mut v = b.recus();
-        v.sort_unstable();
-        v
-    };
-    let attendu: Vec<i64> = (1..=6).collect();
-    assert_eq!(
-        recus_a, attendu,
-        "a reçoit chaque événement une fois seule, appels réunis"
-    );
-    assert_eq!(
-        recus_b, attendu,
-        "b reçoit chaque événement une fois seule, appels réunis"
-    );
-    assert_eq!(
-        r1.delivered + r2.delivered,
-        12,
-        "six remises par consommateur au total, sans doublon ({r1:?} + {r2:?})"
-    );
-    assert_eq!(compter_remises(&db, "a"), 6);
-    assert_eq!(compter_remises(&db, "b"), 6);
-    let _ = block(db.close());
 }
 
 // ============================================================================
@@ -1294,139 +1328,149 @@ fn scenario_deux_repliques_ne_remettent_pas_le_meme_evenement_en_parallele() {
 const MODE_RETENTION: &str = "purge_retention";
 
 fn corps_purge_retention() {
-    // Les consommateurs échouent sur les ids 2 et 3 : par construction du scénario, ces
-    // événements restent « non soldés pour tous » au moment de la purge (une ligne `pending`
-    // n'est pas soldée — `Must`). e1 (ancien, ligne `delivered` pour a et **`abandoned` pour
-    // b** — une ligne abandonnée compte comme soldée, amendement 2026-11-26) et e4 (récent,
-    // remis à tous) ne sont pas repris en phase de remise : leurs lignes existent déjà.
-    let a = Conso::nouvelle("a", Comportement::EchecSurIds(vec![2, 3]));
-    let b = Conso::nouvelle("b", Comportement::EchecSurIds(vec![2, 3]));
-    poser_cellule(vec![
-        Arc::clone(&a) as Arc<dyn EventConsumer>,
-        Arc::clone(&b) as Arc<dyn EventConsumer>,
-    ]);
-    let recent = chrono::Utc::now();
-    let ancien = recent - chrono::TimeDelta::try_seconds(3_600).expect("3 600 s tiennent");
-    let db = MockDatabase::new(DbBackend::Postgres)
-        // remise — a : n'attend que e3 (e1, e2, e4 ont leur ligne 'a') ; échec → ligne
-        // `pending`. Sélection (2) vide (échéance pas venue).
-        .append_query_results([[ev_au(3, ancien)]])
-        .append_query_results([vec![liv_pending(3, "a", 1)]])
-        .append_query_results([vide_ev()])
-        // remise — b : attend e2 et e3 ; deux échecs → deux lignes `pending`. (2) vide.
-        .append_query_results([[ev_au(2, ancien), ev_au(3, ancien)]])
-        .append_query_results([vec![liv_pending(2, "b", 1)], vec![liv_pending(3, "b", 1)]])
-        .append_query_results([vide_ev()])
-        // purge : seul e1 est à la fois ancien et **soldé** pour chacun (delivered ou abandoned).
-        .append_query_results([[ev_au(1, ancien)]])
-        .append_exec_results([
-            MockExecResult {
-                last_insert_id: 0,
-                rows_affected: 2,
+    // Case W6b : le corps s'exécute entier dans un seul runtime — le pool PostgreSQL du
+    // complément y est créé, aucun pool ne traverse deux runtimes.
+    block(async {
+        // Les consommateurs échouent sur les ids 2 et 3 : par construction du scénario, ces
+        // événements restent « non soldés pour tous » au moment de la purge (une ligne `pending`
+        // n'est pas soldée — `Must`). e1 (ancien, ligne `delivered` pour a et **`abandoned` pour
+        // b** — une ligne abandonnée compte comme soldée, amendement 2026-11-26) et e4 (récent,
+        // remis à tous) ne sont pas repris en phase de remise : leurs lignes existent déjà.
+        let a = Conso::nouvelle("a", Comportement::EchecSurIds(vec![2, 3]));
+        let b = Conso::nouvelle("b", Comportement::EchecSurIds(vec![2, 3]));
+        poser_cellule(vec![
+            Arc::clone(&a) as Arc<dyn EventConsumer>,
+            Arc::clone(&b) as Arc<dyn EventConsumer>,
+        ]);
+        let recent = chrono::Utc::now();
+        let ancien = recent - chrono::TimeDelta::try_seconds(3_600).expect("3 600 s tiennent");
+        let db = MockDatabase::new(DbBackend::Postgres)
+            // remise — a : n'attend que e3 (e1, e2, e4 ont leur ligne 'a') ; échec → ligne
+            // `pending`. Sélection (2) vide (échéance pas venue).
+            .append_query_results([[ev_au(3, ancien)]])
+            .append_query_results([vec![liv_pending(3, "a", 1)]])
+            .append_query_results([vide_ev()])
+            // remise — b : attend e2 et e3 ; deux échecs → deux lignes `pending`. (2) vide.
+            .append_query_results([[ev_au(2, ancien), ev_au(3, ancien)]])
+            .append_query_results([vec![liv_pending(2, "b", 1)], vec![liv_pending(3, "b", 1)]])
+            .append_query_results([vide_ev()])
+            // purge : seul e1 est à la fois ancien et **soldé** pour chacun (delivered ou abandoned).
+            .append_query_results([[ev_au(1, ancien)]])
+            .append_exec_results([
+                MockExecResult {
+                    last_insert_id: 0,
+                    rows_affected: 2,
+                },
+                MockExecResult {
+                    last_insert_id: 0,
+                    rows_affected: 1,
+                },
+            ])
+            .into_connection();
+        let rapport = dispatch_once(&db)
+            .await
+            .expect("le cycle avec purge doit réussir");
+        assert_eq!(
+            rapport,
+            DispatchReport {
+                delivered: 0,
+                failed: 3,
+                deferred: 0,
+                abandoned: 0,
+                purged: 1,
             },
-            MockExecResult {
-                last_insert_id: 0,
-                rows_affected: 1,
-            },
-        ])
-        .into_connection();
-    let rapport = block(dispatch_once(&db)).expect("le cycle avec purge doit réussir");
-    assert_eq!(
-        rapport,
-        DispatchReport {
-            delivered: 0,
-            failed: 3,
-            deferred: 0,
-            abandoned: 0,
-            purged: 1,
-        },
-        "seul le premier est purgé ; les tentatives sur e2 et e3 échouent"
-    );
-    let statements = statements_du_log(db);
-    let purge_selects: Vec<&String> = statements
-        .iter()
-        .filter(|s| s.starts_with("SELECT") && s.contains("LIMIT 1000"))
-        .collect();
-    assert_eq!(
-        purge_selects.len(),
-        1,
-        "la sélection des candidats à la purge est unique : {statements:?}"
-    );
-    let select = match purge_selects.first() {
-        Some(s) => *s,
-        None => panic!("le SELECT de purge est présent"),
-    };
-    // Retouche consignée (2026-11-26) : un EXISTS **par consommateur**, chacun borné aux
-    // états soldés (`delivered` ou `abandoned`) — une seule sous-requête ne passerait pas.
-    assert_eq!(
-        select.matches("EXISTS").count(),
-        2,
-        "un EXISTS par consommateur configuré : {select}"
-    );
-    assert_eq!(
-        select.matches("'delivered'").count(),
-        2,
-        "chaque EXISTS ne retient que les lignes soldées `delivered` : {select}"
-    );
-    assert_eq!(
-        select.matches("'abandoned'").count(),
-        2,
-        "chaque EXISTS compte aussi `abandoned` comme soldé : {select}"
-    );
-    assert!(
-        select.contains("LIMIT 1000"),
-        "au plus 1 000 candidats par cycle : {select}"
-    );
-    let ordre_delete = |motif: &str| {
-        statements
+            "seul le premier est purgé ; les tentatives sur e2 et e3 échouent"
+        );
+        let statements = statements_du_log(db);
+        let purge_selects: Vec<&String> = statements
             .iter()
-            .position(|s| s.starts_with(motif))
-            .unwrap_or(usize::MAX)
-    };
-    let d_lignes = ordre_delete("DELETE FROM \"miryad_event_deliveries\"");
-    let d_events = ordre_delete("DELETE FROM \"miryad_events\"");
-    assert!(
-        d_lignes < d_events && d_events != usize::MAX,
-        "les lignes de remise sont supprimées avant les événements : {statements:?}"
-    );
-    if let Some(url) = pg_url() {
-        complement_purge_retention(&a, &b, &url);
-    } else {
-        saut_pg("la purge respecte la rétention et la remise à tous");
-    }
+            .filter(|s| s.starts_with("SELECT") && s.contains("LIMIT 1000"))
+            .collect();
+        assert_eq!(
+            purge_selects.len(),
+            1,
+            "la sélection des candidats à la purge est unique : {statements:?}"
+        );
+        let select = match purge_selects.first() {
+            Some(s) => *s,
+            None => panic!("le SELECT de purge est présent"),
+        };
+        // Retouche consignée (2026-11-26) : un EXISTS **par consommateur**, chacun borné aux
+        // états soldés (`delivered` ou `abandoned`) — une seule sous-requête ne passerait pas.
+        assert_eq!(
+            select.matches("EXISTS").count(),
+            2,
+            "un EXISTS par consommateur configuré : {select}"
+        );
+        assert_eq!(
+            select.matches("'delivered'").count(),
+            2,
+            "chaque EXISTS ne retient que les lignes soldées `delivered` : {select}"
+        );
+        assert_eq!(
+            select.matches("'abandoned'").count(),
+            2,
+            "chaque EXISTS compte aussi `abandoned` comme soldé : {select}"
+        );
+        assert!(
+            select.contains("LIMIT 1000"),
+            "au plus 1 000 candidats par cycle : {select}"
+        );
+        let ordre_delete = |motif: &str| {
+            statements
+                .iter()
+                .position(|s| s.starts_with(motif))
+                .unwrap_or(usize::MAX)
+        };
+        let d_lignes = ordre_delete("DELETE FROM \"miryad_event_deliveries\"");
+        let d_events = ordre_delete("DELETE FROM \"miryad_events\"");
+        assert!(
+            d_lignes < d_events && d_events != usize::MAX,
+            "les lignes de remise sont supprimées avant les événements : {statements:?}"
+        );
+        if let Some(url) = pg_url() {
+            complement_purge_retention(&a, &b, &url).await;
+        } else {
+            saut_pg("la purge respecte la rétention et la remise à tous");
+        }
+    });
 }
 
 /// Complément PostgreSQL du scénario de la purge : e1 ancien **soldé à deux** (`delivered` pour
 /// a, `abandoned` pour b — une ligne abandoned compte comme soldée), e2 ancien soldé à un seul,
 /// e3 ancien non soldé, e4 récent soldé à deux. Les consommateurs échouent sur e2 et e3, dont
 /// les lignes `pending` bloquent la purge.
-fn complement_purge_retention(a: &Conso, b: &Conso, url: &str) {
-    let db = pg_schema_neuf(url);
-    let e1 = inserer_evenement_ancien(&db, 3_600);
-    let e2 = inserer_evenement_ancien(&db, 3_600);
-    let e3 = inserer_evenement_ancien(&db, 3_600);
-    let e4 = inserer_evenement_ancien(&db, 0); // récent, remis à tous
-    inserer_remise(&db, e1, "a");
-    inserer_remise_etat(&db, e1, "b", "abandoned");
-    inserer_remise(&db, e2, "a");
-    inserer_remise(&db, e4, "a");
-    inserer_remise(&db, e4, "b");
+async fn complement_purge_retention(a: &Conso, b: &Conso, url: &str) {
+    let db = pg_schema_neuf(url).await;
+    let e1 = inserer_evenement_ancien(&db, 3_600).await;
+    let e2 = inserer_evenement_ancien(&db, 3_600).await;
+    let e3 = inserer_evenement_ancien(&db, 3_600).await;
+    let e4 = inserer_evenement_ancien(&db, 0).await; // récent, remis à tous
+    inserer_remise(&db, e1, "a").await;
+    inserer_remise_etat(&db, e1, "b", "abandoned").await;
+    inserer_remise(&db, e2, "a").await;
+    inserer_remise(&db, e4, "a").await;
+    inserer_remise(&db, e4, "b").await;
     // e4 doit être récent : le fixture l'a horodaté à `now() - 0 s` ; les consommateurs
     // échouent précisément sur les ids des deux événements qui doivent survivre en attente.
     *a.comportement.lock().expect("test mutex is not poisoned") = Comportement::EchecSurIds(vec![e2, e3]);
     *b.comportement.lock().expect("test mutex is not poisoned") = Comportement::EchecSurIds(vec![e2, e3]);
-    let rapport = block(dispatch_once(&db)).expect("cycle de purge PostgreSQL");
+    let rapport = dispatch_once(&db).await.expect("cycle de purge PostgreSQL");
     assert_eq!(
         rapport.purged, 1,
         "seul l'événement ancien soldé à deux — dont par une ligne `abandoned` — est purgé"
     );
-    assert_eq!(compter_evenements(&db), 3, "les trois autres restent en base");
     assert_eq!(
-        compter_remises_dun(&db, e1),
+        compter_evenements(&db).await,
+        3,
+        "les trois autres restent en base"
+    );
+    assert_eq!(
+        compter_remises_dun(&db, e1).await,
         0,
         "les lignes de remise de l'événement purgé sont supprimées d'abord"
     );
-    let _ = block(db.close());
+    let _ = db.close().await;
 }
 
 #[test]
@@ -1451,35 +1495,45 @@ fn scenario_la_purge_respecte_la_retention_et_la_remise_a_tous() {
 const MODE_SANS: &str = "sans_consommateur";
 
 fn corps_sans_consommateur() {
-    poser_cellule(Vec::new());
-    let db = MockDatabase::new(DbBackend::Postgres).into_connection();
-    let rapport = block(dispatch_once(&db)).expect("dispatch sans consommateur");
-    assert_eq!(
-        rapport,
-        DispatchReport {
-            delivered: 0,
-            failed: 0,
-            deferred: 0,
-            abandoned: 0,
-            purged: 0,
-        },
-        "sans consommateur, aucun événement n'est « remis à tous » : rien n'est purgé"
-    );
-    let statements = statements_du_log(db);
-    assert!(
-        statements.is_empty(),
-        "aucun énoncé — pas même une sélection de candidats — n'est émis sans consommateur : {statements:?}"
-    );
-    if let Some(url) = pg_url() {
-        let db = pg_schema_neuf(&url);
-        inserer_evenement_ancien(&db, 3_600);
-        let rapport = block(dispatch_once(&db)).expect("dispatch sans consommateur, PostgreSQL");
-        assert_eq!(rapport.purged, 0, "rien n'est purgé sans consommateur configuré");
-        assert_eq!(compter_evenements(&db), 1, "l'événement ancien reste en base");
-        let _ = block(db.close());
-    } else {
-        saut_pg("sans consommateur, rien n'est purgé");
-    }
+    // Case W6b : le corps s'exécute entier dans un seul runtime — le pool PostgreSQL du
+    // complément y est créé, aucun pool ne traverse deux runtimes.
+    block(async {
+        poser_cellule(Vec::new());
+        let db = MockDatabase::new(DbBackend::Postgres).into_connection();
+        let rapport = dispatch_once(&db).await.expect("dispatch sans consommateur");
+        assert_eq!(
+            rapport,
+            DispatchReport {
+                delivered: 0,
+                failed: 0,
+                deferred: 0,
+                abandoned: 0,
+                purged: 0,
+            },
+            "sans consommateur, aucun événement n'est « remis à tous » : rien n'est purgé"
+        );
+        let statements = statements_du_log(db);
+        assert!(
+            statements.is_empty(),
+            "aucun énoncé — pas même une sélection de candidats — n'est émis sans consommateur : {statements:?}"
+        );
+        if let Some(url) = pg_url() {
+            let db = pg_schema_neuf(&url).await;
+            inserer_evenement_ancien(&db, 3_600).await;
+            let rapport = dispatch_once(&db)
+                .await
+                .expect("dispatch sans consommateur, PostgreSQL");
+            assert_eq!(rapport.purged, 0, "rien n'est purgé sans consommateur configuré");
+            assert_eq!(
+                compter_evenements(&db).await,
+                1,
+                "l'événement ancien reste en base"
+            );
+            let _ = db.close().await;
+        } else {
+            saut_pg("sans consommateur, rien n'est purgé");
+        }
+    });
 }
 
 #[test]
@@ -1505,28 +1559,32 @@ const MODE_PERIODIQUE: &str = "dispatcher_periodique";
 /// — la preuve que c'est bien la cellule qui parle) pour `events:dispatch`, et `None` pour toute
 /// autre clé. Aucune base réelle n'est nécessaire : `interval` ne lit que la cellule.
 fn corps_dispatcher_periodique() {
-    let config = EventsConfig::new(EventKinds::default()).with_limits(EventLimits {
-        tick_secs: 7,
-        ..limites()
+    // Case W6b : le corps s'exécute entier dans un seul runtime (aucun pool PG ici, mais le
+    // scénario suit le même protocole).
+    block(async {
+        let config = EventsConfig::new(EventKinds::default()).with_limits(EventLimits {
+            tick_secs: 7,
+            ..limites()
+        });
+        configure(config).expect("première pose du processus fils : ne peut pas échouer");
+        let db = MockDatabase::new(DbBackend::Postgres).into_connection();
+        let dispatcher = EventsDispatcher::new(db);
+        assert_eq!(
+            dispatcher.prefix(),
+            "events",
+            "le préfixe du dispatcher est « events »"
+        );
+        assert_eq!(
+            dispatcher.interval("events:dispatch").await,
+            Ok(Some(Duration::from_secs(7))),
+            "`interval` de la clé de dispatch rend le tick posé dans la configuration"
+        );
+        assert_eq!(
+            dispatcher.interval("events:autre").await,
+            Ok(None),
+            "toute autre clé rend None : la chaîne s'arrête"
+        );
     });
-    configure(config).expect("première pose du processus fils : ne peut pas échouer");
-    let db = MockDatabase::new(DbBackend::Postgres).into_connection();
-    let dispatcher = EventsDispatcher::new(db);
-    assert_eq!(
-        dispatcher.prefix(),
-        "events",
-        "le préfixe du dispatcher est « events »"
-    );
-    assert_eq!(
-        block(dispatcher.interval("events:dispatch")),
-        Ok(Some(Duration::from_secs(7))),
-        "`interval` de la clé de dispatch rend le tick posé dans la configuration"
-    );
-    assert_eq!(
-        block(dispatcher.interval("events:autre")),
-        Ok(None),
-        "toute autre clé rend None : la chaîne s'arrête"
-    );
 }
 
 #[test]
@@ -1597,74 +1655,78 @@ fn scenario_echeances_reports_et_abandons_sur_postgres_reel() {
             ..limites()
         },
     );
-    let db = pg_schema_neuf(&url);
-    inserer_evenements(&db, 3);
-    let premier = block(dispatch_once(&db)).expect("cycle 1 PostgreSQL");
-    assert_eq!(
-        premier,
-        DispatchReport {
-            delivered: 1,
-            failed: 1,
-            deferred: 1,
-            abandoned: 0,
-            purged: 0,
-        },
-        "un appel par événement : remise, échec, report"
-    );
-    assert_eq!(m.appels(), 3, "les trois événements ont été vus une fois");
-    // Second cycle **avant** toute échéance : la sélection (2) ne rend rien — moitié que
-    // MockDatabase ne peut pas prouver (le `WHERE` n'y est pas évalué).
-    let second = block(dispatch_once(&db)).expect("cycle 2 PostgreSQL");
-    assert_eq!(
-        second,
-        DispatchReport {
-            delivered: 0,
-            failed: 0,
-            deferred: 0,
-            abandoned: 0,
-            purged: 0,
-        },
-        "rien avant l'échéance : le filtre next_attempt_at <= maintenant est évalué"
-    );
-    assert_eq!(m.appels(), 3, "aucun rappel avant échéance");
-    std::thread::sleep(Duration::from_millis(2_500));
-    // Les deux échéances sont passées : reprise de e1 — second essai sur deux → abandon —
-    // et de e2, qui était différé et réussit cette fois.
-    let troisieme = block(dispatch_once(&db)).expect("cycle 3 PostgreSQL");
-    assert_eq!(
-        troisieme,
-        DispatchReport {
-            delivered: 1,
-            failed: 0,
-            deferred: 0,
-            abandoned: 1,
-            purged: 0,
-        },
-        "e2 est remis après son report, e1 est abandonné à son dernier essai"
-    );
-    assert_eq!(
-        ligne_de(&db, 1, "m"),
-        ("abandoned".to_string(), 2),
-        "la ligne de e1 est abandonnée à attempts 2"
-    );
-    assert_eq!(
-        ligne_de(&db, 2, "m"),
-        ("delivered".to_string(), 0),
-        "la ligne de e2 est delivered à attempts 0 : un report n'est pas un essai"
-    );
-    // Cycle de plus : plus aucun appel (abandonné et soldé ne sont plus sélectionnés).
-    let quatrieme = block(dispatch_once(&db)).expect("cycle 4 PostgreSQL");
-    assert_eq!(
-        quatrieme,
-        DispatchReport {
-            delivered: 0,
-            failed: 0,
-            deferred: 0,
-            abandoned: 0,
-            purged: 0,
-        },
-        "une ligne soldée n'est plus jamais remise"
-    );
-    assert_eq!(m.appels(), 5, "deux rappels seulement, aux échéances passées");
-    let _ = block(db.close());
+    // Case W6b : le corps du fils s'exécute **entier** dans le runtime ci-dessous — le pool
+    // PostgreSQL y est créé, aucun pool ne traverse deux runtimes.
+    block(async {
+        let db = pg_schema_neuf(&url).await;
+        inserer_evenements(&db, 3).await;
+        let premier = dispatch_once(&db).await.expect("cycle 1 PostgreSQL");
+        assert_eq!(
+            premier,
+            DispatchReport {
+                delivered: 1,
+                failed: 1,
+                deferred: 1,
+                abandoned: 0,
+                purged: 0,
+            },
+            "un appel par événement : remise, échec, report"
+        );
+        assert_eq!(m.appels(), 3, "les trois événements ont été vus une fois");
+        // Second cycle **avant** toute échéance : la sélection (2) ne rend rien — moitié que
+        // MockDatabase ne peut pas prouver (le `WHERE` n'y est pas évalué).
+        let second = dispatch_once(&db).await.expect("cycle 2 PostgreSQL");
+        assert_eq!(
+            second,
+            DispatchReport {
+                delivered: 0,
+                failed: 0,
+                deferred: 0,
+                abandoned: 0,
+                purged: 0,
+            },
+            "rien avant l'échéance : le filtre next_attempt_at <= maintenant est évalué"
+        );
+        assert_eq!(m.appels(), 3, "aucun rappel avant échéance");
+        tokio::time::sleep(Duration::from_millis(2_500)).await;
+        // Les deux échéances sont passées : reprise de e1 — second essai sur deux → abandon —
+        // et de e2, qui était différé et réussit cette fois.
+        let troisieme = dispatch_once(&db).await.expect("cycle 3 PostgreSQL");
+        assert_eq!(
+            troisieme,
+            DispatchReport {
+                delivered: 1,
+                failed: 0,
+                deferred: 0,
+                abandoned: 1,
+                purged: 0,
+            },
+            "e2 est remis après son report, e1 est abandonné à son dernier essai"
+        );
+        assert_eq!(
+            ligne_de(&db, 1, "m").await,
+            ("abandoned".to_string(), 2),
+            "la ligne de e1 est abandonnée à attempts 2"
+        );
+        assert_eq!(
+            ligne_de(&db, 2, "m").await,
+            ("delivered".to_string(), 0),
+            "la ligne de e2 est delivered à attempts 0 : un report n'est pas un essai"
+        );
+        // Cycle de plus : plus aucun appel (abandonné et soldé ne sont plus sélectionnés).
+        let quatrieme = dispatch_once(&db).await.expect("cycle 4 PostgreSQL");
+        assert_eq!(
+            quatrieme,
+            DispatchReport {
+                delivered: 0,
+                failed: 0,
+                deferred: 0,
+                abandoned: 0,
+                purged: 0,
+            },
+            "une ligne soldée n'est plus jamais remise"
+        );
+        assert_eq!(m.appels(), 5, "deux rappels seulement, aux échéances passées");
+        let _ = db.close().await;
+    });
 }
