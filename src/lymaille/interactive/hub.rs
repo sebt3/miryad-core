@@ -1665,8 +1665,8 @@ pub(crate) mod tests {
     /// retour de `subscribe_from` — la course n'avait jamais lieu et la déduplication par
     /// curseur n'était pas exercée. Sans couture dans `subscribe_from` l'interleaving exact
     /// n'est pas branchable à l'octet près (`[?]` dans la spec) ; la construction ci-dessous le
-    /// rend déterministe par l'ordre du pool SQLite (pool d'une connexion, sémaphore
-    /// d'acquisition en FIFO chez sqlx/tokio) :
+    /// rend déterministe par l'ordre du pool PostgreSQL à une connexion (sémaphore d'acquisition
+    /// en FIFO chez sqlx/tokio) :
     /// 1. le test retient l'unique connexion du pool ;
     /// 2. le sixième événement est émis : la tâche d'écriture s'aligne sur le pool, PREMIÈRE
     ///    attendante ;
@@ -1681,11 +1681,22 @@ pub(crate) mod tests {
     ///    attendants dans l'autre ordre, cette affirmation rougit au lieu de laisser un test
     ///    silencieusement non discriminant.
     /// Ensuite : la trame directe du 6 est déduppliquée par curseur, puis silence.
+    ///
+    /// Test de banc PostgreSQL (`hub.sdd`, case Q6, 2026-12-05, même règle que la case Q2,
+    /// `DEC-4` : PostgreSQL seul moteur de test) : un schéma neuf, un pool à UNE connexion
+    /// (`test_db_pg_une_connexion`), refus explicite de toute autre base. Sous `test_db()` et
+    /// PostgreSQL le pool en a plusieurs, la relecture passe avant le commit ; assertions
+    /// inchangées, seul le montage change.
     #[tokio::test]
+    #[ignore = "exige PostgreSQL (MIRYAD_TEST_PG_URL)"]
     async fn reprise_apres_un_curseur_sans_trou_ni_doublon() {
         use sea_orm::TransactionTrait as _;
 
-        let db = crate::lymaille::store::test_support::test_db().await;
+        let db = crate::lymaille::store::test_support::test_db_pg_une_connexion().await;
+        assert!(
+            db.get_database_backend() == sea_orm::DbBackend::Postgres,
+            "exige PostgreSQL (MIRYAD_TEST_PG_URL)"
+        );
         let log = SeaEventLog::new(db.clone());
         let hub = EventHub::new(None, 256).with_log(SeaEventLog::new(db.clone()), journal_config());
         hub.register(&session("s1"), "alice");
