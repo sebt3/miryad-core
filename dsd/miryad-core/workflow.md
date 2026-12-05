@@ -438,8 +438,8 @@ S'appliquent `miryad-core#CON-1` (bibliothèque, pas déployable), `miryad-core#
       échecs d'exécution (écarté : exige de classer chaque cause de `StepError`).
     - **Consequences:** `StepDefinition` gagne un quatrième champ (`on_failure`, cassure assumée pour les hôtes qui la construisent par littéral, API instable avant 1.0) ; `OnFailure`
       est ré-exporté à plat ; l'interpréteur absorbe l'`Err` d'un step `continue` sans interrompre la couche ; le kind `subworkflow` ne change pas (l'échec de l'enfant est déjà une
-      erreur terminale du step parent) ; aucune migration, un DAG sans le champ se relit et se réécrit à l'identique.
-    - **Source:** user instruction, 2026-11-23
+      erreur terminale du step parent) ; aucune migration, un DAG sans le champ se relit et se réécrit à l'identique. **Annulation (précisé le 2026-12-05, constat du validator du lot `on_failure`)** : annuler ou tuer l'invocation d'un step isolé, ou le run enfant d'un `subworkflow`, le fait échouer (le `409` revient comme `Err` terminal du step) — sous `continue`, cet échec est absorbé comme les autres et le run se poursuit. Pour arrêter tout le run, on annule le run parent : cette annulation-là n'atteint jamais le règlement du step (`settle`). Aucun code dédié.
+    - **Source:** user instruction, 2026-11-23 ; précision sur l'annulation, user instruction, 2026-12-05
 
 ## Operations and Resilience
 
