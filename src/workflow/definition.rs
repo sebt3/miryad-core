@@ -61,6 +61,40 @@ pub struct StepDefinition {
     /// table reste vide et n'est jamais réécrite.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub exports: BTreeMap<String, String>,
+    /// Politique d'échec du step (amendement 2026-11-23, issue #26, DSD `workflow` `FR-22`,
+    /// `DEC-16`) : [`OnFailure::Fail`] par défaut, jamais réécrit ; [`OnFailure::Continue`]
+    /// absorbe un échec terminal du step en sortie d'erreur (./interpreter.sdd, étape d').
+    /// `#[serde(default, skip_serializing_if = "OnFailure::is_fail")]` : un DAG écrit sans ce
+    /// champ reste lisible à l'identique et se réécrit sans lui ; toute autre valeur de texte
+    /// est une erreur de désérialisation.
+    #[serde(default, skip_serializing_if = "OnFailure::is_fail")]
+    pub on_failure: OnFailure,
+}
+
+/// Politique d'échec d'un step (amendement 2026-11-23, issue #26, DSD `workflow` `FR-22`,
+/// `DEC-16`) : ce que devient l'échec **terminal** du step — jamais un échec transitoire
+/// (rejoué par Restate), jamais un step ignoré par `when` (il n'a pas échoué).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OnFailure {
+    /// L'échec terminal interrompt le run (défaut, jamais réécrit dans le JSON).
+    #[default]
+    Fail,
+    /// L'échec terminal est absorbé : le step compte terminé avec la sortie
+    /// `{"error": {"message": …}}`, ses dépendants s'exécutent sans propagation
+    /// (./interpreter.sdd, `settle`, étape d').
+    Continue,
+}
+
+impl OnFailure {
+    /// `true` pour [`OnFailure::Fail`] — consommé par le `skip_serializing_if` du champ
+    /// `on_failure` de [`StepDefinition`] (./definition.sdd `Must`) : le défaut n'est jamais
+    /// réécrit dans le JSON.
+    #[must_use]
+    #[allow(clippy::trivially_copy_pass_by_ref)] // ./definition.sdd (2026-11-23, #26) : `&self` imposé — serde appelle `skip_serializing_if` avec `&champ`.
+    pub(crate) const fn is_fail(&self) -> bool {
+        matches!(self, Self::Fail)
+    }
 }
 
 /// Enveloppe fine d'une liste de steps : le type de la colonne `steps` (JSON) de [`Model`].
@@ -500,6 +534,7 @@ mod tests {
     use super::DagSteps;
     use super::Entity;
     use super::Model;
+    use super::OnFailure;
     use super::StepDefinition;
     use super::validate_dag;
     use crate::auth::AuthPrincipal;
@@ -528,6 +563,7 @@ mod tests {
             when: None,
             run_if_skipped: false,
             exports: std::collections::BTreeMap::new(),
+            on_failure: OnFailure::default(),
         }
     }
 
@@ -796,6 +832,94 @@ mod tests {
         assert_eq!(
             rendu, json_avant,
             "le round-trip ne doit ni inventer ni perdre de clé"
+        );
+    }
+
+    // ---------------------------------------------------------------------------
+    // Politique d'échec `on_failure` (issue #26, DSD `workflow` `FR-22`/`DEC-16`) —
+    // forme du champ : round-trip JSON (le défaut `fail` jamais réécrit, `continue` lu
+    // et réécrit, toute autre valeur refusée) et neutralité structurelle (`validate_dag`
+    // ne change pas : `on_failure` n'est jamais une erreur structurelle).
+    // ---------------------------------------------------------------------------
+
+    /// Scenario « un DAG sans `on_failure` garde son JSON » (#26) : un DAG écrit comme
+    /// avant l'amendement (aucune clé `on_failure`) se désérialise avec `OnFailure::Fail`
+    /// partout et se resérialise à l'identique — le défaut n'est jamais réécrit.
+    #[test]
+    fn un_dag_sans_on_failure_garde_son_json() {
+        let json_avant = serde_json::json!([
+            { "id": "A", "depends_on": [], "kind": "entree", "config": { "s": 1 } },
+            { "id": "B", "depends_on": ["A"], "kind": "transform", "config": {} }
+        ]);
+        let dag: DagSteps =
+            serde_json::from_value(json_avant.clone()).expect("le JSON d'avant l'amendement se lit");
+        assert!(
+            dag.0.iter().all(|etape| etape.on_failure == OnFailure::Fail),
+            "`on_failure` vaut `Fail` partout : {dag:?}"
+        );
+        let rendu = serde_json::to_value(&dag).expect("un `DagSteps` se sérialise");
+        assert_eq!(
+            rendu, json_avant,
+            "le round-trip ne doit ni inventer ni perdre de clé"
+        );
+    }
+
+    /// Scenario « `on_failure continue` se lit et se réécrit » (#26) : un step portant
+    /// `"on_failure": "continue"` se désérialise en `OnFailure::Continue` et le JSON
+    /// réécrit contient `"on_failure":"continue"`.
+    #[test]
+    fn on_failure_continue_se_lit_et_se_reecrit() {
+        let json_avec = serde_json::json!([
+            { "id": "A", "depends_on": [], "kind": "noop", "config": {}, "on_failure": "continue" }
+        ]);
+        let dag: DagSteps =
+            serde_json::from_value(json_avec.clone()).expect("un `on_failure: continue` se lit");
+        assert_eq!(
+            dag.0.first().expect("la fixture porte un step").on_failure,
+            OnFailure::Continue
+        );
+        let rendu = serde_json::to_value(&dag).expect("un `DagSteps` se sérialise");
+        assert_eq!(rendu, json_avec, "le `continue` relu se réécrit à l'identique");
+        assert_eq!(
+            rendu.get(0).and_then(|etape| etape.get("on_failure")),
+            Some(&serde_json::json!("continue")),
+            "la clé `on_failure` est bien réécrite dans le JSON"
+        );
+    }
+
+    /// Scenario « une valeur d'`on_failure` inconnue est refusée » (#26) : `"retry"` et
+    /// `"Continue"` (majuscule) sont des erreurs de désérialisation — aucune tolérance,
+    /// aucune valeur par défaut substituée (`#[serde(rename_all = "lowercase")]`, pas de
+    /// `#[serde(other)]`).
+    #[test]
+    fn une_valeur_d_on_failure_inconnue_est_refusee() {
+        for valeur in ["retry", "Continue"] {
+            let json_invalide = serde_json::json!([
+                { "id": "A", "depends_on": [], "kind": "noop", "config": {}, "on_failure": valeur }
+            ]);
+            assert!(
+                serde_json::from_value::<DagSteps>(json_invalide).is_err(),
+                "la valeur {valeur:?} doit être refusée, sans substitution par défaut"
+            );
+        }
+    }
+
+    /// Scenario « `on_failure` n'est jamais une erreur structurelle » (#26) : un DAG
+    /// valide dont un step porte `on_failure: continue` et dont un dépendant lit
+    /// `/error` par `when` passe `validate_dag` — la lecture de `/error` est un `when`
+    /// ordinaire sur une dépendance directe, `validate_dag` ne gagne aucune étape.
+    #[test]
+    fn on_failure_n_est_jamais_une_erreur_structurelle() {
+        let mut a = etape("A", &[]);
+        a.on_failure = OnFailure::Continue;
+        let mut b = etape("B", &["A"]);
+        b.when = Some(quand(
+            serde_json::json!({ "step": "A", "path": "/error", "op": "exists" }),
+        ));
+        let resultat = validate_dag(&[a, b]);
+        assert!(
+            resultat.is_ok(),
+            "`on_failure` n'ajoute aucune erreur structurelle : {resultat:?}"
         );
     }
 
@@ -1124,6 +1248,7 @@ mod tests {
                 when: None,
                 run_if_skipped: false,
                 exports: std::collections::BTreeMap::new(),
+                on_failure: OnFailure::default(),
             },
             StepDefinition {
                 id: "B".to_string(),
@@ -1133,6 +1258,7 @@ mod tests {
                 when: None,
                 run_if_skipped: false,
                 exports: std::collections::BTreeMap::new(),
+                on_failure: OnFailure::default(),
             },
             StepDefinition {
                 id: "C".to_string(),
@@ -1144,6 +1270,7 @@ mod tests {
                 when: None,
                 run_if_skipped: false,
                 exports: std::collections::BTreeMap::new(),
+                on_failure: OnFailure::default(),
             },
         ]);
 

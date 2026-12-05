@@ -44,8 +44,8 @@ pub use client::{
 };
 pub use definition::{
     ActiveModel as WorkflowDefinitionActiveModel, Column as WorkflowDefinitionColumn, DagSteps,
-    Entity as WorkflowDefinition, Model as WorkflowDefinitionModel, StepDefinition, WorkflowPolicy,
-    configure_policy,
+    Entity as WorkflowDefinition, Model as WorkflowDefinitionModel, OnFailure, StepDefinition,
+    WorkflowPolicy, configure_policy,
 };
 pub use dispatcher::{StepDispatcher, recommended_options};
 pub use durable::{MiryadDurableStep, StepContext};
@@ -123,12 +123,16 @@ mod tests {
             _: Option<crate::workflow::PeriodicJobs>,
         ) {
         }
+        // Amendement 2026-12-05 (`on_failure`, issue #26, DSD `workflow` `FR-22`) : l'énumération
+        // de la politique d'échec en position de type — sans jamais nommer `definition`.
+        fn witness_on_failure(_: Option<crate::workflow::OnFailure>) {}
         witness_execution(None, None, None, None);
         witness_definition(None, None, None, None);
         witness_lot_26(None, None, None, None);
         witness_admin(None, None, None);
         witness_predicate(None, None);
         witness_periodic(None, None, None);
+        witness_on_failure(None);
         // Neuvième chemin : `configure_policy`, référencé en valeur sans être appelé — sa sémantique
         // `OnceLock` est prouvée par `tests/workflow_policy.rs`, hors de ce scénario.
         std::hint::black_box(crate::workflow::configure_policy);

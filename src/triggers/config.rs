@@ -258,6 +258,7 @@ mod tests {
     use crate::triggers::error::TriggersError;
     use crate::workflow::client::WorkflowConfig;
     use crate::workflow::definition::DagSteps;
+    use crate::workflow::definition::OnFailure;
     use crate::workflow::definition::StepDefinition;
 
     /// DAG d'un step : le plus petit DAG nommable — la configuration ne le valide pas
@@ -271,6 +272,7 @@ mod tests {
             when: None,
             run_if_skipped: false,
             exports: std::collections::BTreeMap::new(),
+            on_failure: OnFailure::default(),
         }])
     }
 

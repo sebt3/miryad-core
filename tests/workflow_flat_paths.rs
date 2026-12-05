@@ -82,12 +82,16 @@ fn chemins_plats_resolvent_depuis_l_exterieur() {
         _: Option<miryad_core::workflow::PeriodicJobs>,
     ) {
     }
+    // Amendement 2026-12-05 (`on_failure`, issue #26, DSD `workflow` `FR-22`) : l'énumération de
+    // la politique d'échec en position de type — sans jamais nommer `definition`.
+    fn witness_on_failure(_: Option<miryad_core::workflow::OnFailure>) {}
     witness_execution(None, None, None, None);
     witness_definition(None, None, None, None);
     witness_lot_26(None, None, None, None);
     witness_admin(None, None, None);
     witness_predicate(None, None);
     witness_periodic(None, None, None);
+    witness_on_failure(None);
     std::hint::black_box(miryad_core::workflow::configure_policy);
     // Les quatre fonctions d'administration en position de valeur, sans appel (mêmes motifs que
     // `configure_policy` ci-dessus : la résolution du chemin plat est la seule chose prouvée).

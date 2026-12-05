@@ -32,6 +32,7 @@ use serde::Deserialize;
 use serde::Serialize;
 
 use super::definition::DagSteps;
+use super::definition::OnFailure;
 use super::definition::StepDefinition;
 use super::definition::validate_dag;
 use super::dispatcher::StepInvocation;
@@ -195,7 +196,7 @@ impl DagInterpreter {
 /// conversion en `HandlerError` n'a lieu que dans `run`. La marche elle-même reste insécable du
 /// `WorkflowContext` (borne des `Tasks` de ./interpreter.sdd) : ses parties décidables sans lui
 /// ([`ready_steps`], [`apply_decisions`], [`build_inputs`], [`collect_exports`],
-/// [`build_invocation`]) sont testées en unitaire.
+/// [`build_invocation`], [`settle`]) sont testées en unitaire.
 async fn marche(
     ctx: &WorkflowContext<'_>,
     dag: &DagSteps,
@@ -300,21 +301,38 @@ async fn marche(
             let Some(id) = ready_ids.get(idx) else {
                 return Err(TerminalError::new("internal index out of bounds"));
             };
-            // Premier `Err` de step observé : propagé immédiatement (issue terminale, rendue
-            // `HandlerError` au retour de `run`), sans attendre les frères encore en vol ni
-            // les annuler — un step frère dispatché poursuit ses effets de bord côté
-            // ./dispatcher.rs, son résultat n'est simplement plus attendu (`Tasks` actée
-            // 2026-09-23).
-            let Json(output) = result?;
+            // Étape d' (amendement 2026-11-23, issue #26, DSD `workflow` `FR-22`/`DEC-16`) —
+            // règlement du `result` par [`settle`], le step étant le `StepDefinition` poussé à
+            // l'index `idx` (retrouvé comme `ready_ids`, jamais par indexation `[]`) : l'`Err`
+            // d'un step `on_failure: continue` est **absorbé** en `Ok` de sa sortie d'erreur et
+            // suit l'étape e (`results`, `completed`, **pas** `skipped` : ses dépendants
+            // s'exécutent, sans propagation) ; l'`Err` d'un step `fail` suit l'étape d
+            // inchangée. Le repli sur un `None` de `poussees.get` est défensif, hors contrat :
+            // `poussees` et les poussées de `futures` sont construits dans la même boucle, même
+            // longueur.
+            let Some(etape) = poussees.get(idx).copied() else {
+                return Err(TerminalError::new("internal index out of bounds"));
+            };
+            let absorbe = result.is_err() && etape.on_failure == OnFailure::Continue;
+            let output = settle(etape, result.map(|Json(valeur)| valeur))?;
+            // Premier `Err` de step observé et non absorbé : propagé immédiatement (issue
+            // terminale, rendue `HandlerError` au retour de `run`), sans attendre les frères
+            // encore en vol ni les annuler — un step frère dispatché poursuit ses effets de bord
+            // côté ./dispatcher.rs, son résultat n'est simplement plus attendu (`Tasks` actée
+            // 2026-09-23). L'`Err` absorbée, elle, est tracée (étape d') — `step_id` seul,
+            // jamais le message, qui peut citer des valeurs.
+            if absorbe {
+                tracing::warn!(
+                    step_id = %id,
+                    "step en échec terminal, erreur absorbée par `on_failure: continue`"
+                );
+            }
             // Étape 2.e (amendement 2026-11-18, issue #85) — collecte des exports nommés du
-            // step terminé : un step `Run` couronné en `Ok` alimente la table `exports` ;
-            // un step ignoré n'y parvient jamais (aucun résultat à collecter). Le repli sur
-            // un `None` de `poussees.get` est défensif, hors contrat : `poussees` et les
-            // poussées de `futures` sont construits dans la même boucle, même longueur.
-            if let Some(etape) = poussees.get(idx).copied() {
-                for (nom, valeur) in collect_exports(etape, &output) {
-                    exports.insert(nom, valeur);
-                }
+            // step terminé : un step `Run` couronné en `Ok` (ou absorbé en sa sortie d'erreur,
+            // #26) alimente la table `exports` ; un step ignoré n'y parvient jamais (aucun
+            // résultat à collecter).
+            for (nom, valeur) in collect_exports(etape, &output) {
+                exports.insert(nom, valeur);
             }
             results.insert(id.clone(), output);
             completed.insert(id.clone());
@@ -522,6 +540,31 @@ pub(crate) fn build_invocation(
     }
 }
 
+/// Sortie d'erreur d'un step en échec terminal absorbé (amendement 2026-11-23, issue #26, DSD
+/// `workflow` `FR-22`) : `{"error": {"message": <message>}}`, rien d'autre — l'objet reste
+/// ouvert, aucun champ inventé. Fonction pure, sans `ctx`.
+pub(crate) fn failure_output(message: &str) -> serde_json::Value {
+    serde_json::json!({ "error": { "message": message } })
+}
+
+/// Règlement du `result` d'un step avant les étapes d. et e. de [`marche`] (amendement
+/// 2026-11-23, issue #26, DSD `workflow` `FR-22`/`DEC-16`) : `Ok(v)` rend `Ok(v)` ; l'`Err(e)`
+/// d'un step `on_failure: continue` est absorbé en `Ok(failure_output(e.message()))` — ses
+/// dépendants s'exécutent, sans propagation ; l'`Err(e)` d'un step `fail` (défaut) est rendue
+/// **inchangée** (code et message intacts — `TerminalError::message()` est le texte sans code de
+/// `restate-sdk` `0.12.1`). Fonction pure, sans `ctx` : la décision est une fonction pure du
+/// résultat journalisé et du champ du step — **rejeu identique après crash** (`NFR-1`).
+pub(crate) fn settle(
+    step: &StepDefinition,
+    result: Result<serde_json::Value, TerminalError>,
+) -> Result<serde_json::Value, TerminalError> {
+    match result {
+        Ok(valeur) => Ok(valeur),
+        Err(erreur) if step.on_failure == OnFailure::Continue => Ok(failure_output(erreur.message())),
+        Err(erreur) => Err(erreur),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::RunInput;
@@ -529,16 +572,20 @@ mod tests {
     use super::RunOutcome;
     use super::SkipReason;
     use super::StepDecision;
+    use super::TerminalError;
     use super::apply_decisions;
     use super::build_inputs;
     use super::build_invocation;
     use super::collect_exports;
     use super::decide;
+    use super::failure_output;
     use super::parse_depth;
     use super::ready_steps;
+    use super::settle;
     #[cfg(feature = "events")]
     use super::should_emit_run_finished;
     use crate::workflow::definition::DagSteps;
+    use crate::workflow::definition::OnFailure;
     use crate::workflow::definition::StepDefinition;
     use serde_json::json;
     use std::collections::HashMap;
@@ -559,6 +606,7 @@ mod tests {
             when: None,
             run_if_skipped: false,
             exports: std::collections::BTreeMap::new(),
+            on_failure: OnFailure::default(),
         }
     }
 
@@ -691,6 +739,7 @@ mod tests {
             when: None,
             run_if_skipped: false,
             exports: std::collections::BTreeMap::new(),
+            on_failure: OnFailure::default(),
         };
         let vars = json!({"project": "p1"})
             .as_object()
@@ -777,6 +826,7 @@ mod tests {
             when: None,
             run_if_skipped: false,
             exports: std::collections::BTreeMap::new(),
+            on_failure: OnFailure::default(),
         };
 
         let declenche = build_invocation(
@@ -1309,6 +1359,101 @@ mod tests {
         assert!(
             !should_emit_run_finished(1, RunOutcome::Succeeded),
             "profondeur 1 : rien — seule l'issue d'un run de premier niveau s'émet"
+        );
+    }
+
+    // ---------------------------------------------------------------------------
+    // Politique d'échec `on_failure` (issue #26, arbitré le 2026-11-23, DSD `workflow`
+    // `FR-22`/`DEC-16`) — `settle` et `failure_output`, fonctions pures testées sans
+    // contexte Restate (mêmes bornes de tranchage que #84/#85 : le câblage de l'étape d'
+    // dans la boucle de `run` relève des intégrations `#[ignore]` de
+    // ../../tests/workflow_restate.rs).
+    // ---------------------------------------------------------------------------
+
+    /// Scenario « settle laisse passer un succès » (#26) : un `Ok` traverse `settle` inchangé,
+    /// quelle que soit la politique du step — ici `on_failure: continue`.
+    #[test]
+    fn settle_laisse_passer_un_succes() {
+        let mut step = etape("A", &[]);
+        step.on_failure = OnFailure::Continue;
+        let valeur = settle(&step, Ok(json!({ "v": 1 })))
+            .expect("un succès traverse `settle` en `Ok`, quelle que soit la politique");
+        assert_eq!(valeur, json!({ "v": 1 }), "un succès rend sa valeur inchangée");
+    }
+
+    /// Scenario « settle absorbe l'échec d'un step continue » (#26) : l'`Err` d'un step
+    /// `on_failure: continue` est absorbé en `Ok` de la sortie d'erreur — `{"error":
+    /// {"message": "boom"}}`, sans aucun autre champ.
+    #[test]
+    fn settle_absorbe_l_echec_d_un_step_continue() {
+        let mut step = etape("A", &[]);
+        step.on_failure = OnFailure::Continue;
+        let valeur = settle(&step, Err(TerminalError::new("boom")))
+            .expect("l'`Err` d'un step `continue` est absorbé en `Ok`");
+        assert_eq!(
+            valeur,
+            json!({ "error": { "message": "boom" } }),
+            "l'`Err` absorbé porte exactement la sortie d'erreur, sans autre champ"
+        );
+    }
+
+    /// Scenario « settle propage l'échec d'un step fail » (#26) : l'`Err` d'un step `fail`
+    /// (défaut) est rendue inchangée — même code, même message, rien d'absorbé.
+    #[test]
+    fn settle_propage_l_echec_d_un_step_fail() {
+        let step = etape("A", &[]); // `on_failure: fail`, le défaut
+        let resultat = settle(&step, Err(TerminalError::new_with_code(422, "boom")));
+        let propagee = resultat.expect_err("un step `fail` propage son `Err`, rien n'est absorbé");
+        assert_eq!(propagee.code(), 422, "le code terminal est intact");
+        assert_eq!(propagee.message(), "boom", "le message terminal est intact");
+    }
+
+    /// Scenario « l'échec absorbé laisse les dépendants s'exécuter » (#26) : `A` (`continue`)
+    /// en échec terminal n'est pas dans `skipped` — sa sortie dans `results` est la sortie
+    /// d'erreur absorbée ; `B`, qui dépend de `A` sans `when`, rend `Run` et reçoit cette
+    /// sortie en entrée : aucune propagation d'ignorance.
+    #[test]
+    fn l_echec_absorbe_laisse_les_dependants_s_executer() {
+        let b = etape("B", &["A"]);
+        let vars = serde_json::Map::new();
+        let results: HashMap<String, serde_json::Value> =
+            HashMap::from([("A".to_string(), failure_output("boom"))]);
+        assert_eq!(
+            decide(&b, &skipped(&[]), &vars, &results, &HashMap::new()),
+            StepDecision::Run,
+            "un échec absorbé n'est pas une ignorance : `B` s'exécute"
+        );
+        assert_eq!(
+            build_inputs(&b, &results, &skipped(&[])),
+            HashMap::from([("A".to_string(), json!({ "error": { "message": "boom" } }))]),
+            "l'entrée de `A` porte la sortie d'erreur absorbée"
+        );
+    }
+
+    /// Scenario « la sortie d'erreur se lit par when » (#26) : le pointeur `/error` d'un `when`
+    /// lit la sortie d'erreur absorbée ; sans absorption (sortie `{"v": "ok"}`), le même `when`
+    /// est faux.
+    #[test]
+    fn la_sortie_d_erreur_se_lit_par_when() {
+        let mut b = sans_quand("B", &["A"]);
+        b.when = Some(quand(json!({ "step": "A", "path": "/error", "op": "exists" })));
+        let vars = serde_json::Map::new();
+        let vide = HashSet::new();
+
+        let avec_absorption: HashMap<String, serde_json::Value> =
+            HashMap::from([("A".to_string(), json!({ "error": { "message": "boom" } }))]);
+        assert_eq!(
+            decide(&b, &vide, &vars, &avec_absorption, &HashMap::new()),
+            StepDecision::Run,
+            "`/error` existe sur la sortie absorbée : le `when` est vrai"
+        );
+
+        let sans_absorption: HashMap<String, serde_json::Value> =
+            HashMap::from([("A".to_string(), json!({ "v": "ok" }))]);
+        assert_eq!(
+            decide(&b, &vide, &vars, &sans_absorption, &HashMap::new()),
+            StepDecision::Skip(SkipReason::When),
+            "sans absorption, `/error` est absent : le `when` est faux"
         );
     }
 }

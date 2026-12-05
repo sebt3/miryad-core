@@ -26,6 +26,7 @@ use crate::triggers::config::InternalBinding;
 use crate::triggers::error::TriggersError;
 use crate::users::user::SYSTEM_SUBJECT;
 use crate::workflow::definition::DagSteps;
+use crate::workflow::definition::OnFailure;
 use crate::workflow::definition::StepDefinition;
 use crate::workflow::step::MiryadWorkflowStep;
 use crate::workflow::step::RunInfo;
@@ -120,6 +121,7 @@ pub fn embedding_reconcile_binding(
         when: None,
         run_if_skipped: false,
         exports: BTreeMap::new(),
+        on_failure: OnFailure::default(),
     }]);
     // L'intervalle est validé **même sans fournisseur** (`./step.sdd`, `Must`) : le
     // constructeur d'`InternalBinding` vérifie nom et bornes avant toute décision.

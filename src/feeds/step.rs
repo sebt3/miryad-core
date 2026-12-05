@@ -28,6 +28,7 @@ use crate::triggers::config::InternalBinding;
 use crate::triggers::error::TriggersError;
 use crate::users::user::SYSTEM_SUBJECT;
 use crate::workflow::definition::DagSteps;
+use crate::workflow::definition::OnFailure;
 use crate::workflow::definition::StepDefinition;
 use crate::workflow::step::MiryadWorkflowStep;
 use crate::workflow::step::RunInfo;
@@ -139,6 +140,7 @@ pub fn feeds_poll_binding(interval_secs: i64) -> Result<InternalBinding, Trigger
         when: None,
         run_if_skipped: false,
         exports: BTreeMap::new(),
+        on_failure: OnFailure::default(),
     }]);
     InternalBinding::new(LIAISON, interval_secs, dag)
 }

@@ -488,6 +488,7 @@ mod tests {
     use crate::workflow::client::WorkflowConfig;
     use crate::workflow::definition;
     use crate::workflow::definition::DagSteps;
+    use crate::workflow::definition::OnFailure;
     use crate::workflow::definition::StepDefinition;
     use crate::workflow::periodic::JobUnavailable;
     use crate::workflow::periodic::PeriodicJob as _;
@@ -527,6 +528,7 @@ mod tests {
             when: None,
             run_if_skipped: false,
             exports: std::collections::BTreeMap::new(),
+            on_failure: OnFailure::default(),
         }])
     }
 

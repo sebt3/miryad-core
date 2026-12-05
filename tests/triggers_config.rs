@@ -49,6 +49,7 @@ use miryad_core::triggers::config::TriggersConfig;
 use miryad_core::triggers::config::configure;
 use miryad_core::workflow::client::WorkflowConfig;
 use miryad_core::workflow::definition::DagSteps;
+use miryad_core::workflow::definition::OnFailure;
 use miryad_core::workflow::definition::StepDefinition;
 
 /// DAG d'un step : la configuration le porte sans le valider.
@@ -61,6 +62,7 @@ fn dag_un_step(script: &str) -> DagSteps {
         when: None,
         run_if_skipped: false,
         exports: std::collections::BTreeMap::new(),
+        on_failure: OnFailure::default(),
     }])
 }
 

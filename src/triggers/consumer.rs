@@ -361,6 +361,7 @@ mod tests {
     use crate::workflow::client::WorkflowConfig;
     use crate::workflow::definition;
     use crate::workflow::definition::DagSteps;
+    use crate::workflow::definition::OnFailure;
     use crate::workflow::definition::StepDefinition;
     use sea_orm::DatabaseConnection;
     use sea_orm::DbBackend;
@@ -397,6 +398,7 @@ mod tests {
             when: None,
             run_if_skipped: false,
             exports: std::collections::BTreeMap::new(),
+            on_failure: OnFailure::default(),
         }])
     }
 

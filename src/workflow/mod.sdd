@@ -45,12 +45,16 @@ Must:
     `workflow` elle-même (./rhai_step.sdd : le kind `"rhai"` compile dès que `workflow` est active,
     pas derrière une feature séparée — décision actée lors de la rédaction de ce fichier, cohérente
     avec `mcp` qui active `vynil-core` sans sous-feature dédiée).
-  Ré-exporter à plat, `pub use`, exactement : `client::{WorkflowConfig, RunHandle,
-    register_deployment, trigger_run, invocation_statuses, list_invocations, cancel_invocation, invocation_journal, InvocationStatus, InvocationFilter, JournalEntry}` (amendement du 2026-11-13, issue #80) ; `definition::{Entity as WorkflowDefinition, Column as
-    WorkflowDefinitionColumn, Model as WorkflowDefinitionModel, ActiveModel as
-    WorkflowDefinitionActiveModel, StepDefinition, OnFailure, DagSteps, WorkflowPolicy, configure_policy}` ;
+  Ré-exporter à plat, `pub use`, exactement (réaligné le 2026-12-05 sur les `pub use` de ./mod.rs, case `on_failure` ; les ré-exports sous feature
+    `matrix`, `lymaille`, `systemone` restent portés par leurs paragraphes d'amendement) : `client::{WorkflowConfig, RunHandle,
+    register_deployment, trigger_run, trigger_run_named, resolve_awakeable, reject_awakeable, invocation_statuses, list_invocations,
+    cancel_invocation, invocation_journal, InvocationStatus, InvocationFilter, JournalEntry}` (amendement du 2026-11-13, issue #80 ;
+    `trigger_run_named` amendement 2026-11-27, `events#FR-8` ; `resolve_awakeable`/`reject_awakeable` issue #26, 2026-11-14) ;
+    `definition::{Entity as WorkflowDefinition, Column as WorkflowDefinitionColumn, Model as WorkflowDefinitionModel, ActiveModel as
+    WorkflowDefinitionActiveModel, StepDefinition, OnFailure, DagSteps, WorkflowPolicy, configure_policy}` (`OnFailure` : issue #26, 2026-11-23) ;
     `dispatcher::{StepDispatcher, recommended_options}` ; `durable::{MiryadDurableStep, StepContext}` ; `error::WorkflowError` ;
-    `interpreter::DagInterpreter` ; `rhai_step::RhaiStep` ; `subworkflow::SubWorkflowStep` ;
+    `interpreter::DagInterpreter` ; `periodic::{Periodic, PeriodicJob, PeriodicJobs, start_periodic}` (amendement 2026-11-24, `triggers#DEC-1`) ;
+    `predicate::{Op, Predicate}` (amendement 2026-11-18, issue #84) ; `rhai_step::RhaiStep` ; `subworkflow::SubWorkflowStep` ;
     `step::{MiryadWorkflowStep, RunInfo, StepError, StepRegistry}`. Chemins consommés : `miryad_core::workflow::WorkflowConfig`,
     `miryad_core::workflow::DagInterpreter`, etc. — jamais `miryad_core::workflow::client::WorkflowConfig`
     (à la différence de `resource.rs`/`Must not` qui refuse tout ré-export racine : ce module a
@@ -244,7 +248,8 @@ Tasks:
       Arbitré 2026-11-27 (développeur principal) : rafraîchi dans la case `on_failure` ci-dessous.
     - `[?]` Le validator : des commandes de banc restent à la forme fautive ou sans filtre HORS des quatre fichiers de la case — /src/events/dispatch.sdd:83 (sans filtre de module), ./periodic.sdd:80, /tests/matrix_live.rs:35, /src/dashboards/migration.rs:254. Dans une case ultérieure, ou laissées telles quelles ? Choix provisoire : laissées telles quelles, seul le libellé de la case a été joué.
       Arbitré 2026-11-27 (développeur principal) : reprises au passage des bancs, avant la livraison. Les quatre commandes citées sont syntaxiquement valides ; sans filtre, elles jouent tous les tests `#[ignore]` de leur cible.
-  [ ] Politique d'échec `on_failure` (issue #26, arbitré le 2026-11-23, DSD `workflow` `FR-22`, `DEC-16`) : ./mod.rs ré-exporte à plat `definition::OnFailure` (avec `StepDefinition`, dont il figure dans la signature publique) ; le test de chemins plats (`../../tests/workflow_flat_paths.rs` et le `mod tests` de ./mod.rs) l'ajoute à la liste, rouge d'abord ; mise à jour du `Must` (liste plate) en même temps, réalignée sur les `pub use` de ./mod.rs (dont `trigger_run_named`, `resolve_awakeable`, `reject_awakeable`, arbitré 2026-11-27). Après ./definition.sdd, même branche `feat/on-failure` ; `StepDefinition` y figure déjà, donc seul le chemin plat de `OnFailure` est neuf. Fichiers : ./mod.rs, ../../tests/workflow_flat_paths.rs.
+  [x] Politique d'échec `on_failure` (issue #26, arbitré le 2026-11-23, DSD `workflow` `FR-22`, `DEC-16`) : ./mod.rs ré-exporte à plat `definition::OnFailure` (avec `StepDefinition`, dont il figure dans la signature publique) ; le test de chemins plats (`../../tests/workflow_flat_paths.rs` et le `mod tests` de ./mod.rs) l'ajoute à la liste, rouge d'abord ; mise à jour du `Must` (liste plate) en même temps, réalignée sur les `pub use` de ./mod.rs (dont `trigger_run_named`, `resolve_awakeable`, `reject_awakeable`, arbitré 2026-11-27). Après ./definition.sdd, même branche `feat/on-failure` ; `StepDefinition` y figure déjà, donc seul le chemin plat de `OnFailure` est neuf. Fichiers : ./mod.rs, ../../tests/workflow_flat_paths.rs.
+    Validé 2026-12-05 (synthèse validator PASS : `OnFailure` ré-exporté à plat ; Must réaligné conforme élément par élément aux `pub use` non gatés de ./mod.rs, ré-exports gatés laissés à leurs amendements ; chemins plats étendus dans les deux surfaces ; batterie de lot verte).
   [x] Amendement 2026-11-24 (`periodic`) : ./mod.rs déclare `pub mod periodic;` et ré-exporte à plat `periodic::{Periodic, PeriodicJob, PeriodicJobs, start_periodic}` ; le test de chemins plats nomme les quatre. Tests d'abord, puis ./mod.rs. Dépend de ./periodic.sdd.
     Validé 2026-11-25 (synthèse validateur au vert) : rouge E0405/E0425 constaté d'abord sur les quatre chemins dans les deux
     surfaces (`../../tests/workflow_flat_paths.rs` et le `mod tests` de ./mod.rs — les trois types en position de type, `start_periodic`

@@ -77,6 +77,7 @@ use miryad_core::workflow::WorkflowConfig;
 // ./workflow/mod.rs : l'`Exposes` de ./mod.sdd compte vingt-quatre chemins plats et le seul
 // concernant `subworkflow` est `SubWorkflowStep`. Il se lit par son chemin de module, public
 // d'office par la déclaration `pub mod subworkflow` de ./workflow/mod.rs.
+use miryad_core::workflow::OnFailure;
 use miryad_core::workflow::cancel_invocation;
 use miryad_core::workflow::invocation_journal;
 use miryad_core::workflow::invocation_statuses;
@@ -795,6 +796,7 @@ fn step(id: &str, depends_on: &[&str], kind: &str, config: Value) -> StepDefinit
         when: None,
         run_if_skipped: false,
         exports: std::collections::BTreeMap::new(),
+        on_failure: OnFailure::default(),
     }
 }
 

@@ -902,6 +902,7 @@ mod tests {
     use super::resolve_awakeable;
     use super::trigger_run;
     use crate::workflow::definition::DagSteps;
+    use crate::workflow::definition::OnFailure;
     use crate::workflow::definition::StepDefinition;
     use crate::workflow::error::WorkflowError;
     use serde_json::Value;
@@ -940,6 +941,7 @@ mod tests {
                 when: None,
                 run_if_skipped: false,
                 exports: std::collections::BTreeMap::new(),
+                on_failure: OnFailure::default(),
             },
             StepDefinition {
                 id: "notify".to_string(),
@@ -949,6 +951,7 @@ mod tests {
                 when: None,
                 run_if_skipped: false,
                 exports: std::collections::BTreeMap::new(),
+                on_failure: OnFailure::default(),
             },
         ])
     }
@@ -964,6 +967,7 @@ mod tests {
             when: None,
             run_if_skipped: false,
             exports: std::collections::BTreeMap::new(),
+            on_failure: OnFailure::default(),
         }])
     }
 
@@ -1800,6 +1804,53 @@ mod tests {
             stub.requests().len(),
             1,
             "le nom non ASCII valide a bien atteint l'ingress"
+        );
+    }
+
+    /// Scenario « la borne d'un nom de workflow est en octets » (amendé 2026-11-27, arbitrage
+    /// `on_failure` issue #26, case `client.sdd`) : la borne se mesure en **octets**, pas en
+    /// caractères. 64 × `é` font exactement 128 octets (2 octets par caractère) — la borne haute
+    /// incluse, acceptée et envoyée en une requête ; le même nom suivi de `a` fait 129 octets
+    /// (65 caractères) — refusé `007` (`InvalidConfig`) sans aucune requête. Ce test verrouille
+    /// la sémantique octets contre une future réécriture en `chars().count()` (constat validator
+    /// 2026-11-27, option (a) retenue).
+    #[tokio::test]
+    async fn la_borne_d_un_nom_de_workflow_est_en_octets() {
+        let stub = StubServer::spawn(202, SEND_ACCEPTED_BODY.to_string());
+        let config = stub.config();
+        let http = test_http();
+        let dag = dag_fixture_un_step();
+        let juste_128 = "é".repeat(64);
+        assert_eq!(
+            juste_128.len(),
+            128,
+            "64 × `é` font exactement 128 octets (2 octets par caractère)"
+        );
+        super::trigger_run_named(&config, &http, &dag, &serde_json::Map::new(), None, &juste_128)
+            .await
+            .expect("64 × `é` (128 octets) est la borne haute incluse : le nom doit partir");
+        assert_eq!(
+            stub.requests().len(),
+            1,
+            "le nom de 128 octets a bien atteint l'ingress en une requête"
+        );
+        let trop = format!("{juste_128}a");
+        assert_eq!(
+            trop.len(),
+            129,
+            "129 octets pour 65 caractères : la borne est en octets"
+        );
+        let resultat =
+            super::trigger_run_named(&config, &http, &dag, &serde_json::Map::new(), None, &trop).await;
+        assert!(
+            matches!(resultat, Err(WorkflowError::InvalidConfig(_))),
+            "le nom de 129 octets devait être refusé par InvalidConfig (007) : {:?}",
+            resultat.as_ref().err()
+        );
+        assert_eq!(
+            stub.requests().len(),
+            1,
+            "le refus de 129 octets n'ajoute aucune requête : la borne reste à 1"
         );
     }
 
