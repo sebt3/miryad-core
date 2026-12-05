@@ -47,7 +47,7 @@ Depends on:
   /src/workflow/periodic.sdd, /src/workflow/client.sdd, ./config.sdd, ./model.sdd, ./entity.sdd, ./error.sdd, /src/users/user.sdd, @sea_orm, @async_trait, @tracing.
 
 Tasks:
-  [ ] Tests d'abord (un par `Scenario` ; `MockDatabase` et ingress Restate factice ; les scénarios de chaîne réelle sont dans `/tests/workflow_periodic.rs`, rattaché à `/src/workflow/periodic.sdd`), puis ./schedule.rs.
+  [x] Tests d'abord (un par `Scenario` ; `MockDatabase` et ingress Restate factice ; les scénarios de chaîne réelle sont dans `/tests/workflow_periodic.rs`, rattaché à `/src/workflow/periodic.sdd`), puis ./schedule.rs.
       État 2026-11-25 (implementer) : les sept `Scenario` sont verts inline (neuf tests), sur
       `triggers` et `--all-features` (tests, clippy, fmt ; défaut vert). Validator à confirmer
       avant `[x]`.
@@ -88,6 +88,7 @@ Tasks:
         Ratifié 2026-11-26 (développeur principal) : relâchement de créneau : les tests comparent la clé à `slot_of(maintenant)` ou
             `slot_of(maintenant)+1` (un tick et son assertion peuvent chevaucher la frontière
             de créneau) ; la détermination de la clé elle-même est prouvée par ./model.sdd.
+    Validé 2026-12-05 (validator PASS : douze Scenario nommés inline, coutures inscrites ; chaîne réelle portée par /src/workflow/periodic.sdd ; batterie verte). Écart mineur non bloquant : la branche « ligne supprimée » du tick (`Ok(None)`) n'a pas de test propre, seul `interval` couvre la suppression.
   [x] Lot correctif C1, case 22 (2026-11-26) : après les cases 1, 17 et 20. Tests d'abord (un par `Scenario` modifié ou neuf ; adapter les tests existants à `Result` et à l'échéance), puis ./schedule.rs.
     Validé 2026-11-26 (synthèse validator PASS : @interval — @DbErr → @Err(@JobUnavailable) jamais @None ; @tick(key, due_ms) — passager (@DbErr, injoignable, `009`) → journalisé + @Err, définitif (`010`/`011`, @definition_illisible borné à la lecture de la définition) → journalisé + @Ok, @sync toujours @Ok ; @slot_of(due_ms, …) aux deux tirs, @maintenant_ms disparu du fichier ; @sync_chains démarre chaque chaîne attendue y compris vivante puis purge @DELETE @NOT IN @miryad_events, @Raises @Db conservé ; les trois `Scenario` verts nommément — clé comparée au créneau exact de l'échéance fixe (preuve forte, la tolérance `slot|slot+1` a disparu, la détermination restant prouvée par ./model.sdd), purge prouvée sur SQLite montée par le @Migrator ; fmt + tests + clippy `-D warnings` verts sur `triggers`, défaut, `--all-features`).
       Soldé 2026-11-27 (développeur principal) : Implementer, tranché conforme par le validator : @InvalidConfig/@Serialization d'un tir (hors des deux listes du `Must`) → journalisé + @Ok — un @Err produirait une rafale contraire à « aucune rafale » (`OI-4`). Réserve : le journal porte `009` alors que la spec ne contracte pas de code pour cette branche ; option `012` (Interne) citée dans les `Tasks` — ratifier `009` ou nommer `012`. Choix provisoire : `009` conservé.

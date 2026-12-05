@@ -30,7 +30,7 @@ Depends on:
   les enfants listés en `References`.
 
 Tasks:
-  [ ] Tests d'abord (un témoin de compilation qui nomme chaque ré-export plat, sous `cfg(feature = "triggers"))`), puis ./mod.rs.
+  [x] Tests d'abord (un témoin de compilation qui nomme chaque ré-export plat, sous `cfg(feature = "triggers"))`), puis ./mod.rs.
       État 2026-11-25 (implementer) : les deux `Scenario` sont verts (témoin de surface plate +
       résolution `events::EventConsumer` sous `triggers`) sur `triggers` et `--all-features`
       (tests, clippy, fmt ; défaut vert — la feature éteinte ne compile rien d'ici). Déclarations
@@ -59,6 +59,7 @@ Tasks:
             `migrations` ici restent nécessaires et justifiés : la tâche d'assemblage de
             `/src/migration/mod.sdd` est `[ ]` (amendement 2026-11-24) — même forme que
             `../events/mod.rs`, à retirer au clos de cette case.
+    Validé 2026-12-05 (validator PASS : deux témoins verts, `allow` consommés retirés ou conditionnés ; batterie verte).
   [x] Retouche du lot 1 (arbitrée le 2026-11-26) : retirer les `#[allow(dead_code)]` superflus de ./config.rs et de /src/workflow/client.rs (`status`, `KeyedRun`, `valider_cle_run`, `trigger_run_keyed`), avec leurs commentaires « à venir ».
     Ces deux fichiers sont modifiables pour cette seule case. Aucun changement de comportement. Un item qui reste mort sous une combinaison de `/tooling.sdd` (consommateur présent sous une autre feature seulement) porte `#[cfg_attr(not(feature = "…"), allow(dead_code))]` avec un commentaire à jour, jamais un `allow` inconditionnel.
     Validé 2026-11-26 (synthèse validator PASS, case 26 : dix allows de ./config.rs retirés — appelants de production vérifiés au source, le fichier n'est compilé que sous `triggers` ; ./../workflow/client.rs — @status retiré (lu dans le corps de @trigger_run_keyed, prouvé empiriquement par clippy `workflow` seul vert), @KeyedRun/@valider_cle_run/@trigger_run_keyed/@workflow_name_or_none en @cfg_attr(not(feature = "triggers"), allow(dead_code)) unique, consolidé sans doublon ; attributs et commentaires uniquement au diff, plus aucun allow inconditionnel ni commentaire « à venir » ; fmt + tests + clippy `-D warnings` verts sur `triggers`, `workflow` seul, `events`, défaut, `--all-features`).

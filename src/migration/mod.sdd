@@ -295,7 +295,7 @@ Tasks:
     **Après** ../matrix/store/migration.rs.
     Validé 2026-10-15 (Claude) : liste étendue en fin sous `matrix`, test inline vert ; spec 0930 amendée en conséquence.
 
-  [ ] Amendement 2026-11-24 (`dashboards`) : @migrations ajoute `crate::dashboards::migrations()` en fin de liste sous `#[cfg(feature = "dashboards")]` (paragraphe de `Must` ci-dessus) ; le Scenario « @migrations enregistre exactement les
+  [x] Amendement 2026-11-24 (`dashboards`) : @migrations ajoute `crate::dashboards::migrations()` en fin de liste sous `#[cfg(feature = "dashboards")]` (paragraphe de `Must` ci-dessus) ; le Scenario « @migrations enregistre exactement les
     entrées internes » gagne l'entrée `m20261124_000001_create_dashboards` sous cette feature. Tests d'abord, puis ./mod.rs. Dépend de ../dashboards/migration.sdd.
     Arbitré 2026-11-26 (développeur principal), traité par la retouche du lot 1 (../dashboards/mod.sdd, `Tasks`) : Effet induit consigné (rappel annoncé par le `[?]` de `../dashboards/mod.sdd`, qui notait que
     cette case consommatrice ne mentionnait pas le retrait de l'`allow(unused_imports)`) : depuis
@@ -318,7 +318,8 @@ Tasks:
     des alignements consignés `matrix`/`lymaille` du même test. Sa spec fille
     (`./m20260930_000001_index_api_tokens_subject.sdd`) n'amende pas son texte de `Scenario` ;
     alignement à ratifier par un passage du développeur principal sur cette spec fille.
-  [ ] Amendement 2026-11-24 (`events`, `triggers`) : @migrations ajoute `crate::events::migrations()` puis `crate::triggers::migrations()` en fin de liste, sous leur feature respective (paragraphe de `Must` ci-dessus) ; le Scenario d'énumération gagne `m20261124_000002_create_events` sous `events` et `m20261124_000003_create_triggers` sous `triggers`. Tests d'abord, puis ./mod.rs. Dépend de ../events/migration.sdd et ../triggers/migration.sdd.
+    Validé 2026-12-05 (validator PASS : entrée `m20261124_000001_create_dashboards` enregistrée en fin de liste sous `dashboards`, alignement `m20260930_000001` ratifié ; batterie verte).
+  [x] Amendement 2026-11-24 (`events`, `triggers`) : @migrations ajoute `crate::events::migrations()` puis `crate::triggers::migrations()` en fin de liste, sous leur feature respective (paragraphe de `Must` ci-dessus) ; le Scenario d'énumération gagne `m20261124_000002_create_events` sous `events` et `m20261124_000003_create_triggers` sous `triggers`. Tests d'abord, puis ./mod.rs. Dépend de ../events/migration.sdd et ../triggers/migration.sdd.
     État 2026-11-25 (implementer) : chaînage posé en fin de liste — `events` après les entrées
     `dashboards` éventuelles, puis `triggers` après `events` (la feature l'implique), dans cet
     ordre exact ; les annotations de type du `let dashboards` (devenu non terminal) et des deux
@@ -359,6 +360,7 @@ Tasks:
     test. Sa spec fille (`./m20260930_000001_index_api_tokens_subject.sdd`) n'amende pas son
     texte de `Scenario` ; alignement à ratifier par un passage du développeur principal sur
     cette spec fille — c'est l'attente qui tient cette case `[ ]`.
+    Validé 2026-12-05 (validator PASS : entrées `events` puis `triggers` enregistrées en fin de liste sous leur feature, alignement `m20260930_000001` ratifié et inscrit à sa spec ; batterie verte).
   [x] Lot 2, case N3 (2026-11-27) : après la case N2. Tests d'abord (le Scenario neuf ci-dessous), puis ./mod.rs ; retirer l'`allow(dead_code)` et l'`allow(unused_imports)` éventuels de /src/notifications/ liés à `migrations()` ; aligner les verrous
     d'énumération des tests de ./mod.rs et de ./m20260930_000001_index_api_tokens_subject.rs (tests seuls, ratifié dans `/AGENTS.md`). Ces fichiers sont modifiables pour cette case.
     Validé 2026-11-27 (synthèse validator PASS : chaînage @cfg(notifications) en fin de liste après @events/@triggers, @Must not d'ordre tenu (diff ligne à ligne, @up/@down de @m20260930_000001 intouchables) ; les deux @allow retirés, plus nécessaires (grep vide, clippy @-D warnings rc 0) ; verrous d'énumération alignés aux deux fichiers ; @notifications_tables_are_applied_last_and_removed_first vert nommément (dernière entrée du @tracking, tables nées puis défaites en tête, @miryad_events en place) ; batterie ciblée notifications + défaut + complet + fmt + @specdd lint verts).

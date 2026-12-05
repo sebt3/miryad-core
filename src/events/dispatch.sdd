@@ -49,7 +49,7 @@ Depends on:
   ./config.sdd, ./entity.sdd, ./delivery.sdd, ./error.sdd, /src/workflow/periodic.sdd, /src/workflow/client.sdd (`WorkflowConfig`), @sea_orm, @async_trait, @tracing.
 
 Tasks:
-  [ ] Tests d'abord (un par `Scenario`, **PostgreSQL réel** via `MIRYAD_TEST_PG_URL` dans /tests/events_dispatch.rs — `FOR UPDATE SKIP LOCKED` n'existe pas ailleurs ; consommateurs factices ; sans PostgreSQL, tests `#[ignore]` documentés, voir la question
+  [x] Tests d'abord (un par `Scenario`, **PostgreSQL réel** via `MIRYAD_TEST_PG_URL` dans /tests/events_dispatch.rs — `FOR UPDATE SKIP LOCKED` n'existe pas ailleurs ; consommateurs factices ; sans PostgreSQL, tests `#[ignore]` documentés, voir la question
     de portée de `../dashboards/migration.sdd`), puis ./dispatch.rs.
       État 2026-11-25 — huit des neuf `Scenario` prouvés énoncé par énoncé sur `MockDatabase`
       (journal d'énoncés : `NOT EXISTS` de la sélection, lignes de remise insérées seulement au
@@ -108,6 +108,7 @@ Tasks:
       l'`unused_allow` ne se déclenche pas) ; les retirer dans une modification autonome de
       ./config.rs. Options : (a) hors périmètre, consignation ici (retenu) ; (b) élargir le
       `Can modify` de cette spec à ./config.rs (élargissement non arbitré).
+    Validé 2026-12-05 (validator PASS : neuf Scenario ; banc PostgreSQL CNPG : 8/8 sans `--ignored`, 2/2 `--ignored` dont deux répliques et échéances/reports/abandons ; batterie verte).
   [x] Retouche du lot 1 (arbitrée le 2026-11-26), dans /tests/events_dispatch.rs : asserter au journal `MockDatabase` la clause `FOR UPDATE SKIP LOCKED` de la sélection, et que le `SELECT` de purge porte une sous-requête `EXISTS` **par
     consommateur** (deux consommateurs, deux `EXISTS`). Si la case corrective du suivi des essais réécrit ces requêtes, les assertions portent sur leur nouvelle forme.
     Close par la case 14 du lot correctif C1 (2026-11-26) : les sélections et la purge réécrites, les assertions portent la nouvelle forme — verrouillées par la synthèse validator de la case 14 (« les assertions Retouche du lot 1 (SKIP LOCKED, EXISTS × 2) sont tenues au journal ») ; vérifiées présentes au diff (deux sélections @FOR UPDATE @SKIP @LOCKED filtrées au journal, @matches("EXISTS") == nombre de consommateurs, `delivered` et @abandoned bornés par chaque @EXISTS).

@@ -45,7 +45,7 @@ Depends on:
   ../events/dispatch.sdd, ./entity.sdd, ./model.sdd, ./config.sdd, ./error.sdd, /src/workflow/client.sdd, /src/workflow/definition.sdd, /src/users/user.sdd, @sea_orm, @async_trait, @tracing.
 
 Tasks:
-  [ ] Tests d'abord (un par `Scenario` ; `MockDatabase`, et un serveur HTTP factice pour l'ingress Restate qui rend `Accepted` ou `PreviouslyAccepted`), puis ./consumer.rs.
+  [x] Tests d'abord (un par `Scenario` ; `MockDatabase`, et un serveur HTTP factice pour l'ingress Restate qui rend `Accepted` ou `PreviouslyAccepted`), puis ./consumer.rs.
       État 2026-11-25 (implementer) : les sept `Scenario` sont verts inline (huit tests), sur
       `triggers` et `--all-features` (tests, clippy, fmt ; défaut vert). Branches PG : aucune
       n'est contractée ici — la lecture des liaisons est prouvée sur `MockDatabase` + journal
@@ -80,6 +80,7 @@ Tasks:
             la spec dit seulement « message fixe »).
         Ratifié 2026-11-26 (développeur principal) : `#[derive(Default)]` sur `TriggersConsumer` pour satisfaire le lint de harnais
             `new_without_default` (`pedantic`) ; sans effet observable hors `new()`.
+    Validé 2026-12-05 (validator PASS : Scenario d'origine nommés inline, couture inscrite au contrat, arbitrages 2026-11-26/27 ratifiés ; batterie verte).
   [x] Lot correctif C1, case 21 (2026-11-26) : après les cases 13, 14, 17 et 20. Tests d'abord (les `Scenario` neufs ; les existants gagnent une audience), puis ./consumer.rs. La configuration d'`events` est passée en paramètre de la couture `lancer_pour_evenement`, la cellule restant unique par processus.
     Validé 2026-11-26 (synthèse validator PASS : audience calculée une fois @audience_of hors cellule (@Option<&EventsConfig> en paramètre de la couture, lettre de la tâche — verdict (a)), vide → @Ok(Done) sans lecture de liaison, @DbErr → message fixe ; priorité @Deferred (plus proche échéance) > @Err retentable > @Done au rendu ; cadence @CADENCE_SECS sur @RUN_FINISHED_KIND seul — ligne de tir existante ignorée, report exact à @fired_at + 10 s, @INSERT au succès, écritures bornées à @miryad_trigger_firings ; les trois `Scenario` neufs assertés au type @Delivery::Done et au journal, les sept existants enrichis d'audience sans dénaturation ; fmt + tests + clippy `-D warnings` verts sur `triggers`, `events`, défaut, `--all-features`).
       Ratifié 2026-11-27 (développeur principal) : Ratifié en cycle (destination déjà arbitrée) : l'allow inconditionnel d'@audience_of devient @cfg_attr(not(feature = "triggers"), allow(dead_code)) — prescription littérale de la « Retouche du lot 1 » de ./../events/mod.sdd, appliquée par anticipation puisque cette case ouvre le fichier ; la chaîne @EventKinds::audience/@EntreeType reste tenue sans extension (constat validator : @events seul vert). La tâche `[ ]` de retouche de ./../events/mod.sdd reste ouverte pour ses autres items. Choix provisoire confirmé.

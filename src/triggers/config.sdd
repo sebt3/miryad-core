@@ -36,7 +36,7 @@ Depends on:
   /src/workflow/client.sdd, /src/workflow/definition.sdd, ./model.sdd, ./error.sdd, @reqwest, @std::sync::OnceLock.
 
 Tasks:
-  [ ] Tests d'abord, **processus de test dédié** pour la cellule (`/tests/triggers_config.rs`), puis ./config.rs. Les scénarios qui ne posent pas la cellule restent des tests unitaires.
+  [x] Tests d'abord, **processus de test dédié** pour la cellule (`/tests/triggers_config.rs`), puis ./config.rs. Les scénarios qui ne posent pas la cellule restent des tests unitaires.
       État 2026-11-25 (implementer) : les six `Scenario`/verrous sont verts sur `triggers` et
       `--all-features` (tests, clippy, fmt ; défaut vert — la feature éteinte ne compile rien d'ici).
       La grammaire de nom interne est verrouillée inline par la grammaire de clé de run
@@ -57,6 +57,7 @@ Tasks:
         Arbitré 2026-11-26 (développeur principal), traité par la retouche du lot 1 (./mod.sdd, `Tasks`) : accesseurs `pub(crate)` et `current` portés alors (retirés par la retouche du lot 1) avec `#[allow(dead_code)]` (commentaire
             citant cette spec) : premiers consommateurs en ./consumer.sdd et ./schedule.sdd ;
             à retirer là où ils deviennent consommés, hors périmètre de ce cycle.
+    Validé 2026-12-05 (validator PASS : cinq Scenario nommés, accesseurs `InternalBinding` inscrits à l'Exposes ; batterie verte).
 
 Done when:
   Les `Scenario` sont verts sur `triggers` et `--all-features` ; la spec est relue et approuvée avant ./config.rs.

@@ -37,7 +37,7 @@ Depends on:
   ./config.sdd, ./model.sdd, ./entity.sdd, ./error.sdd, @sea_orm, @chrono.
 
 Tasks:
-  [ ] Tests d'abord (un par `Scenario`, `MockDatabase` ou PostgreSQL réel pour le scénario transactionnel, `MIRYAD_TEST_PG_URL` ; la cellule de ./config.sdd en processus dédié, `/tests/events_config.rs`), puis ./emit.rs.
+  [x] Tests d'abord (un par `Scenario`, `MockDatabase` ou PostgreSQL réel pour le scénario transactionnel, `MIRYAD_TEST_PG_URL` ; la cellule de ./config.sdd en processus dédié, `/tests/events_config.rs`), puis ./emit.rs.
       État 2026-11-25 — cinq des six `Scenario` prouvés énoncé par énoncé, rouges constatés d'abord :
       « avant configuration l'erreur est typée » inline dans ./emit.rs (cellule jamais posée du
       processus de test de la libraire, journal vide) ; « un événement déclaré s'écrit », « un type
@@ -73,6 +73,7 @@ Tasks:
       portent un `#[allow(dead_code)]` « appelants à venir (./emit.sdd) » ; ./emit.rs est cet appelant,
       les attributs sont désormais superflus mais ./config.rs est hors du périmètre de ./emit.sdd.
       Choix provisoire : ne pas y toucher ; les retirer à la validation du cycle de ./dispatch.sdd.
+    Validé 2026-12-05 (validator PASS : six Scenario nommés ; transactionnel exécuté sur le banc PostgreSQL CNPG, `events_config` rc 0 ; complet/defaut/vanyline et clippy `events` verts).
   [x] Retouche du lot 1 (arbitrée le 2026-11-26), dans /tests/events_config.rs (modifiable pour cette case) : le scénario transactionnel PostgreSQL pose les tables par le `Migrator` public de la crate au lieu d'un DDL recopié. Il reste sauté
     avec trace quand `MIRYAD_TEST_PG_URL` est absente.
     Validé 2026-11-26 (synthèse validator PASS, case 24 : DDL recopié (table + deux index) remplacé par @Migrator::up — assemblage @events::migrations() vérifié dans /src/migration/mod.rs ; corps du scénario intact (schéma éphémère, @search_path, @emit en tx, rollback, comptage) ; trace de saut préexistante sous l'exemption @print_stderr des binaires de test (idiome @tooling.sdd) ; aucun autre miroir DDL touché ; fmt + tests + clippy `-D warnings` verts sur `events` et `--all-features`).
