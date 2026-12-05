@@ -133,6 +133,14 @@ Tasks:
     PostgreSQL ne sert pas ses attentes dans l'ordre FIFO, STOP et rapport — pas de repli sur SQLite.
     Validé le 2026-12-04 (validator, Claude Sonnet) : test de banc `#[ignore]` sur schéma neuf, pool PostgreSQL à une connexion (`test_db_pg_une_connexion` dans `test_support` de /src/lymaille/store/mod.rs, confiné au `cfg(test)`, écart d'autorité hors `Owns` ratifié par le développeur principal le 2026-12-04) ; refus sans `MIRYAD_TEST_PG_URL` (deux gardes) ; FIFO confirmé dans sqlx-core 0.9.1 (`tokio::sync::Semaphore`, équitable) ; 10/10 seul, 3/3 en parallèle des tests du hub, 3/3 sur le banc recréé ; mutations `<=` → `<` rouge, pool non limité rouge 5/5 par le témoin ; production intacte ; batterie de case verte (fmt, 4 profils test+clippy, clippy lib `lymaille`, specdd lint, banc `workflow::` 288/0) ; banc `lymaille::` 636/1, échec hors Q2 (`une_replique_neuve_ne_rejoue_pas_lhistorique`, délai fixe sensible à la charge, 5/5 seul), traité par la case Q5.
 
+  [ ] Case Q6 (2026-12-05, arbitrage du développeur principal, constat du premier passage CI du job `banc-pg` étendu, même règle que Q2) :
+    le test `reprise_apres_un_curseur_sans_trou_ni_doublon` ordonne lui aussi sa course par le sémaphore FIFO d'un pool **à une connexion**
+    (son commentaire le dit) ; sous `test_support::test_db()` et PostgreSQL le pool en a plusieurs, la relecture passe avant le commit
+    (`replay.len()` 2 au lieu de 3, échec CI du 2026-12-05 sur `main`, intermittent en local). Il devient un test de banc (`#[ignore]`,
+    schéma neuf) sur `test_support::test_db_pg_une_connexion()`, exactement comme `cursor_recu_pendant_une_diffusion_locale_ne_double_pas` ;
+    pas de repli sur SQLite. Assertions inchangées, seul le montage change ; le job CI le joue par le filtre `--ignored` `lymaille::`.
+    Preuve : vert sous le banc, dix rejeux stables (`--ignored`, nom exact) ; refus explicite sans `MIRYAD_TEST_PG_URL` ; production intacte.
+    Fichier : ./hub.rs (`mod tests` seul).
   [x] Lot 7, case Q5 (2026-12-04, arbitrage du développeur principal : avant ../../../.github/workflows/workflows.sdd Q3, qui met tout
     `lymaille::` dans le job `banc-pg`) : les tests de ./hub.rs ne doivent plus échouer sous la charge de PostgreSQL. Constat du 2026-12-04 sur
     le banc : `une_replique_neuve_ne_rejoue_pas_lhistorique` et `un_evenement_emis_sur_une_replique_arrive_aux_abonnes_de_autre` échouent
