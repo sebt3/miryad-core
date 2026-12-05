@@ -171,6 +171,7 @@ fn au_microseconde(instant: DateTime<Utc>) -> DateTime<Utc> {
 #[cfg(test)]
 mod tests {
     use super::ParsedEntry;
+    use super::au_microseconde;
     use super::store_entries;
     use crate::feeds::entity::{entry, feed};
     use crate::test_pg::test_db;
@@ -326,9 +327,9 @@ mod tests {
                 ligne.identity
             );
             assert_eq!(
-                ligne.published_at,
-                Some(publiee),
-                "identité {} : `published_at` inchangé à la nanoseconde",
+                ligne.published_at.map(au_microseconde),
+                Some(au_microseconde(publiee)),
+                "identité {} : `published_at` inchangé à la microseconde",
                 ligne.identity
             );
         }

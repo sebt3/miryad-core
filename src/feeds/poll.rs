@@ -372,6 +372,7 @@ mod tests {
     use sea_orm::ConnectionTrait as _;
     use sea_orm::Database;
     use sea_orm::DatabaseConnection;
+    use sea_orm::DbBackend;
     use sea_orm::EntityTrait as _;
     use sea_orm::PaginatorTrait as _;
     use sea_orm::QueryFilter as _;
@@ -1246,8 +1247,8 @@ mod tests {
 
     // ── Scenario « une entrée que la base refuse espace son flux » ────────────────────
 
-    /// Titre d'entrée que le déclencheur SQLite refuse (case C3, `OI-9`) : le choix est
-    /// arbitraire, seul compte qu'aucune autre entrée du banc ne le porte.
+    /// Titre d'entrée que la base refuse (case C3, `OI-9`) : le choix est arbitraire, seul
+    /// compte qu'aucune autre entrée du banc ne le porte.
     const TITRE_REFUSE: &str = "Entrée refusée par le banc";
 
     /// Document Atom d'une seule entrée portant le titre refusé (identité `ko-1`).
@@ -1257,17 +1258,41 @@ mod tests {
         )
     }
 
-    /// Déclencheur SQLite `RAISE(ABORT)` sur la table des entrées migrée (panne provoquée de
-    /// la case C3) : tout `INSERT` d'une entrée portant ce titre avorte la requête — donc la
+    /// Déclencheur de panne de la case C3 sur la table des entrées migrée, selon le backend
+    /// (case W8 (b) de `../test_pg.sdd`) : sous PostgreSQL, une fonction PL/pgSQL et un trigger
+    /// `BEFORE INSERT` qui lève une exception ; sous SQLite, le déclencheur `RAISE(ABORT)`
+    /// d'origine. Tout `INSERT` d'une entrée portant ce titre avorte la requête — donc la
     /// transaction de succès du poll — d'un `DbErr`.
     async fn declencheur_refus(db: &DatabaseConnection, titre: &str) {
-        db.execute_unprepared(&format!(
-            "CREATE TRIGGER miryad_test_refus_entree BEFORE INSERT ON miryad_feeds_entries \
-             FOR EACH ROW WHEN NEW.title = '{titre}' \
-             BEGIN SELECT RAISE(ABORT, 'entrée refusée par le banc'); END"
-        ))
-        .await
-        .expect("le déclencheur SQLite se pose sur la table des entrées");
+        if db.get_database_backend() == DbBackend::Postgres {
+            db.execute_unprepared(&format!(
+                "CREATE FUNCTION miryad_test_refus_entree() RETURNS trigger LANGUAGE plpgsql \
+                 AS $miryad$ \
+                 BEGIN \
+                     IF NEW.\"title\" = '{titre}' THEN \
+                         RAISE EXCEPTION 'entrée refusée par le banc'; \
+                     END IF; \
+                     RETURN NEW; \
+                 END \
+                 $miryad$"
+            ))
+            .await
+            .expect("la fonction PL/pgSQL de refus se pose");
+            db.execute_unprepared(
+                "CREATE TRIGGER miryad_test_refus_entree BEFORE INSERT ON miryad_feeds_entries \
+                 FOR EACH ROW EXECUTE FUNCTION miryad_test_refus_entree()",
+            )
+            .await
+            .expect("le déclencheur PostgreSQL se pose sur la table des entrées");
+        } else {
+            db.execute_unprepared(&format!(
+                "CREATE TRIGGER miryad_test_refus_entree BEFORE INSERT ON miryad_feeds_entries \
+                 FOR EACH ROW WHEN NEW.title = '{titre}' \
+                 BEGIN SELECT RAISE(ABORT, 'entrée refusée par le banc'); END"
+            ))
+            .await
+            .expect("le déclencheur SQLite se pose sur la table des entrées");
+        }
     }
 
     /// Case C3 (`OI-9`, ./poll.sdd `Must` amendé 2026-11-29). Deux flux échus, la base refusant
