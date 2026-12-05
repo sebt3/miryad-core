@@ -134,18 +134,15 @@ mod tests {
     use crate::embedding::config::EmbeddingService;
     use crate::embedding::source::EmbeddableResource;
     use crate::mcp::{McpToolRegistry, OutputFormat, mcp_router};
-    use crate::migration::Migrator;
+    use crate::test_pg::test_db;
     use crate::users::{resolve_user, sync_group_memberships};
     use axum::Router;
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
-    use sea_orm::ConnectOptions;
-    use sea_orm::Database;
     use sea_orm::DatabaseConnection;
     use sea_orm::DbBackend;
     use sea_orm::MockDatabase;
     use sea_orm::Value;
-    use sea_orm_migration::MigratorTrait as _;
     use serde_json::{Value as Json, json};
     use std::collections::BTreeMap;
     use std::sync::Arc;
@@ -240,20 +237,6 @@ mod tests {
 
     // ── Bancs et état d'authentification ───────────────────────────────────────────────
 
-    /// Base SQLite en mémoire migrée, une seule connexion (base d'état pour l'authentification,
-    /// jamais base du service : la recherche est sur la base du service).
-    async fn base() -> DatabaseConnection {
-        let mut opts = ConnectOptions::new("sqlite::memory:");
-        opts.max_connections(1).min_connections(1);
-        let db = Database::connect(opts)
-            .await
-            .expect("base SQLite mémoire ouverte");
-        Migrator::up(&db, None)
-            .await
-            .expect("les migrations de la crate montent la base de test");
-        db
-    }
-
     /// Base PostgreSQL fictive sans aucune attente : toute requête qui l'atteint est une erreur,
     /// le témoin clonée prouve qu'aucune n'est partie.
     fn mock_nu() -> (DatabaseConnection, DatabaseConnection) {
@@ -303,7 +286,7 @@ mod tests {
 
     /// alice : base SQLite migrée, ligne résolue, Bearer émis. Rend (base, token).
     async fn compte_alice() -> (DatabaseConnection, String) {
-        let db = base().await;
+        let db = test_db().await;
         resolve_user(&db, "alice", None).await.expect("alice existe");
         let token = issue_token(&db, "alice", "test", None, "test-pepper")
             .await

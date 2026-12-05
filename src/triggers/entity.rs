@@ -296,9 +296,9 @@ mod tests {
     use super::Model;
     use crate::auth::AuthPrincipal;
     use crate::auth::PrincipalSource;
-    use crate::migration::Migrator;
     use crate::resource::AccessPolicy;
     use crate::resource::MiryadResource;
+    use crate::test_pg::test_db;
     use crate::users::user;
     use crate::workflow::definition;
     use crate::workflow::definition::DagSteps;
@@ -309,14 +309,12 @@ mod tests {
     use sea_orm::ActiveValue::Unchanged;
     use sea_orm::ColumnTrait as _;
     use sea_orm::ConnectionTrait as _;
-    use sea_orm::Database;
     use sea_orm::DatabaseConnection;
     use sea_orm::EntityName as _;
     use sea_orm::EntityTrait as _;
     use sea_orm::Iden as _;
     use sea_orm::IntoActiveModel as _;
     use sea_orm::QueryFilter as _;
-    use sea_orm_migration::MigratorTrait as _;
     use serde_json::json;
 
     // ── Fixtures ───────────────────────────────────────────────────────────────────────
@@ -338,12 +336,7 @@ mod tests {
     /// Base neuve portant deux utilisateurs (`OWNER_SUBJECT` et un autre) et deux définitions :
     /// `ma-def` au propriétaire du principal, `rapport` à l'autre utilisateur seulement.
     async fn db_fixture() -> DatabaseConnection {
-        let db = Database::connect("sqlite::memory:")
-            .await
-            .expect("SQLite en mémoire disponible");
-        Migrator::up(&db, None)
-            .await
-            .expect("les migrations de la crate montent la base de test");
+        let db = test_db().await;
         for subject in [OWNER_SUBJECT, "sujet-autre"] {
             user::ActiveModel {
                 subject: Set(subject.to_string()),

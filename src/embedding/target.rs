@@ -293,14 +293,12 @@ mod tests {
     async fn scenario_les_textes_des_lignes_presentes() {
         use super::ResourceTarget;
         use super::Target;
+        use crate::test_pg::test_db_bare;
         use sea_orm::ActiveModelTrait;
         use sea_orm::ActiveValue::Set;
         use sea_orm::ConnectionTrait;
-        use sea_orm::Database;
         use sea_orm::Schema;
-        let db = Database::connect("sqlite::memory:")
-            .await
-            .expect("une base SQLite en mémoire doit se connecter");
+        let db = test_db_bare().await;
         let schema = Schema::new(db.get_database_backend());
         db.execute(&schema.create_table_from_entity(noted::Entity))
             .await

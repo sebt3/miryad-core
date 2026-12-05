@@ -1117,19 +1117,12 @@ mod tests {
     #[tokio::test]
     async fn scenario_les_tirs_orphelins_sont_purges() {
         use crate::events::entity as event;
-        use crate::migration::Migrator;
+        use crate::test_pg::test_db;
         use sea_orm::ActiveModelTrait as _;
         use sea_orm::ActiveValue::Set;
-        use sea_orm::Database;
         use sea_orm::EntityTrait as _;
-        use sea_orm_migration::MigratorTrait as _;
 
-        let db = Database::connect("sqlite::memory:")
-            .await
-            .expect("SQLite en mémoire disponible");
-        Migrator::up(&db, None)
-            .await
-            .expect("les migrations de la crate montent la base de test");
+        let db = test_db().await;
         event::ActiveModel {
             id: Set(10),
             kind: Set("workflow.run.finished".to_string()),
