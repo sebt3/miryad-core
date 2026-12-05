@@ -276,6 +276,21 @@ fn maintenant_ms() -> u128 {
         .map_or(0, |d| d.as_millis())
 }
 
+/// Horodatage du premier tick de `cle` journalisé depuis `depuis_ms` (la marque) — base des
+/// décomptes « sans doublon » et « sans rafale » : des ticks de rattrapage simultanés au premier
+/// tick repris tombent dans la fenêtre, quel que soit le délai de détection du test.
+fn premier_tick(sonde: &Sonde, cle: &str, depuis_ms: u128) -> u128 {
+    sonde
+        .horloge
+        .lock()
+        .expect("horloge de fixture")
+        .iter()
+        .filter(|(k, t)| k == cle && *t >= depuis_ms)
+        .map(|(_, t)| *t)
+        .min()
+        .expect("un tick repris a été observé")
+}
+
 fn compte(sonde: &Sonde, cle: &str, depuis_ms: u128) -> usize {
     sonde
         .horloge
@@ -402,14 +417,18 @@ async fn une_chaine_suspendue_est_rearmee_par_start() {
     pile.relancer_service().await;
     let marque = maintenant_ms();
     pile.arme("sonde:susp").await;
-    // Reprise normale dans le premier intervalle…
-    attendre_ticks(&sonde, "sonde:susp", marque, 1, Duration::from_secs(10)).await;
+    // Reprise au plus 10 s (plafond `max_interval`, DSD `triggers#DEC-9`) plus un intervalle
+    // (3 s) après la relance, avec 2 s de marge : 15 s.
+    attendre_ticks(&sonde, "sonde:susp", marque, 1, Duration::from_secs(15)).await;
+    // Le décompte du « sans doublon » démarre au premier tick repris, pas de la relance :
+    // ~9 s à 3 s, une chaîne unique rend 2 à 4 ticks, une doublée ≥ 6.
+    let t_repris = premier_tick(&sonde, "sonde:susp", marque);
     tokio::time::sleep(Duration::from_secs(9)).await;
-    let apres = compte(&sonde, "sonde:susp", marque);
-    // … et sans doublon : une chaîne unique sur ~13 s rend ≤ 5 ticks, une double ≥ 8.
+    let apres = compte(&sonde, "sonde:susp", t_repris);
     assert!(
         apres <= 5,
-        "reprise sans doublon (fenêtre ~13 s, chaîne unique : ≤ 5 ticks), observés : {apres}"
+        "reprise sans doublon (fenêtre ~9 s après le premier tick repris, chaîne unique : \
+         ≤ 5 ticks), observés : {apres}"
     );
 }
 
@@ -430,18 +449,23 @@ async fn la_mort_du_service_en_plein_cycle_ne_produit_pas_de_rafale() {
     tokio::time::sleep(Duration::from_secs(15)).await;
     let marque = maintenant_ms();
     pile.relancer_service().await;
-    attendre_ticks(&sonde, "sonde:raf", marque, 1, Duration::from_secs(10)).await;
+    // Premier tick au plus 10 s (plafond `max_interval`, DSD `triggers#DEC-9`) plus un
+    // intervalle (3 s) après la relance, avec 2 s de marge : 15 s.
+    attendre_ticks(&sonde, "sonde:raf", marque, 1, Duration::from_secs(15)).await;
+    // Décompte du « sans rafale » à partir du premier tick repris, pas de la relance :
+    // ~12 s à 3 s, une chaîne normale = 4 à 5 ticks ; une rafale de rattrapage (ou une chaîne
+    // doublée) en produirait davantage d'un coup.
+    let t_repris = premier_tick(&sonde, "sonde:raf", marque);
     tokio::time::sleep(Duration::from_secs(12)).await;
-    let fenetre = compte(&sonde, "sonde:raf", marque);
-    // ~22 s à 3 s : une chaîne normale = 6 à 8 ticks ; une rafale de rattrapage en produirait
-    // davantage d'un coup.
+    let fenetre = compte(&sonde, "sonde:raf", t_repris);
     assert!(
-        fenetre <= 9,
-        "les ticks reprennent à l'intervalle normal, sans rattrapage : {fenetre} ticks en ~22 s"
+        fenetre <= 6,
+        "les ticks reprennent à l'intervalle normal, sans rattrapage : {fenetre} ticks en ~12 s \
+         après le premier tick repris"
     );
     assert!(
-        fenetre >= 5,
-        "la chaîne a repris normalement : {fenetre} ticks en ~22 s"
+        fenetre >= 3,
+        "la chaîne a repris normalement : {fenetre} ticks en ~12 s après le premier tick repris"
     );
 }
 

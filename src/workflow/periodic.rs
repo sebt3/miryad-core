@@ -161,7 +161,7 @@ impl Periodic {
     /// appels ne créent qu'une chaîne.
     #[handler(invocation_retry_policy(
         max_attempts = 4294967295,
-        max_interval = "60s",
+        max_interval = "10s",
         on_max_attempts = "pause"
     ))]
     async fn start(&self, ctx: ObjectContext<'_>) -> Result<(), HandlerError> {
@@ -190,7 +190,7 @@ impl Periodic {
     /// les mêmes décisions et le même `due` ; une panique est rattrapée et vaut `Ok`.
     #[handler(invocation_retry_policy(
         max_attempts = 4294967295,
-        max_interval = "60s",
+        max_interval = "10s",
         on_max_attempts = "pause"
     ))]
     async fn run(&self, ctx: ObjectContext<'_>, generation: u64) -> Result<(), HandlerError> {

@@ -2309,6 +2309,217 @@ async fn ac17_un_export_se_lit_en_aval_de_son_producteur_et_absent_s_il_est_igno
     );
 }
 
+/// Fixture du DAG parent de la case AC-18 : `A → B`, `A → C`, où `A` est un `subworkflow`
+/// enveloppant l'enfant `enfant` fourni ; `B` porte `when: {step: A, path: "/error", op: exists}`
+/// et `C` porte `when: {step: A, path: "/v", op: eq, value: "ok"}`. `on_failure` est appliqué à
+/// `A` (`Continue` pour le repli absorbé, `Fail` — le défaut — pour la régression).
+fn dag_ac18(on_failure: OnFailure, enfant: &StepDefinition) -> DagSteps {
+    let mut a = step("A", &[], "subworkflow", json!({ "dag": [enfant] }));
+    a.on_failure = on_failure;
+    let mut b = step("B", &["A"], "record", json!({ "id": "B" }));
+    b.when = Some(
+        serde_json::from_value(json!({ "step": "A", "path": "/error", "op": "exists" }))
+            .expect("la fixture `when` est un prédicat désérialisable"),
+    );
+    let mut c = step("C", &["A"], "record", json!({ "id": "C" }));
+    c.when = Some(
+        serde_json::from_value(json!({ "step": "A", "path": "/v", "op": "eq", "value": "ok" }))
+            .expect("la fixture `when` est un prédicat désérialisable"),
+    );
+    DagSteps(vec![a, b, c])
+}
+
+/// Case « Intégration AC-18 » (arbitré le 2026-11-23, DSD `workflow` `FR-22`, `DEC-16`, issue
+/// #26), volet (1) : un kind en échec sous `on_failure: continue`, contre un vrai `restate-server`
+/// (même banc que AC-16/AC-17). DAG `A → B`, `A → C` où `A` est le kind de fixture `fail`
+/// (`boom:A`, `StepError` non retryable) portant `on_failure: continue` ; `B` porte
+/// `when: {step: A, path: "/error", op: exists}` (le repli prescrit par AC-18) et `C` porte
+/// `when: {step: A, path: "/v", op: eq, value: "ok"}` (la branche nominale). L'échec terminal de
+/// `A` est absorbé par `settle` en `{"error": {"message": "boom:A"}}` : le run se termine en
+/// **succès**, la table de sortie porte `A` (la sortie d'erreur, sans aucun autre champ) et `B` —
+/// qui s'exécute et lit exactement cette sortie dans ses `inputs` (pas de propagation
+/// d'ignorance) — et `C`, dont le `when` lit une valeur absente, est ignoré (jamais dispatché).
+#[tokio::test]
+#[ignore = "exige podman et l'image restate"]
+async fn ac18_un_kind_en_échec_absorbé_par_continue_laisse_b_lire_l_erreur_et_ignore_c() {
+    let stack = Stack::start().await;
+    let mut a = step("A", &[], "fail", json!({ "id": "A" }));
+    a.on_failure = OnFailure::Continue;
+    let mut b = step("B", &["A"], "record", json!({ "id": "B" }));
+    b.when = Some(
+        serde_json::from_value(json!({ "step": "A", "path": "/error", "op": "exists" }))
+            .expect("la fixture `when` est un prédicat désérialisable"),
+    );
+    let mut c = step("C", &["A"], "record", json!({ "id": "C" }));
+    c.when = Some(
+        serde_json::from_value(json!({ "step": "A", "path": "/v", "op": "eq", "value": "ok" }))
+            .expect("la fixture `when` est un prédicat désérialisable"),
+    );
+    let dag = DagSteps(vec![a, b, c]);
+    let (status, body) = stack.run_to_completion(&dag, None).await;
+    assert_eq!(
+        status, 200,
+        "un échec terminal absorbé par `on_failure: continue` ne doit pas échouer le run : {status} {body}"
+    );
+    let results = body.as_object().expect("table id → sortie");
+    assert_eq!(
+        results.len(),
+        2,
+        "exactement `A` et `B` — `C` est ignoré par son `when` : {body}"
+    );
+    assert!(
+        results.contains_key("A") && results.contains_key("B") && !results.contains_key("C"),
+        "`A` (sortie d'erreur) et `B` seulement : {body}"
+    );
+    assert_eq!(
+        body["A"],
+        json!({ "error": { "message": "boom:A" } }),
+        "l'échec absorbé porte la sortie d'erreur, sans aucun autre champ : {body}"
+    );
+    assert_eq!(
+        body["B"]["inputs"],
+        json!({ "A": { "error": { "message": "boom:A" } } }),
+        "`B` s'exécute et lit la sortie d'erreur de `A` — l'échec absorbé n'est pas une \
+         ignorance : {body}"
+    );
+    let journal = stack.journal();
+    assert_eq!(
+        journal.iter().filter(|e| e.as_str() == "start:B").count(),
+        1,
+        "`B` est dispatché exactement une fois : {journal:?}"
+    );
+    assert!(
+        !journal.iter().any(|e| e == "start:C"),
+        "`C` (`when` faux sur une valeur absente) n'est jamais dispatché : {journal:?}"
+    );
+}
+
+/// Case « Intégration AC-18 » (arbitré le 2026-11-23, DSD `workflow` `FR-22`, `DEC-16`, issue
+/// #26), volet (2) : un `subworkflow` dont l'enfant échoue, contre un vrai `restate-server`
+/// (même banc que AC-16/AC-17) — trois runs sur la même pile, DAG parent `A → B`, `A → C` (`B` :
+/// `when: {step: A, path: "/error", op: exists}`, `C` : `when: {step: A, path: "/v", op: eq,
+/// value: "ok"}`) :
+/// 1. `A` est un `subworkflow` dont l'enfant est le kind `fail` (`boom:F`), avec
+///    `on_failure: continue` : l'échec de l'enfant est déjà une erreur terminale du step parent
+///    (`run_child_dag`, message conservé verbatim), absorbée par `settle` — le run se termine en
+///    **succès**, la table de sortie porte `A` (`{"error": {"message": …}}` portant le texte de
+///    l'échec de l'enfant) et `B` (qui lit cette sortie), `C` ignoré ;
+/// 2. même DAG où `A` rend `{"v": "ok"}` — la sortie d'un `subworkflow` est la table des sorties
+///    de l'enfant, sans enveloppe (./subworkflow.rs), donc l'enfant est un unique step d'id `v`
+///    rendant `"ok"` : `C` s'exécute (son `when` lit `/v`), `B` est ignoré (son `when` lit
+///    `/error`, absent) ;
+/// 3. le même DAG sans `on_failure` sur `A` (défaut `fail`) : l'échec de l'enfant interrompt le
+///    run, comme avant — régression, `B` et `C` ne sont jamais dispatchés.
+#[tokio::test]
+#[ignore = "exige podman et l'image restate"]
+async fn ac18_un_subworkflow_dont_lenfant_échoue_sous_continue_puis_nominal_puis_régression() {
+    let stack = Stack::start().await;
+
+    // ————— Run 1 : `A` = `subworkflow` dont l'enfant échoue, `on_failure: continue` — repli.
+    let dag = dag_ac18(OnFailure::Continue, &step("F", &[], "fail", json!({ "id": "F" })));
+    let (status, body) = stack.run_to_completion(&dag, None).await;
+    assert_eq!(
+        status, 200,
+        "l'échec de l'enfant absorbé par `on_failure: continue` ne doit pas échouer le run : {status} {body}"
+    );
+    let results = body.as_object().expect("table id → sortie");
+    assert_eq!(
+        results.len(),
+        2,
+        "exactement `A` et `B` — `C` est ignoré par son `when` : {body}"
+    );
+    assert!(
+        results.contains_key("A") && results.contains_key("B") && !results.contains_key("C"),
+        "`A` (sortie d'erreur) et `B` seulement : {body}"
+    );
+    let sortie_a = body["A"].as_object().expect("la sortie de `A` est un objet");
+    assert_eq!(sortie_a.len(), 1, "aucun autre champ que `error` : {body}");
+    let message = body["A"]["error"]["message"]
+        .as_str()
+        .expect("la sortie d'erreur porte un message texte");
+    assert!(
+        message.contains("boom:F"),
+        "`error.message` porte le texte de l'échec de l'enfant : {body}"
+    );
+    assert_eq!(
+        body["B"]["inputs"]["A"], body["A"],
+        "`B` s'exécute et lit exactement la sortie d'erreur de `A` : {body}"
+    );
+    let journal = stack.journal();
+    assert!(
+        !journal.iter().any(|e| e == "start:C"),
+        "`C` (`when` faux) n'est jamais dispatché : {journal:?}"
+    );
+    assert_eq!(
+        journal.iter().filter(|e| e.as_str() == "start:B").count(),
+        1,
+        "`B` est dispatché exactement une fois : {journal:?}"
+    );
+
+    // ————— Run 2 : `A` rend `{"v": "ok"}` — nominal : `C` s'exécute, `B` ignoré.
+    // La sortie d'un `subworkflow` est la table des sorties de l'enfant, sans enveloppe :
+    // pour que `A` rende `{"v": "ok"}`, l'enfant est un unique step d'id `v` rendant la chaîne
+    // `"ok"`. `on_failure` est conservé (inchangé par rapport au run 1) — il est sans effet ici,
+    // `A` réussit.
+    let avant_deux = stack.journal().len();
+    let dag_deux = dag_ac18(
+        OnFailure::Continue,
+        &step("v", &[], "rendu", json!({ "id": "v", "output": "ok" })),
+    );
+    let (status, body) = stack.run_to_completion(&dag_deux, None).await;
+    assert_eq!(
+        status, 200,
+        "le run nominal doit mener l'attache au bout : {status} {body}"
+    );
+    let results = body.as_object().expect("table id → sortie");
+    assert_eq!(
+        results.len(),
+        2,
+        "exactement `A` et `C` — `B` est ignoré par son `when` : {body}"
+    );
+    assert!(
+        results.contains_key("A") && results.contains_key("C") && !results.contains_key("B"),
+        "`A` et `C` seulement : {body}"
+    );
+    assert_eq!(
+        body["A"],
+        json!({ "v": "ok" }),
+        "`A` rend la table des sorties de l'enfant : {body}"
+    );
+    let journal = stack.journal();
+    let nouveau_deux: Vec<&str> = journal[avant_deux..].iter().map(String::as_str).collect();
+    assert_eq!(
+        nouveau_deux.iter().filter(|e| **e == "start:C").count(),
+        1,
+        "`C` s'exécute une fois dans le run 2 : {nouveau_deux:?}"
+    );
+    assert!(
+        !nouveau_deux.contains(&"start:B"),
+        "`B` est ignoré dans le run 2 : {nouveau_deux:?}"
+    );
+
+    // ————— Run 3 : le même DAG sans `on_failure` sur `A` — régression : l'échec de l'enfant
+    // interrompt le run, `B` et `C` ne sont jamais dispatchés. `on_failure` reste au défaut
+    // (`OnFailure::Fail`) — c'est la régression exercée ici.
+    let avant_trois = stack.journal().len();
+    let dag_trois = dag_ac18(OnFailure::Fail, &step("F", &[], "fail", json!({ "id": "F" })));
+    let (status, body) = stack.run_to_completion(&dag_trois, None).await;
+    assert!(
+        status >= 400,
+        "sans `on_failure`, l'échec de l'enfant doit échouer le run : {status} {body}"
+    );
+    assert!(
+        body.to_string().contains("boom:F"),
+        "le texte de l'échec de l'enfant transite verbatim : {body}"
+    );
+    let journal = stack.journal();
+    let nouveau_trois: Vec<&str> = journal[avant_trois..].iter().map(String::as_str).collect();
+    assert!(
+        !nouveau_trois.contains(&"start:B") && !nouveau_trois.contains(&"start:C"),
+        "le run interrompu sur `A` ne dispatche ni `B` ni `C` : {nouveau_trois:?}"
+    );
+}
+
 // ============================================================================
 // Lot correctif C1, case 16 (2026-11-26, DSD `events` `FR-8`) — « la fin de run
 // s'émet une fois ». Banc podman + PostgreSQL réel (`MIRYAD_TEST_PG_URL`,
