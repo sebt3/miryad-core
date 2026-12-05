@@ -52,7 +52,7 @@ use miryad_core::feeds::rest::feeds_router;
 use miryad_core::mcp::{McpToolRegistry, OutputFormat, mcp_router};
 use miryad_core::migration::Migrator;
 use miryad_core::users::resolve_user;
-use sea_orm::{ConnectOptions, Database, DatabaseConnection, EntityTrait as _};
+use sea_orm::{ConnectOptions, ConnectionTrait, Database, DatabaseConnection, EntityTrait as _};
 use sea_orm_migration::MigratorTrait as _;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -94,16 +94,79 @@ impl OidcClientTrait for ClientOidcLocal {
 
 // ——— Banc commun ———
 
-/// Base SQLite en mémoire migrée, une seule connexion (patron de ./src/feeds/rest.rs).
+/// Variable d'environnement qui porte l'URL PostgreSQL du banc de test (jamais affichée : elle
+/// porte un mot de passe).
+const PG_URL_VAR: &str = "MIRYAD_TEST_PG_URL";
+
+/// URL PostgreSQL du banc, si la variable est posée et non vide.
+fn pg_url() -> Option<String> {
+    std::env::var(PG_URL_VAR).ok().filter(|url| !url.is_empty())
+}
+
+/// Base de test migrée (copie locale de la bascule de `crate::test_pg::test_db`, case W6 de
+/// `./src/test_pg.sdd` — les tests d'intégration n'atteignent pas le `pub(crate)`) : sans
+/// `MIRYAD_TEST_PG_URL` (absente ou vide), SQLite mémoire à une seule connexion (sinon chaque
+/// connexion du pool verrait sa propre base), migrée comme avant ; avec, un schéma neuf au
+/// format horodaté sur le banc, un pool dont le `search_path` est ce schéma **puis `public`**,
+/// puis les migrations de l'hôte. Aucun message ne cite l'URL du banc (elle porte un mot de
+/// passe) : les messages du montage PostgreSQL passent par [`schema_pg`], qui la remplace par
+/// `<url>`.
 async fn db_migree() -> DatabaseConnection {
-    let mut opts = ConnectOptions::new("sqlite::memory:");
-    opts.max_connections(1).min_connections(1);
+    match pg_url() {
+        None => {
+            let mut opts = ConnectOptions::new("sqlite::memory:");
+            opts.max_connections(1).min_connections(1);
+            let db = Database::connect(opts)
+                .await
+                .expect("base SQLite mémoire ouverte");
+            Migrator::up(&db, None)
+                .await
+                .expect("les migrations de la crate montent la base de test");
+            db
+        }
+        Some(url) => schema_pg(url).await,
+    }
+}
+
+/// Schéma neuf `t_<10 chiffres>_<8 hex minuscules>` sur le banc via une connexion d'amorçage,
+/// puis pool dont le `search_path` est ce schéma **puis `public`** (sans `public`, le type
+/// `vector` de l'extension `pgvector` du banc est introuvable), puis les migrations de l'hôte.
+/// La virgule est sans espace : `sea-orm` découpe sur la virgule et cite chaque nom tel quel.
+/// Le nommage est local, au format horodaté (même règle que Matrix, case W6 de
+/// `./src/test_pg.sdd`) : la purge commune des schémas de test le reconnaît et le nettoie après
+/// quinze minutes. Aucun message ne cite l'URL (elle porte un mot de passe) : l'erreur d'origine
+/// est conservée pour le diagnostic, l'URL du banc en est remplacée par `<url>`.
+async fn schema_pg(url: String) -> DatabaseConnection {
+    let scrub = |etape: &str, err: sea_orm::DbErr| -> String {
+        format!(
+            "PostgreSQL de test : {etape} : {}",
+            err.to_string().replace(url.as_str(), "<url>")
+        )
+    };
+    let maintenant = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |duree| duree.as_secs());
+    let schema = format!("t_{maintenant:010}_{:08x}", rand::random::<u32>());
+    let boot = Database::connect(url.as_str())
+        .await
+        .unwrap_or_else(|err| panic!("{}", scrub("connexion d'amorçage impossible", err)));
+    boot.execute_unprepared(&format!("CREATE SCHEMA \"{schema}\""))
+        .await
+        .unwrap_or_else(|err| panic!("{}", scrub("création du schéma de test impossible", err)));
+    boot.close()
+        .await
+        .unwrap_or_else(|err| panic!("{}", scrub("fermeture de l'amorçage impossible", err)));
+    let mut opts = ConnectOptions::new(url.clone());
+    opts.set_schema_search_path(format!("{schema},public"));
     let db = Database::connect(opts)
         .await
-        .expect("base SQLite mémoire ouverte");
-    Migrator::up(&db, None)
-        .await
-        .expect("les migrations de la crate montent la base de test");
+        .unwrap_or_else(|err| panic!("{}", scrub("pool sur le schéma de test impossible", err)));
+    Migrator::up(&db, None).await.unwrap_or_else(|err| {
+        panic!(
+            "{}",
+            scrub("les migrations de la crate ne montent pas la base de test", err)
+        )
+    });
     db
 }
 
