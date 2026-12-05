@@ -25,6 +25,7 @@ Exposes:
 Must:
   Toute lecture et toute écriture filtrent `user_id` : aucune fonction n'atteint la ligne d'un autre utilisateur.
   Un groupe réunit les lignes de même (`kind`, `scope`). Sélection : les non lues, ou toutes avec `include_read`. `count` compte la sélection, `unread` les non lues du groupe ; `latest_id` est le plus grand `id` de la sélection, `latest_at` et `latest_payload` sont ceux de cette ligne.
+  **Agrégats portables** (amendement 2026-12-05, vague 1 de `DEC-4`, case W8 (c) de /src/test_pg.sdd) : chaque compteur agrégé est un `COUNT` (`unread` = `COUNT(CASE WHEN read_at IS NULL THEN 1 END)`), jamais un `SUM` — PostgreSQL rend le `SUM` d'entiers en `NUMERIC`, que le décodage en `i64` refuse (défaut constaté sous le banc : `GET /api/v1/notifications` en `500`).
   Ordonner les groupes par `latest_id` décroissant et les éléments par `id` décroissant. Paginer les groupes (`total_items` = nombre de groupes) comme les éléments, selon /src/query.sdd.
   `counts` rend le nombre de lignes non lues et le nombre de groupes qui en ont.
   `mark_read` pose `read_at` si absent et réussit sans le réécrire sinon ; un `id` absent ou d'un autre utilisateur rend `NotFound` (`003`), sans distinction.
@@ -49,6 +50,7 @@ Tasks:
     [?] Le validator : source de l'horodatage de @read_at — @chrono::Utc::now() interne (tout un lot partage le même tampon), la spec ne contracte aucune valeur d'horloge et le contrat observable est tenu. Choix provisoire : @now() interne ; options si un jour contracté : horloge injectable ou paramètre @DateTimeUtc aligné sur @created_at posé par l'appelant.
     [?] Le validator : cosmétique — src/notifications/mod.rs:11 dit encore « le marquage est la case N8 » ; hors @Owns de N8, ressaisir à la prochaine tâche possédant ./mod.rs (N13).
       Soldé 2026-11-28 par la case N13 (mod.rs ressaisi au contrat définitif, doc « Lecture groupée, compteurs et marquage », vérifié par le validator).
+  [ ] Case W8 (c) de /src/test_pg.sdd (arbitrée le 2026-12-05) : `unread` passe de `SUM(CASE … ELSE 0 END)` à `COUNT(CASE WHEN read_at IS NULL THEN 1 END)` dans ./inbox.rs ; commentaires « portable » et de `lire_compteur` alignés. Preuve : les cinq tests de `notifications::inbox` et `notifications::rest::tests::lire_compter_et_marquer_de_bout_en_bout`, rouges sous le banc avant (`ColumnDecode … NUMERIC`), verts après, sous le banc et sans. Fichier : ./inbox.rs.
 
 Done when:
   Les `Scenario` sont verts sur `notifications` et `--all-features`.
