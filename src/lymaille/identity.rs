@@ -624,8 +624,10 @@ mod tests {
     /// `Scenario` : « la liste des modules réservés à l'admin n'a qu'une déclaration »
     /// (amendement `identity.sdd` du 2026-11-11) — une seule ligne `const ADMIN_ONLY…` dans tout
     /// `src/`, dans ce fichier ; et `interactive/assemble.rs`, `interactive/activation.rs`,
-    /// `workflow/subagent_step.rs`, `definitions/private_agent.rs` et `definitions/private_toolset.rs`
-    /// l'importent (la nomment sans la déclarer).
+    /// `workflow/subagent_step.rs` et `definitions/private_toolset.rs` l'importent (la nomment
+    /// sans la déclarer). `definitions/private_agent.rs` en est retiré (arbitrage du 2026-11-23) :
+    /// depuis le retrait du contrôle dans les hooks (amendement 2026-11-22, DSD
+    /// `miryad-core/lymaille#DEC-32`), ce fichier ne nomme la constante que dans un doc-comment.
     #[test]
     fn admin_only_modules_has_a_single_declaration() {
         // Le motif est reconstruit par concat pour que ce test ne se relève pas lui-même.
@@ -652,12 +654,13 @@ mod tests {
             "l'unique déclaration doit être dans ./identity.rs, trouvée dans {found}"
         );
 
-        // Les cinq consommateurs (dont les deux hooks de sauvegarde) nomment la constante (import + usage) sans la déclarer.
+        // Les quatre consommateurs nomment la constante (import + usage) sans la déclarer ;
+        // `definitions/private_agent.rs` en est sorti (DEC-32 : elle n'y survit plus que dans un
+        // doc-comment, et le test ne doit plus passer par cette ligne de doc).
         for importer in [
             "src/lymaille/interactive/assemble.rs",
             "src/lymaille/interactive/activation.rs",
             "src/workflow/subagent_step.rs",
-            "src/lymaille/definitions/private_agent.rs",
             "src/lymaille/definitions/private_toolset.rs",
         ] {
             let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(importer);

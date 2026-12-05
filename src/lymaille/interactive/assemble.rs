@@ -2169,8 +2169,9 @@ mod tests {
     /// Scenario « un module d'hôte réservé à l'admin accordé à un non-admin est refusé à
     /// l'assemblage » (amendement du 2026-11-11, reformulé DEC-32) : `Forbidden` nommant le
     /// module pour un non-admin, lu sur la dépendance du toolset du contexte ; pour un admin
-    /// l'assemblage réussit, le module enregistré est appelable depuis le toolset qui le déclare,
-    /// et un toolset dépendant d'un module absent du registre est omis en avis, jamais fatal.
+    /// l'assemblage réussit et le module enregistré est appelable depuis le toolset qui le
+    /// déclare. L'omission d'un toolset dont la dépendance manque au registre a son test
+    /// propre : `un_toolset_a_dependance_absente_est_omis_en_avis_pour_un_admin`.
     #[tokio::test(flavor = "multi_thread")]
     async fn un_module_hote_reserve_refuse_assemblage() {
         let db = db_test().await;
@@ -2185,7 +2186,8 @@ mod tests {
             }))
             .expect("`dashboard` s'enregistre");
         // `G_dash` dépend de `dashboard` (enregistré, `AdminOnly`) ; `G_fantome` dépend de
-        // `fantome`, absent du registre — omission en avis pour l'admin, jamais une erreur.
+        // `fantome`, absent du registre — son omission en avis est assertée par le test dédié
+        // `un_toolset_a_dependance_absente_est_omis_en_avis_pour_un_admin`.
         put_active_toolset(&db, &toolset_important("G_dash", "dashboard"), None).await;
         put_active_toolset(&db, &toolset_important("G_fantome", "fantome"), None).await;
         put_agent(&db, &alice, &agent("dev", AgentKind::Work)).await;
@@ -2214,14 +2216,6 @@ mod tests {
         let assembled = assemble_session(&deps, &bob, SessionKind::Work, "dev", &admin_session, None, None)
             .await
             .expect("l'admin assemble avec le module d'hôte en dependance");
-        assert!(
-            assembled
-                .notices()
-                .iter()
-                .any(|notice| notice.contains("G_fantome")),
-            "le toolset dont la dependance n'est pas dans le registre est omis en avis : {:?}",
-            assembled.notices()
-        );
         let pad = Scratchpad::new(assembled.engine());
         let clock = SystemClock::new();
         let redactor = Redactor::default();
@@ -2237,10 +2231,120 @@ mod tests {
             !matches!(brut.status(), RunStatus::Ok),
             "le module brut `dashboard` n'est pas presente au-dela du toolset"
         );
+    }
+
+    /// Scenario « un toolset dont une dépendance manque au registre est omis en avis pour un
+    /// admin » (2026-11-23, DSD `lymaille` `DEC-32`) : volet admin extrait de
+    /// `un_module_hote_reserve_refuse_assemblage`, mêmes fixtures `G_fantome` — l'assemblage
+    /// réussit, `notices` nomme `G_fantome`, le toolset n'est pas présenté, les autres toolsets
+    /// du contexte le sont, aucune erreur.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn un_toolset_a_dependance_absente_est_omis_en_avis_pour_un_admin() {
+        let db = db_test().await;
+        wire_catalog(&db).await;
+        let bob = compte(&db, "bob", true).await;
+        let mut registry = HostModules::new();
+        registry
+            .register(Arc::new(Temoignage {
+                name: "dashboard",
+                access: HostAccess::AdminOnly,
+            }))
+            .expect("`dashboard` s'enregistre");
+        // `G_dash` dépend de `dashboard` (enregistré, `AdminOnly`) ; `G_fantome` dépend de
+        // `fantome`, absent du registre — omission en avis pour l'admin, jamais une erreur.
+        put_active_toolset(&db, &toolset_important("G_dash", "dashboard"), None).await;
+        put_active_toolset(&db, &toolset_important("G_fantome", "fantome"), None).await;
+        put_agent(&db, &bob, &agent("dev", AgentKind::Work)).await;
+        inserer_contexte(&db, bob.user_id, "moncontexte", &["G_dash", "G_fantome"], &[]).await;
+        let mut deps = deps_with(
+            db.clone(),
+            Arc::new(ScriptedProvider::new(Vec::new())),
+            SpyFactory::new(),
+        );
+        deps.host_modules = Arc::new(registry);
+        let session = SessionId::new("s-omission-admin").expect("identifiant de session de test");
+        inserer_session(&deps, &bob, &session, "moncontexte", SessionKind::Work).await;
+
+        let assembled = assemble_session(&deps, &bob, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("l'admin assemble avec le toolset dont la dependance manque au registre");
+        assert!(
+            assembled
+                .notices()
+                .iter()
+                .any(|notice| notice.contains("G_fantome")),
+            "le toolset dont la dependance n'est pas dans le registre est omis en avis : {:?}",
+            assembled.notices()
+        );
+        let pad = Scratchpad::new(assembled.engine());
+        let clock = SystemClock::new();
+        let redactor = Redactor::default();
+        let env = RunEnv::new("dev", &redactor, &clock);
         let absent = pad.run("G_fantome::show(42)", &CancelHandle::new(), &env).await;
         assert!(
             !matches!(absent.status(), RunStatus::Ok),
-            "`G_fantome`, omis pour dependance indisponible, ne rend rien (et l'assemblage n'a pas echoue)"
+            "`G_fantome`, omis pour dependance indisponible, n'est pas presente"
+        );
+        let monte = pad.run("G_dash::show(42)", &CancelHandle::new(), &env).await;
+        assert!(
+            matches!(monte.status(), RunStatus::Ok),
+            "les autres toolsets du contexte sont presentes : {:?}",
+            monte.status()
+        );
+    }
+
+    /// Scenario « la même omission vaut pour un non-admin » (2026-11-23, DSD `lymaille`
+    /// `DEC-32`) : le même registre et le même toolset `G_fantome` dans le contexte d'un
+    /// appelant non-admin (`fantome` n'est pas un module réservé) — l'assemblage réussit avec
+    /// le même avis, jamais `Forbidden` (le refus ne vise que les modules réservés admin).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn un_toolset_a_dependance_absente_est_omis_en_avis_pour_un_non_admin() {
+        let db = db_test().await;
+        wire_catalog(&db).await;
+        let alice = compte(&db, "alice", false).await;
+        let mut registry = HostModules::new();
+        registry
+            .register(Arc::new(Temoignage {
+                name: "dashboard",
+                access: HostAccess::AdminOnly,
+            }))
+            .expect("`dashboard` s'enregistre");
+        // Le contexte du non-admin liste `G_fantome` seul : lister `G_dash` (dépendance `dashboard`,
+        // `AdminOnly`) déclencherait le refus des modules réservés — un autre Scenario.
+        put_active_toolset(&db, &toolset_important("G_fantome", "fantome"), None).await;
+        put_agent(&db, &alice, &agent("dev", AgentKind::Work)).await;
+        inserer_contexte(&db, alice.user_id, "moncontexte", &["G_fantome"], &[]).await;
+        let mut deps = deps_with(
+            db.clone(),
+            Arc::new(ScriptedProvider::new(Vec::new())),
+            SpyFactory::new(),
+        );
+        deps.host_modules = Arc::new(registry);
+        let session = SessionId::new("s-omission-non-admin").expect("identifiant de session de test");
+        inserer_session(&deps, &alice, &session, "moncontexte", SessionKind::Work).await;
+
+        // L'assemblage réussit : `fantome` n'est pas dans la liste réservée (`ADMIN_ONLY_MODULES`
+        // vide + les noms `AdminOnly` du registre d'hôte, ici `dashboard`), donc jamais
+        // `Forbidden` — le refus ne vise que les modules réservés admin.
+        let assembled = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("lassemblage reussit pour un non-admin : fantome n'est pas reserve");
+        assert!(
+            assembled
+                .notices()
+                .iter()
+                .any(|notice| notice.contains("G_fantome")),
+            "le meme avis nomme le toolset omis : {:?}",
+            assembled.notices()
+        );
+        let pad = Scratchpad::new(assembled.engine());
+        let clock = SystemClock::new();
+        let redactor = Redactor::default();
+        let env = RunEnv::new("dev", &redactor, &clock);
+        let absent = pad.run("G_fantome::show(42)", &CancelHandle::new(), &env).await;
+        assert!(
+            !matches!(absent.status(), RunStatus::Ok),
+            "le toolset omis n'est pas presente pour un non-admin davantage"
         );
     }
 

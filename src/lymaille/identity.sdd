@@ -93,7 +93,8 @@ Tasks:
     toolsets et le registre `Capabilities`).
     Arbitré (2026-11-23, développeur principal) : le test est corrigé par la tâche ci-dessous ; rien touché dans le lot de migration.
 
-  [ ] Test `admin_only_modules_has_a_single_declaration` (arbitré le 2026-11-23, constat du validator E1 de la migration `lymaille` 0.4.0) : retirer `src/lymaille/definitions/private_agent.rs` de la liste des consommateurs qui « importent et emploient » `ADMIN_ONLY_MODULES` — depuis le retrait du contrôle dans les hooks (DEC-32), ce fichier ne nomme plus la constante que dans un doc-comment, et le test ne passe que par cette ligne de doc ; la liste passe de cinq à **quatre** consommateurs (`assemble.rs`, `activation.rs`, `subagent_step.rs`, `private_toolset.rs`), le doc-comment du test est aligné. Test seul, aucun changement de production ; rouge d'abord impossible (le test est vert par accident) : la preuve est que le test reste vert **et** échoue si on retire `ADMIN_ONLY_MODULES` de `private_toolset.rs` (mutation à jeter). Fichier : ./identity.rs (`mod tests` seul).
+  [x] Test `admin_only_modules_has_a_single_declaration` (arbitré le 2026-11-23, constat du validator E1 de la migration `lymaille` 0.4.0) : retirer `src/lymaille/definitions/private_agent.rs` de la liste des consommateurs qui « importent et emploient » `ADMIN_ONLY_MODULES` — depuis le retrait du contrôle dans les hooks (DEC-32), ce fichier ne nomme plus la constante que dans un doc-comment, et le test ne passe que par cette ligne de doc ; la liste passe de cinq à **quatre** consommateurs (`assemble.rs`, `activation.rs`, `subagent_step.rs`, `private_toolset.rs`), le doc-comment du test est aligné. Test seul, aucun changement de production ; rouge d'abord impossible (le test est vert par accident) : la preuve est que le test reste vert **et** échoue si on retire `ADMIN_ONLY_MODULES` de `private_toolset.rs` (mutation à jeter). Fichier : ./identity.rs (`mod tests` seul).
+    Validé 2026-12-05 (validator PASS : test seul, production intacte, quatre consommateurs, doc-comment aligné ; mutation « toutes les mentions de `ADMIN_ONLY_MODULES` retirées de `private_toolset.rs` » rouge (rc=101), restaurée ; réserve : le retrait des seuls usages de code laisse le test vert par le doc-comment (`contains` sans filtre de commentaires) ; fmt, test `lymaille::` complet 614/0 et vanyline 607/0, clippy complet/vanyline/`lymaille` seule, specdd lint verts). Le `Then` du Scenario est aligné (un seul hook de sauvegarde).
   [x] Amendement 2026-11-24 (`SYSTEM_SUBJECT`) : tests d'abord (`resolve("miryad:system")` rend `UnknownSubject` sans requête, même si une ligne portant ce `subject` existait), puis ./identity.rs. Dépend de ../users/user.sdd.
     Validé 2026-11-25 (synthèse validateur au vert) : deux tests d'abord rouges constatés —
     `resolve_system_subject_is_refused_without_any_statement` (MockDatabase sans résultat préparé : seul un chemin **sans aucun SELECT**
@@ -145,7 +146,7 @@ Scenario: caller_of rend le principal de resolve sur une connexion générique
 Scenario: la liste des modules réservés à l'admin n'a qu'une déclaration
   Given l'arbre `src/` après consolidation
   When une recherche du motif `const ADMIN_ONLY` est faite
-  Then une seule déclaration existe, dans ./identity.rs, et ./interactive/assemble.rs, ./interactive/activation.rs, ../workflow/subagent_step.rs et les hooks de sauvegarde l'importent
+  Then une seule déclaration existe, dans ./identity.rs, et ./interactive/assemble.rs, ./interactive/activation.rs, ../workflow/subagent_step.rs et le hook de sauvegarde ./definitions/private_toolset.rs l'importent
 
 Scenario: un identifiant hôte accepte le tiret
   Given les identifiants `H_mon-projet`, `H_sandbox_jean-marc_web`, `H_a`
