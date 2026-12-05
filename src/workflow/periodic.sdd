@@ -57,7 +57,7 @@ Depends on:
   ./client.sdd (`WorkflowConfig`), ./error.sdd (`WorkflowError`), @restate_sdk, @reqwest, @async_trait, @tracing.
 
 Tasks:
-  [ ] Tests d'abord (un par `Scenario` : tests unitaires avec des tâches factices pour le routage, la validation de clé et `register` ; les scénarios qui exigent un vrai Restate sont dans /tests/workflow_periodic.rs, `#[ignore]`,
+  [x] Tests d'abord (un par `Scenario` : tests unitaires avec des tâches factices pour le routage, la validation de clé et `register` ; les scénarios qui exigent un vrai Restate sont dans /tests/workflow_periodic.rs, `#[ignore]`,
     banc podman comme `/tests/workflow_restate.rs`), puis ./periodic.rs.
     Les scénarios Restate restent `[ ]` jusqu'à une exécution réelle sur le banc (comme AC-16 de ./interpreter.sdd).
     État 2026-11-25 — les quatre preuves unitaires sont rouges constatées d'abord (le routage vers
@@ -93,6 +93,9 @@ Tasks:
       prescrite par son `Exposes` (amendement 2026-11-24) dont la tâche `[ ]` réclame aussi les
       quatre ré-exports plats et le test de chemins plats — à boucler au cycle d'`/src/workflow/mod.sdd`,
       pas depuis ce commit. Choix provisoire : ne rien ajouter ici.
+    Scindée le 2026-12-05 (arbitrage du développeur principal) : cette case ne couvre plus que la partie unitaire ; les scénarios Restate passent à la case « Banc Restate » ci-dessous.
+    Validé 2026-12-05 (validator PASS, partie unitaire : `un_prefixe_se_route_vers_sa_tache`, `register_refuse_un_prefixe_mauvais_ou_pris`, `une_cle_mal_formee_est_refusee_avant_toute_requete`, `plan_start_decide_sans_restate`, `un_tick_indisponible_est_rejoue_une_panique_ne_l_est_pas` et le rattrapage de panique verts ; batterie complet/defaut/vanyline verte).
+  [ ] Banc Restate (scindée de la case précédente le 2026-12-05, avant la tâche R, avec AC-18 de ./interpreter.sdd) : exécuter les six scénarios `#[ignore]` de /tests/workflow_periodic.rs sur le banc podman (`cargo test --no-default-features --features workflow --test workflow_periodic -- --ignored`) ; aucun changement de code attendu, un échec ouvre une case correctrice. Satisfait le « exécutés sur le banc » du `Done when`.
   [x] Lot correctif C1, case 1 (2026-11-26) : tests d'abord (`plan_start` : table complète ; le rattrapage de panique et la propagation de `JobUnavailable` par la couture du tick ; `start_periodic` poste sur `/start/send`), puis ./periodic.rs ; les scénarios Restate vont dans
     /tests/workflow_periodic.rs en `#[ignore]`. Adapter **au minimum** les implémentations du trait dans /src/events/dispatch.rs et /src/triggers/schedule.rs (nouvelles signatures, comportement inchangé) pour que la crate compile ;
     ces deux fichiers sont modifiables pour cette case.
