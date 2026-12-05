@@ -219,7 +219,7 @@ fn message_epure(url: &str, etape: &str, message: &str) -> String {
 /// schéma neuf par [`fresh_schema`] et un pool dont le `search_path` est ce schéma **puis
 /// `public`** (l'extension `vector` du banc vit dans `public`), puis les migrations de l'hôte
 /// (`crate::migration::Migrator::up`). Logique de `pg_schema_db` de `./lymaille/store/mod.rs`,
-/// déplacée ici (case W1 ; W5 y branchera `test_support::test_db`).
+/// déplacée ici (case W1 ; W5 y a branché `test_support::test_db`).
 ///
 /// # Panics
 ///
@@ -243,6 +243,25 @@ pub(crate) async fn test_db_bare() -> DatabaseConnection {
     base_test().await
 }
 
+/// Même bascule que [`test_db_bare`], migrée, mais dont le pool n'a qu'**une** connexion
+/// (`hub.sdd`, case Q2, `DEC-4` : le sémaphore FIFO d'un pool à une connexion sert de recette
+/// déterministe). Pas de repli : sans `MIRYAD_TEST_PG_URL`, échec en nommant la variable.
+///
+/// # Panics
+///
+/// Si la variable est absente, si la connexion ou les migrations échouent. Aucun message ne cite
+/// l'URL du banc (elle porte un mot de passe) : les messages du montage PostgreSQL passent par
+/// [`message_epure`].
+#[cfg(feature = "lymaille")]
+pub(crate) async fn test_db_une_connexion() -> DatabaseConnection {
+    let url = pg_url().expect("exige PostgreSQL (MIRYAD_TEST_PG_URL)");
+    let db = schema_pg(url, true).await;
+    crate::migration::Migrator::up(&db, None)
+        .await
+        .expect("migrations de l'hôte appliquées sur la base de test");
+    db
+}
+
 /// La base de test selon la variable d'environnement : SQLite mémoire à une seule connexion
 /// (sinon chaque connexion du pool verrait sa propre base), ou schéma neuf du banc.
 async fn base_test() -> DatabaseConnection {
@@ -254,15 +273,16 @@ async fn base_test() -> DatabaseConnection {
                 .await
                 .expect("base SQLite mémoire de test : connexion impossible")
         }
-        Some(url) => schema_pg(url).await,
+        Some(url) => schema_pg(url, false).await,
     }
 }
 
 /// Schéma neuf `t_<10 chiffres>_<8 hex>` sur le banc via une connexion d'amorçage, puis pool
 /// dont le `search_path` est ce schéma **puis `public`** (sans `public`, le type `vector` de
 /// l'extension `pgvector` du banc est introuvable). La virgule est sans espace : `sea-orm`
-/// découpe sur la virgule et cite chaque nom tel quel. Aucun message ne cite l'URL.
-async fn schema_pg(url: String) -> DatabaseConnection {
+/// découpe sur la virgule et cite chaque nom tel quel. `une_connexion` borne le pool à une
+/// connexion (`test_db_une_connexion`). Aucun message ne cite l'URL.
+async fn schema_pg(url: String, une_connexion: bool) -> DatabaseConnection {
     let boot = Database::connect(url.as_str()).await.unwrap_or_else(|err| {
         panic!(
             "{}",
@@ -283,6 +303,9 @@ async fn schema_pg(url: String) -> DatabaseConnection {
     });
     let mut opts = ConnectOptions::new(url.clone());
     opts.set_schema_search_path(format!("{schema},public"));
+    if une_connexion {
+        opts.max_connections(1).min_connections(1);
+    }
     Database::connect(opts).await.unwrap_or_else(|err| {
         panic!(
             "{}",

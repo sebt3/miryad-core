@@ -382,12 +382,12 @@ mod tests {
     use crate::lymaille::interactive::SessionEventKind;
     use crate::lymaille::interactive::hub::HOST_PAYLOAD_MAX;
     use crate::lymaille::resource_module::dynamic_to_json;
-    use crate::migration::Migrator;
+    use crate::test_pg::test_db;
+    use crate::test_pg::test_db_bare;
     use crate::users::membership::{self, sync_group_memberships};
     use crate::users::resolve_user;
     use rhai::{Dynamic, EvalAltResult};
-    use sea_orm::{ColumnTrait, ConnectionTrait, Database, DatabaseConnection, EntityTrait, QueryFilter};
-    use sea_orm_migration::MigratorTrait;
+    use sea_orm::{ColumnTrait, ConnectionTrait, DatabaseConnection, EntityTrait, QueryFilter};
     use serde_json::{Value as JsonValue, json};
     use std::collections::BTreeSet;
     use std::sync::Arc;
@@ -435,13 +435,10 @@ mod tests {
         )
     }
 
-    /// Base sqlite en mémoire migrée (précédent : `resource_module`).
+    /// Base migrée (`./test_pg.sdd`, case W5 : SQLite mémoire ou schéma neuf du banc selon
+    /// `MIRYAD_TEST_PG_URL`).
     async fn migrated_db() -> DatabaseConnection {
-        let db = Database::connect("sqlite::memory:")
-            .await
-            .expect("in-memory sqlite connects");
-        Migrator::up(&db, None).await.expect("migrations apply cleanly");
-        db
+        test_db().await
     }
 
     /// Moteur Rhai avec tous les modules du registre montés pour `subject` — exécution de
@@ -683,9 +680,7 @@ mod tests {
     // ——— Scenario : « Named ne monte que les modules demandés et connus » ———
     #[tokio::test(flavor = "multi_thread")]
     async fn named_mounts_only_the_requested_known_modules() {
-        let db = Database::connect("sqlite::memory:")
-            .await
-            .expect("in-memory sqlite connects");
+        let db = test_db_bare().await;
         let mut registry = HostModules::new();
         let (a, _calls_a) = fixture("a", HostAccess::Authenticated);
         registry.register(a).expect("`a` s'enregistre");

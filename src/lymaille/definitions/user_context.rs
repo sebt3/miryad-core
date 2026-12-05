@@ -313,9 +313,9 @@ mod tests {
     use super::Model;
     use crate::auth::AuthPrincipal;
     use crate::auth::PrincipalSource;
-    use crate::migration::Migrator;
     use crate::resource::AccessPolicy;
     use crate::resource::MiryadResource;
+    use crate::test_pg::test_db;
     use crate::users::resolve_user;
     use ::lymaille::ContextLevel;
     use ::lymaille::ToolsetContext;
@@ -324,7 +324,6 @@ mod tests {
     use sea_orm::ActiveValue::NotSet;
     use sea_orm::ActiveValue::Set;
     use sea_orm::EntityTrait as _;
-    use sea_orm_migration::MigratorTrait;
     use serde_json::json;
 
     // ── Fixtures — purement mémoire pour les hooks purs : aucune connexion. La forme sérialisée
@@ -402,10 +401,7 @@ mod tests {
     /// principal par `caller_of` (amendement du 2026-11-11, DSD `hooks-async` `DEC-7`) exigent
     /// la ligne réelle — motif des tests de `../identity.rs`.
     async fn db_avec_compte(subject: &str) -> sea_orm::DatabaseConnection {
-        let db = sea_orm::Database::connect("sqlite::memory:")
-            .await
-            .expect("in-memory sqlite connects");
-        Migrator::up(&db, None).await.expect("migrations apply cleanly");
+        let db = test_db().await;
         resolve_user(&db, subject, None)
             .await
             .expect("compte local de test");
@@ -450,10 +446,7 @@ mod tests {
     /// un serveur `all`, ou à `s1` par un membre de `ops`, est accepté.
     #[tokio::test]
     async fn sauvegarde_refuse_un_role_lie_a_un_serveur_interdit() {
-        let db = sea_orm::Database::connect("sqlite::memory:")
-            .await
-            .expect("in-memory sqlite connects");
-        Migrator::up(&db, None).await.expect("migrations apply cleanly");
+        let db = test_db().await;
         let alice = resolve_user(&db, "alice", None)
             .await
             .expect("compte local d'alice");
@@ -500,10 +493,7 @@ mod tests {
     /// d'oracle d'existence, le texte est celui de `server_for`.
     #[tokio::test]
     async fn serveur_inexistant_et_serveur_interdit_sont_indiscernables() {
-        let db = sea_orm::Database::connect("sqlite::memory:")
-            .await
-            .expect("in-memory sqlite connects");
-        Migrator::up(&db, None).await.expect("migrations apply cleanly");
+        let db = test_db().await;
         resolve_user(&db, "alice", None)
             .await
             .expect("compte local d'alice");
@@ -534,10 +524,7 @@ mod tests {
     /// refuse, comme `put_context` ; l'assemblage reste libre de le servir.
     #[tokio::test]
     async fn un_serveur_pourvu_par_l_hote_est_refuse_a_l_ecriture() {
-        let db = sea_orm::Database::connect("sqlite::memory:")
-            .await
-            .expect("in-memory sqlite connects");
-        Migrator::up(&db, None).await.expect("migrations apply cleanly");
+        let db = test_db().await;
         resolve_user(&db, "alice", None)
             .await
             .expect("compte local d'alice");
@@ -592,10 +579,7 @@ mod tests {
     /// tranchés par le moteur d'accès, pas par le hook).
     #[tokio::test]
     async fn chacun_ne_liste_que_ses_contextes() {
-        let db = sea_orm::Database::connect("sqlite::memory:")
-            .await
-            .expect("in-memory sqlite connects");
-        Migrator::up(&db, None).await.expect("migrations apply cleanly");
+        let db = test_db().await;
         let alice = resolve_user(&db, "alice", None)
             .await
             .expect("compte local d'alice");

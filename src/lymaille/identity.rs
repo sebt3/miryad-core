@@ -198,19 +198,10 @@ pub fn check_grants(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::migration::Migrator;
+    use crate::test_pg::test_db;
     use crate::users::membership::{self, sync_group_memberships};
     use crate::users::{resolve_user, user};
     use sea_orm::{DbBackend, EntityTrait, MockDatabase, TransactionTrait};
-    use sea_orm_migration::MigratorTrait;
-
-    async fn test_db() -> DatabaseConnection {
-        let db = sea_orm::Database::connect("sqlite::memory:")
-            .await
-            .expect("in-memory sqlite connects");
-        Migrator::up(&db, None).await.expect("migrations apply cleanly");
-        db
-    }
 
     /// `Scenario` : « un subject sans compte est refusé » — `Err(UnknownSubject)` et aucune
     /// ligne `miryad_users` créée (à la différence de `resolve_user`, get-or-create).

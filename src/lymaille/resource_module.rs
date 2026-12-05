@@ -1096,11 +1096,10 @@ fn register_search_functions(module: &mut Module, handle: &Handle) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::migration::Migrator;
     use crate::resource::{AccessPolicy, MiryadResource};
+    use crate::test_pg::test_db;
     use sea_orm::entity::prelude::*;
-    use sea_orm::{ActiveValue::Set, ConnectionTrait, Database, EntityTrait, Schema};
-    use sea_orm_migration::MigratorTrait;
+    use sea_orm::{ActiveValue::Set, ConnectionTrait, EntityTrait, Schema};
     use serde::{Deserialize, Serialize};
 
     /// Ressource `Public` avec colonne de filtre déclarée — fixture du `Scenario` « describe ne
@@ -1342,14 +1341,11 @@ mod tests {
         }
     }
 
-    /// Base sqlite en mémoire migrée (`miryad_users` comprise, exigée par la chaîne déléguée ;
-    /// sous `lymaille`, la migration `m20261104_000001` pose aussi la table du journal).
+    /// Base migrée (`miryad_users` comprise, exigée par la chaîne déléguée ; sous `lymaille`, la
+    /// migration `m20261104_000001` pose aussi la table du journal) — `./test_pg.sdd`, case W5 :
+    /// SQLite mémoire ou schéma neuf du banc selon `MIRYAD_TEST_PG_URL`.
     async fn migrated_db() -> DatabaseConnection {
-        let db = Database::connect("sqlite::memory:")
-            .await
-            .expect("in-memory sqlite connects");
-        Migrator::up(&db, None).await.expect("migrations apply cleanly");
-        db
+        test_db().await
     }
 
     /// Crée la table physique d'une entité fixture sur une base déjà migrée.
@@ -2360,6 +2356,8 @@ mod tests {
         use crate::embedding::search::search;
         use crate::embedding::test_support::ScriptedProvider;
         use crate::embedding::test_support::pg_db;
+        use crate::migration::Migrator;
+        use sea_orm_migration::MigratorTrait;
 
         /// Ressource `OwnerOnly` nommée `res`, vectorisable — fixture du Scenario « un agent
         /// cherche sous les mêmes politiques » : table `res_rows(id, title, owner_id)`.

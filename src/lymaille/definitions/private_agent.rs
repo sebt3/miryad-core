@@ -240,9 +240,9 @@ mod tests {
     use super::Model;
     use crate::auth::AuthPrincipal;
     use crate::auth::PrincipalSource;
-    use crate::migration::Migrator;
     use crate::resource::AccessPolicy;
     use crate::resource::MiryadResource;
+    use crate::test_pg::test_db;
     use crate::users::resolve_user;
     use ::lymaille::AgentDefinition;
     use ::lymaille::AgentKind;
@@ -251,7 +251,6 @@ mod tests {
     use sea_orm::ActiveValue::NotSet;
     use sea_orm::ActiveValue::Set;
     use sea_orm::EntityTrait as _;
-    use sea_orm_migration::MigratorTrait;
     use serde_json::json;
 
     // ── Fixtures — purement mémoire pour les hooks purs : aucune connexion (position contractuelle
@@ -747,10 +746,7 @@ mod tests {
     /// le moteur d'accès, pas par le hook — même motif que `./user_context.rs`).
     #[tokio::test]
     async fn chacun_ne_liste_que_ses_agents() {
-        let db = sea_orm::Database::connect("sqlite::memory:")
-            .await
-            .expect("in-memory sqlite connects");
-        Migrator::up(&db, None).await.expect("migrations apply cleanly");
+        let db = test_db().await;
         let alice = resolve_user(&db, "alice", None)
             .await
             .expect("compte local d'alice");

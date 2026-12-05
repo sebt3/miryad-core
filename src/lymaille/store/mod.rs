@@ -219,8 +219,7 @@ pub(crate) fn db_text(error: &DbErr) -> String {
 pub(crate) mod test_support {
     use sea_orm::ActiveValue::{NotSet, Set};
     use sea_orm::sea_query::{Alias, Expr, Query};
-    use sea_orm::{ActiveModelTrait, ConnectOptions, ConnectionTrait, Database, DatabaseConnection};
-    use sea_orm_migration::MigratorTrait as _;
+    use sea_orm::{ActiveModelTrait, ConnectionTrait, DatabaseConnection};
 
     use ::lymaille::{ContextLevel, ContextType, RoleDecl, Toolset, ToolsetContext};
     use vynil_core::Semver;
@@ -235,70 +234,22 @@ pub(crate) mod test_support {
         std::env::var(PG_URL_VAR).ok().filter(|value| !value.is_empty())
     }
 
-    /// Base neuve et migrée (migrations de l'hôte, `lymaille` comprises sous la feature).
-    ///
-    /// Sans `MIRYAD_TEST_PG_URL` : SQLite mémoire, une seule connexion (sinon chaque connexion
-    /// du pool verrait sa propre base). Avec : un schéma neuf `t_<10 chiffres>_<8 hex>` sur la base PostgreSQL,
-    /// et un pool dont le `search_path` est ce schéma **puis `public`** (case V1,
-    /// `/src/feeds/vector_migration.sdd`). Les messages d'échec ne citent jamais
-    /// l'URL (elle porte un mot de passe).
+    /// Base neuve et migrée (migrations de l'hôte, `lymaille` comprises sous la feature) :
+    /// délègue à [`crate::test_pg::test_db`] (`src/test_pg.sdd`, case W5). Sans
+    /// `MIRYAD_TEST_PG_URL` : SQLite mémoire, une seule connexion (sinon chaque connexion du
+    /// pool verrait sa propre base). Avec : un schéma neuf `t_<10 chiffres>_<8 hex>` sur la base
+    /// PostgreSQL, et un pool dont le `search_path` est ce schéma **puis `public`** (case V1,
+    /// `/src/feeds/vector_migration.sdd`). Les messages d'échec ne citent jamais l'URL (elle
+    /// porte un mot de passe).
     pub(crate) async fn test_db() -> DatabaseConnection {
-        let db = match pg_url() {
-            None => {
-                let mut opts = ConnectOptions::new("sqlite::memory:");
-                opts.max_connections(1).min_connections(1);
-                Database::connect(opts)
-                    .await
-                    .expect("base SQLite mémoire de test : connexion impossible")
-            }
-            Some(url) => pg_schema_db(url, false).await,
-        };
-        crate::migration::Migrator::up(&db, None)
-            .await
-            .expect("migrations de l'hôte appliquées sur la base de test");
-        db
+        crate::test_pg::test_db().await
     }
 
     /// Base PostgreSQL neuve, migrée, dont le pool n'a qu'**une** connexion (`hub.sdd`, case Q2, `DEC-4`) :
     /// le sémaphore FIFO d'un pool à une connexion sert de recette déterministe. Pas de repli : sans
     /// `MIRYAD_TEST_PG_URL`, le test échoue en nommant la variable.
     pub(crate) async fn test_db_pg_une_connexion() -> DatabaseConnection {
-        let url = pg_url().expect("exige PostgreSQL (MIRYAD_TEST_PG_URL)");
-        let db = pg_schema_db(url, true).await;
-        crate::migration::Migrator::up(&db, None)
-            .await
-            .expect("migrations de l'hôte appliquées sur la base de test");
-        db
-    }
-
-    /// Crée un schéma `t_<10 chiffres>_<8 hex>` via une connexion d'amorçage, puis rend un pool dont le
-    /// `search_path` est ce schéma **puis `public`** (case V1, `/src/feeds/vector_migration.sdd` :
-    /// sans `public`, le type `vector` de l'extension `pgvector` du banc est introuvable). La
-    /// base de test est jetable : les schémas sont purgés après quinze minutes (`crate::test_pg`).
-    async fn pg_schema_db(url: String, une_connexion: bool) -> DatabaseConnection {
-        let scrub = |what: &str, err: sea_orm::DbErr| -> String {
-            format!(
-                "PostgreSQL de test : {what} : {}",
-                err.to_string().replace(url.as_str(), "<url>")
-            )
-        };
-        let boot = Database::connect(url.as_str())
-            .await
-            .unwrap_or_else(|err| panic!("{}", scrub("connexion d'amorçage impossible", err)));
-        let schema = crate::test_pg::fresh_schema(&boot)
-            .await
-            .unwrap_or_else(|err| panic!("{}", scrub("création du schéma de test impossible", err)));
-        boot.close()
-            .await
-            .unwrap_or_else(|err| panic!("{}", scrub("fermeture de l'amorçage impossible", err)));
-        let mut opts = ConnectOptions::new(url.clone());
-        opts.set_schema_search_path(format!("{schema},public"));
-        if une_connexion {
-            opts.max_connections(1).min_connections(1);
-        }
-        Database::connect(opts)
-            .await
-            .unwrap_or_else(|err| panic!("{}", scrub("pool sur le schéma de test impossible", err)))
+        crate::test_pg::test_db_une_connexion().await
     }
 
     // ── Fixtures du catalogue (motif des tests de `../script_runner.rs`) ────

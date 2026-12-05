@@ -293,9 +293,9 @@ mod tests {
     use super::Model;
     use crate::auth::AuthPrincipal;
     use crate::auth::PrincipalSource;
-    use crate::migration::Migrator;
     use crate::resource::AccessPolicy;
     use crate::resource::MiryadResource;
+    use crate::test_pg::test_db;
     use crate::users::resolve_user;
     use ::lymaille::Toolset;
     use chrono::TimeZone as _;
@@ -305,7 +305,6 @@ mod tests {
     use sea_orm::ColumnTrait as _;
     use sea_orm::EntityTrait as _;
     use sea_orm::QueryFilter as _;
-    use sea_orm_migration::MigratorTrait;
     use vynil_core::Semver;
 
     // ── Fixtures — purement mémoire pour les hooks purs : aucune connexion, comme dans ./toolset.rs.
@@ -363,11 +362,7 @@ mod tests {
 
     /// Base migrée **sans aucun compte**.
     async fn db_migree_sans_compte() -> sea_orm::DatabaseConnection {
-        let db = sea_orm::Database::connect("sqlite::memory:")
-            .await
-            .expect("in-memory sqlite connects");
-        Migrator::up(&db, None).await.expect("migrations apply cleanly");
-        db
+        test_db().await
     }
 
     /// Base migrée portant un compte local pour `subject` : les hooks qui reconstruisent le
@@ -870,10 +865,7 @@ mod tests {
     /// par le moteur d'accès, pas par le hook — même motif que `./user_context.rs`).
     #[tokio::test]
     async fn chacun_ne_liste_que_ses_toolsets() {
-        let db = sea_orm::Database::connect("sqlite::memory:")
-            .await
-            .expect("in-memory sqlite connects");
-        Migrator::up(&db, None).await.expect("migrations apply cleanly");
+        let db = test_db().await;
         let alice = resolve_user(&db, "alice", None)
             .await
             .expect("compte local d'alice");
