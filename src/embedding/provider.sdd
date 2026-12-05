@@ -14,7 +14,7 @@ References:
 Exposes:
   `#[async_trait] pub trait EmbeddingProvider: Send + Sync + 'static` — `fn model_id(&self) -> &str` ; `fn dimensions(&self) -> usize` ; `async fn embed(&self, texts: &[String]) -> Result<Vec<Embedding>, ProviderError>`.
   `Embedding` — `pub struct { pub vector: Vec<f64>, pub truncated: bool }`, `Clone`, `Debug` **manuel** (longueur et `truncated` seulement), `PartialEq`.
-  `ProviderError` — enum `pub`, `Clone`, `Copy`, `Debug`, `PartialEq`, `Eq`, `#[non_exhaustive]`, `Error`, `Display` fixe : `Unavailable` (panne passagère ou réponse inexploitable : le lot entier sera retenté) et `Rejected` (le service refuse ces textes : inutile de les renvoyer tels quels).
+  `ProviderError` — enum `pub`, `Clone`, `Copy`, `Debug`, `PartialEq`, `Eq`, **exhaustif** (sans `#[non_exhaustive]`, amendement 2026-12-05, DSD `miryad-core` `DEC-5`), `Error`, `Display` fixe : `Unavailable` (panne passagère ou réponse inexploitable : le lot entier sera retenté) et `Rejected` (le service refuse ces textes : inutile de les renvoyer tels quels).
   `pub(crate) async fn embed_checked(provider: &dyn EmbeddingProvider, texts: &[String]) -> Result<Vec<Embedding>, ProviderError>`.
   `pub(crate) fn vector_literal(vector: &[f64]) -> String` — la forme texte `[a,b,c]` que PostgreSQL convertit en `vector`.
 
@@ -37,6 +37,7 @@ Tasks:
     Validé 2026-11-29 (synthèse validator PASS : contrat du port documenté sur le trait point par point ; @embed_checked vide-sans-appel prouvé par compteur, les sept cas inexploitables mords dont « tout nul » évalué APRÈS la mise à zéro sous `f32::MIN_POSITIVE`, erreurs traversées inchangées ; @Debug manuel sans composantes ; @vector_literal `[1,-0.5,0,0]` ; aucun `as` entre flottants au @source, comparaisons en `f64::from` ; deux `allow(dead_code)` dont les citations E9/E12 vérifiées réelles par le @validator ; batterie ciblée fmt + tests @embedding et @all-features @2129/@0 + clippy @embedding `-D warnings` + @specdd @lint rc @0).
     [?] @Wording du @Display de @ProviderError : la spec dit « @Display fixe » sans chaînes — choix provisoire : « embedding provider unavailable » / « embedding provider rejected the texts » ; le validator recommande de garder (aucun enjeu de contrat).
     [?] Signature de @model_id rendant `&str` : @Exposes la fige et l'amont @lymaille::@Embedder @0.4.0 la porte ; le pedantic se satisfait côté factices (littéraux en `const`). Choix provisoire : `&str`, pas de `&'static str`.
+  [ ] Purge `#[non_exhaustive]` (amendement 2026-12-05, DSD `miryad-core` `DEC-5`, case P de /miryad-core.sdd) : retirer l'attribut de `ProviderError` dans ./provider.rs ; retirer, dans la crate et dans `tests/`, les bras `_` que ce retrait rend inutiles (`unreachable_patterns`) ; aucun `Scenario` neuf, aucun code `MRD-*` neuf, comportement inchangé. Rupture listée au CHANGELOG 0.5.0.
 
 Done when:
   Les `Scenario` sont verts sur `embedding` et `--all-features`.

@@ -14,11 +14,11 @@ References:
   ../dashboards/error.sdd — précédent de forme (`DashboardsError`, `DashboardsFailure`) ; ./mod.sdd — ré-export plat
 
 Exposes:
-  `EventsError` — enum `pub`, `#[derive(Clone, Debug, PartialEq, Eq)]`, `#[non_exhaustive]`, implémente `Error` et `Display` (`"MRD-EVENTS-NNN: <message fixe>"`) : `001 UnknownKind { kind: String }` · `002 InvalidKindName` ·
+  `EventsError` — enum `pub`, `#[derive(Clone, Debug, PartialEq, Eq)]`, **exhaustif** (sans `#[non_exhaustive]`, amendement 2026-12-05, DSD `miryad-core` `DEC-5`), implémente `Error` et `Display` (`"MRD-EVENTS-NNN: <message fixe>"`) : `001 UnknownKind { kind: String }` · `002 InvalidKindName` ·
     `003 PayloadInvalid` (charge utile qui n'est pas un objet JSON, ou plus grosse que la borne) · `004 InvalidScope` · `005 NotConfigured` · `006 AlreadyConfigured` · `007 InvalidRegistration` (type ou consommateur mal nommé, déjà pris) ·
     `008 Internal`.
   `EventsError::code(&self) -> &'static str` et `message(&self) -> String` (borné à 200 octets).
-  `EventsFailure` — enum `pub`, `#[non_exhaustive]`, `Debug` : `Invalid(EventsError)` et `Db(sea_orm::DbErr)` ; `From` des deux ; `Display` et `Error`. Un `DbErr` traverse nu.
+  `EventsFailure` — enum `pub`, **exhaustif** (sans `#[non_exhaustive]`, amendement 2026-12-05, DSD `miryad-core` `DEC-5`), `Debug` : `Invalid(EventsError)` et `Db(sea_orm::DbErr)` ; `From` des deux ; `Display` et `Error`. Un `DbErr` traverse nu.
 
 Must:
   Un message n'embarque que le nom de type fourni par l'appelant (`UnknownKind`), jamais la charge utile, ni la portée. Un code n'est attribué qu'une fois et n'est jamais réutilisé.
@@ -35,6 +35,7 @@ Tasks:
           anglais minimal aligné sur `../dashboards/error.rs` (`unknown event kind {kind}`,
           `events are not configured`, …). Options : français, ou wording figé dans la spec.
           Recommandation : garder l'anglais minimal.
+  [ ] Purge `#[non_exhaustive]` (amendement 2026-12-05, DSD `miryad-core` `DEC-5`, case P de /miryad-core.sdd) : retirer l'attribut de `EventsError` et `EventsFailure` dans ./error.rs ; retirer, dans la crate et dans `tests/`, les bras `_` que ce retrait rend inutiles (`unreachable_patterns`) ; aucun `Scenario` neuf, aucun code `MRD-*` neuf, comportement inchangé. Rupture listée au CHANGELOG 0.5.0.
 
 Done when:
   Les `Scenario` sont verts sur `events` et `--all-features` ; la spec est relue et approuvée avant ./error.rs.

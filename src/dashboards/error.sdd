@@ -17,7 +17,7 @@ References:
   ./mod.sdd — ré-export plat
 
 Exposes:
-  `DashboardsError` — enum `pub`, `#[derive(Clone, Debug, PartialEq, Eq)]`, `#[non_exhaustive]`, implémente `std::error::Error` et `Display`. Variantes et codes (le texte du `Display` est
+  `DashboardsError` — enum `pub`, `#[derive(Clone, Debug, PartialEq, Eq)]`, **exhaustif** (sans `#[non_exhaustive]`, amendement 2026-12-05, DSD `miryad-core` `DEC-5`), implémente `std::error::Error` et `Display`. Variantes et codes (le texte du `Display` est
     `"MRD-DASHBOARDS-NNN: <message fixe>"`) :
     `001 TooManyWidgets` · `002 DefinitionTooLarge` · `003 UnknownWidgetType { widget: String }` · `004 InvalidGrid { widget: Option<String> }` · `005 DuplicateWidgetId { widget: String }` ·
     `006 ConfigNotObject { widget: String }` · `007 ConfigInvalid { widget: String }` · `008 ContextRejected { widget: String }` · `009 EphemeralScripted { widget: String }` · `010 NoDefault` ·
@@ -25,7 +25,7 @@ Exposes:
     `018 ScriptTimeout` · `019 ScriptOperationLimit` · `020 ScriptResultTooLarge` · `021 OutputInvalid` · `022 Forbidden` · `023 Cancelled` · `024 Internal` · `025 NoContext` ·
     `026 ExportFailed` · `027 ImmutableField { field: &'static str }` · `028 InvalidTitle`.
   `DashboardsError::code(&self) -> &'static str` — `"MRD-DASHBOARDS-NNN"`. `DashboardsError::message(&self) -> String` — le message fixe, borné à 200 octets.
-  `DashboardsFailure` — enum `pub`, `#[non_exhaustive]`, `Debug` : `Invalid(DashboardsError)` et `Db(sea_orm::DbErr)` ; `From<DashboardsError>` et `From<sea_orm::DbErr>` ; implémente `Display` (délègue)
+  `DashboardsFailure` — enum `pub`, **exhaustif** (sans `#[non_exhaustive]`, amendement 2026-12-05, DSD `miryad-core` `DEC-5`), `Debug` : `Invalid(DashboardsError)` et `Db(sea_orm::DbErr)` ; `From<DashboardsError>` et `From<sea_orm::DbErr>` ; implémente `Display` (délègue)
     et `Error`. Rendu par les fonctions qui touchent la base (`./resolve.sdd`, `./scripted/service.sdd`) : un `DbErr` traverse nu, jamais recodé.
   `HookError` : une conversion `pub(crate) fn to_hook_error(&DashboardsError) -> HookError` dont le **`message` est le `Display`** (il porte donc son identifiant) et dont le `code` est la constante
     `"dashboard_invalid"` — `HookError` ne porte jamais de code `MRD-*` (`/.specdd/bootstrap.project.md`).
@@ -34,7 +34,7 @@ Must:
   Un message n'embarque que l'identifiant de widget fourni par l'appelant (`widget`), jamais sa `config`, son `script`, ses valeurs ni une URL ; `ScriptFailed { message }` porte le message **déjà sans
     source, sans ligne ni jeton** que `lymaille` rend pour `ScriptFailed`, tronqué à 200 octets sur une frontière de caractère.
   Un code n'est attribué qu'une fois et n'est jamais réutilisé ; un cas retiré garde son numéro.
-  `#[non_exhaustive]` sur les deux enums : un cas ajouté n'est pas une rupture.
+  Les deux enums sont exhaustifs, sans `#[non_exhaustive]` (amendement 2026-12-05, DSD `miryad-core` `DEC-5`) : un cas ajouté est une rupture assumée, réservée à une version mineure.
 
 Must not:
   Contenir `unwrap`, `expect`, `panic!` ni indexation non gardée. Porter une variante qui contienne un `DbErr` dans `DashboardsError` (elle traverse par `DashboardsFailure`).
@@ -46,6 +46,7 @@ Tasks:
   [x] Tests d'abord (un par `Scenario`), puis ./error.rs.
     Validé 2026-11-24 (implementer + validator GO : 4 tests nommés un par `Scenario`, batterie ciblée `dashboards`/défaut/`--all-features` et `fmt` verts).
     Ratifié 2026-11-26 (développeur principal) : Wording des 28 messages fixes : la spec contracte la forme `"MRD-DASHBOARDS-NNN: <message fixe>"` mais ne fige pas les textes ; choix provisoire : anglais minimal aligné sur `workflow`/`lymaille` (le préfixe `"script failed: "` est de fait verrouillé par le test du Scenario « un message est borné »). Options : figer les 28 textes dans `Exposes`, ou assumer le wording actuel. Recommandation : assumer, le contrat observable est le code + la borne + l'absence de contenu.
+  [ ] Purge `#[non_exhaustive]` (amendement 2026-12-05, DSD `miryad-core` `DEC-5`, case P de /miryad-core.sdd) : retirer l'attribut de `DashboardsError` et `DashboardsFailure` dans ./error.rs ; retirer, dans la crate et dans `tests/`, les bras `_` que ce retrait rend inutiles (`unreachable_patterns`) ; aucun `Scenario` neuf, aucun code `MRD-*` neuf, comportement inchangé. Rupture listée au CHANGELOG 0.5.0.
 
 Done when:
   Les `Scenario` sont verts sur les combinaisons `dashboards` et `--all-features` de ./../../tooling.sdd ; la spec est relue et approuvée avant ./error.rs.

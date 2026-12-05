@@ -14,7 +14,7 @@ References:
   ../workflow/matrix_step.sdd — consommateur de `retryable()`
 
 Must:
-  @MatrixError — `pub enum`, `#[derive(Debug, thiserror::Error)]`, `#[non_exhaustive]` :
+  @MatrixError — `pub enum`, `#[derive(Debug, thiserror::Error)]`, **exhaustif** (sans `#[non_exhaustive]`, amendement 2026-12-05, DSD `miryad-core` `DEC-5`) :
     `Config(String)` → `MRD-MATRIX-001` → `MRD-MATRIX-001: invalid configuration: {0}`
     `NotLoggedIn` → `MRD-MATRIX-002` → `MRD-MATRIX-002: no matrix session for this account (log in or import a session first)`
     `Store(StoreError)` → `MRD-MATRIX-003` → `MRD-MATRIX-003: store error: {0}`
@@ -69,6 +69,7 @@ Tasks:
     non-HTTP gardent `to_string()` du SDK. `allow(dead_code)` de `from_sdk` à retirer avec ./client.rs.
   [x] Montée de `matrix-sdk` en 0.19 (arbitré le 2026-11-18, DSD `matrix` `DEC-4`, tâche de `/miryad-core.sdd`) : dans le bloc `#[cfg(test)]` de ./error.rs, la construction de `matrix_sdk::RumaApiError::from_http_response(response)` (vers la ligne 119) passe de `Response<Vec<u8>>` à `Response<&[u8]>` (signature de `ruma` 0.17) ; assertions et noms de tests inchangés. Preuve : E0308 avant, vert après. Périmètre : ./error.rs (bloc de tests) seul.
     Validé 2026-11-18 (implementer Qwen `qwen3.8-flash-next`, validator Sonnet GO, batterie 17+17, fmt, `cargo tree`, `specdd lint` verts ; banc live Matrix rejoué 7/7 sous `matrix-sdk` 0.19 contre Palpo/MAS ; PostgreSQL réel non joué).
+  [ ] Purge `#[non_exhaustive]` (amendement 2026-12-05, DSD `miryad-core` `DEC-5`, case P de /miryad-core.sdd) : retirer l'attribut de `MatrixError` dans ./error.rs ; retirer, dans la crate et dans `tests/`, les bras `_` que ce retrait rend inutiles (`unreachable_patterns`) ; aucun `Scenario` neuf, aucun code `MRD-*` neuf, comportement inchangé. Rupture listée au CHANGELOG 0.5.0.
 
 Done when:
   Les `Scenario` sont verts ; la spec est relue et approuvée avant ./error.rs.

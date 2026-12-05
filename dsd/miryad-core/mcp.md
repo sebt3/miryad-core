@@ -140,7 +140,7 @@ arguments (`FR-6` à `FR-9`).
 - **DEC-4 - Le gestionnaire rend `Result<Value, McpError>`, `McpError` devient `#[non_exhaustive]`**
     - **Decision:** aucun type d'erreur nouveau ; l'hôte exprime un refus métier par `McpError::Application(HookError)`
       (hors taxonomie `MRD-*`). `McpError` est marqué `#[non_exhaustive]` à cette occasion : toute variante future ne casse
-      plus les `match` des hôtes. Cassure assumée (API instable avant `1.0`).
+      plus les `match` des hôtes (**remplacé le 2026-12-05 par `miryad-core` `DEC-5`** : l'attribut est retiré, une variante neuve est une rupture). Cassure assumée (API instable avant `1.0`).
     - **Source:** user instruction, 2026-11-16 (arbitrage de `OI-4`)
 
 - **DEC-5 - Une colonne filtrable d'un type hors {entier, booléen, texte} est refusée à l'enregistrement**

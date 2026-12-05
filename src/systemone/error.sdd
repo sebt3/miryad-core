@@ -14,7 +14,7 @@ References:
   ../workflow/error.sdd — précédent de forme (`thiserror`, préfixe de code dans le `Display`)
 
 Must:
-  @SystemOneError — `pub enum`, `#[derive(Debug, thiserror::Error)]`, `#[non_exhaustive]` :
+  @SystemOneError — `pub enum`, `#[derive(Debug, thiserror::Error)]`, **exhaustif** (sans `#[non_exhaustive]`, amendement 2026-12-05, DSD `miryad-core` `DEC-5`) :
     `Config(String)` → `MRD-SYSTEMONE-001` → Display `MRD-SYSTEMONE-001: invalid configuration: {0}`
     `Transport(reqwest::Error)` → `MRD-SYSTEMONE-002` → Display `MRD-SYSTEMONE-002: transport error: {0}`
     `Status { status: u16, body: String }` → `MRD-SYSTEMONE-003` → Display
@@ -41,6 +41,7 @@ Tasks:
   [x] Tests d'abord depuis les `Scenario`, puis `./error.rs`.
     Validé 2026-10-13 (validator) : trois tests nommés verts, clippy `systemone` sans écart, rustdoc sans lien cassé.
     Non couvert par un `Scenario` : `Transport` retryable sur délai/connexion (règle du `Must`, vérifiée à la lecture).
+  [ ] Purge `#[non_exhaustive]` (amendement 2026-12-05, DSD `miryad-core` `DEC-5`, case P de /miryad-core.sdd) : retirer l'attribut de `SystemOneError` dans ./error.rs ; retirer, dans la crate et dans `tests/`, les bras `_` que ce retrait rend inutiles (`unreachable_patterns`) ; aucun `Scenario` neuf, aucun code `MRD-*` neuf, comportement inchangé. Rupture listée au CHANGELOG 0.5.0.
 
 Done when:
   Les `Scenario` ont chacun un test nommé vert sous `systemone` ; la spec est relue et approuvée avant ./error.rs.

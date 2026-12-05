@@ -182,7 +182,7 @@ Depends on:
   ./protocol.rs — @JsonRpcResponse est le débouché obligé du triple rendu (lecture seule, contrat propre)
 
 Exposes:
-  @McpError — enum `pub`, **`#[non_exhaustive]`** (amendement 2026-11-16, issue #86, `dsd/miryad-core/mcp.md` `DEC-4` : un hôte écrit
+  @McpError — enum `pub`, **exhaustif**, sans `#[non_exhaustive]` (amendement 2026-12-05, DSD `miryad-core` `DEC-5`, qui remplace l'amendement 2026-11-16, issue #86, `dsd/miryad-core/mcp.md` `DEC-4` : un hôte écrit
     désormais des gestionnaires qui rendent des @McpError, une variante future ne doit plus casser ses `match`), douze variantes, derives @Debug et @thiserror::Error uniquement ; surface publique
     hors crate atteignable seulement par @crate::mcp::McpError (`pub use` de ./mod.rs), donc sous feature `mcp` :
     @McpError::Forbidden (unitaire, `MRD-MCP-001`, `-32001`), @McpError::NotFound (unitaire, `MRD-MCP-002`,
@@ -370,6 +370,7 @@ Tasks:
     re-décidé ; `[x]` historiques laissés tels quels.
   [x] Test nommé de la conversion `InvalidQuery` (arbitré 2026-11-17) : dans le `mod tests` de ./error.rs, `@From<@RestError>` de `RestError::InvalidQuery` rend `McpError::InvalidParams`, avec `rpc_code` `-32602` et le `wire_message` exact ; vert d'emblée (verrou d'un comportement existant, aujourd'hui couvert indirectement par `list_undeclared_entity_column_is_invalid_params` de ./registry.rs). Périmètre : ./error.rs seul (tests).
     Validé 2026-11-17 (implementer Haiku + validator Sonnet GO, batterie 17+17, fmt, `cargo tree`, `specdd lint` verts ; PostgreSQL réel non joué, sans objet ici) : `rest_invalid_query_devient_mcp_invalid_params` (variante, `-32602`, `wire_message` exact, `data` absent) ; mutation « `InvalidQuery` vers `Internal` » rouge.
+  [ ] Purge `#[non_exhaustive]` (amendement 2026-12-05, DSD `miryad-core` `DEC-5`, case P de /miryad-core.sdd) : retirer l'attribut de `McpError` dans ./error.rs ; retirer, dans la crate et dans `tests/`, les bras `_` que ce retrait rend inutiles (`unreachable_patterns`) ; aucun `Scenario` neuf, aucun code `MRD-*` neuf, comportement inchangé. Rupture listée au CHANGELOG 0.5.0.
 
 Done when:
   Les vingt-trois `Scenario` (les vingt-deuxième et vingt-troisième ajoutés le 2026-11-13, issues #77 et #78) disposent chacun d'au moins un test nommé distinct et vert, sous `--features mcp` et

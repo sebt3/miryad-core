@@ -16,7 +16,7 @@ References:
   ../matrix/error.sdd — précédent de forme (table variante → code → Display)
 
 Must:
-  @LymailleError — `pub enum`, `#[derive(Debug, thiserror::Error)]`, `#[non_exhaustive]` :
+  @LymailleError — `pub enum`, `#[derive(Debug, thiserror::Error)]`, **exhaustif** (sans `#[non_exhaustive]`, amendement 2026-12-05, DSD `miryad-core` `DEC-5`) :
     `UnknownSubject` → `MRD-LYMAILLE-001` → `MRD-LYMAILLE-001: no local account for this session subject` (DSD `DEC-3` : un `subject`
       sans compte local est un refus, jamais un principal vide)
     `Forbidden(String)` → `MRD-LYMAILLE-002` → `MRD-LYMAILLE-002: forbidden: {0}` (droit manquant à l'appel : module réservé à
@@ -40,7 +40,7 @@ Must:
     `Inference(_)` → `false` ; toutes les autres variantes → `false`.
   Compiler sous `#[cfg(feature = "lymaille")]`.
 
-  **Amendement lot 2 (2026-11-03)** : deux variantes ajoutées (même forme, `#[non_exhaustive]` les absorbe) :
+  **Amendement lot 2 (2026-11-03)** : deux variantes ajoutées (même forme ; à l'époque absorbées par `#[non_exhaustive]`, retiré par l'amendement 2026-12-05, `DEC-5`) :
     `NotFound(String)` → `MRD-LYMAILLE-010` → `MRD-LYMAILLE-010: not found: {0}` (session, brouillon ou serveur introuvable **ou non visible** pour
       l'appelant ; le texte ne distingue jamais les deux)
     `Conflict(String)` → `MRD-LYMAILLE-011` → `MRD-LYMAILLE-011: conflict: {0}` (tour déjà actif, mxid déjà lié)
@@ -89,6 +89,7 @@ Tasks:
     `code()` et le `Scenario` des codes (`-001` à `-017`). Puis tests d'abord (rouge sur variante absente), puis ./error.rs. À faire avant ./script_runner.sdd (tâche #71).
   [x] Alignement `lymaille` 0.3.0 (2026-11-14, arbitré) — `SessionError::TurnLock(String)` (panne du verrou de tour remplaçable, `TurnLock`, `lymaille` 0.3.0) est traduit par `from_session` (./interactive/manager.rs et ./interactive/assemble.rs) en `LymailleError::Run { message: "turn lock failed: {texte}", retryable: true }` : une panne d'infrastructure, que l'appelant peut relancer ; aucun nouveau code `MRD-LYMAILLE-*`, aucun changement de ce fichier hors tests. `Scenario` à ajouter dans ./interactive/manager.sdd : un `TurnLock` de test qui échoue → `Run { retryable: true }` ; le conflit `TurnActive` reste `Conflict("turn active")`. Tests d'abord, puis ./interactive/manager.rs.
     Soldé 2026-11-16 (vérifié à la lecture, arbitrage du développeur principal) : la traduction `TurnLock` → `Run { retryable: true }` est réalisée et testée dans ./interactive/manager.rs seul (`une_panne_de_la_porte_partagee_est_une_erreur_retryable`). Elle n'a **pas** de bras dans ./interactive/assemble.rs, volontairement : `TurnLock` y est inatteignable — `LeaseTurnLock::try_begin` (assemble.rs) ne rend que `Ok` ou `TurnActive`, et la porte locale par défaut de `lymaille` n'a pas d'échec propre ; le texte « et ./interactive/assemble.rs » de la ligne ci-dessus est caduc. Mineur : le test ne verrouille pas le préfixe littéral « turn lock failed: ».
+  [ ] Purge `#[non_exhaustive]` (amendement 2026-12-05, DSD `miryad-core` `DEC-5`, case P de /miryad-core.sdd) : retirer l'attribut de `LymailleError` dans ./error.rs ; retirer, dans la crate et dans `tests/`, les bras `_` que ce retrait rend inutiles (`unreachable_patterns`) ; aucun `Scenario` neuf, aucun code `MRD-*` neuf, comportement inchangé. Rupture listée au CHANGELOG 0.5.0.
 
 Done when:
   Les `Scenario` sont verts ; la spec est relue et approuvée avant ./error.rs.

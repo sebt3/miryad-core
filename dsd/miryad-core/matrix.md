@@ -253,7 +253,7 @@ non vérifiée dans la migration DSD.
       404 ni un 4xx — alors qu'un message plat répond 200. Le homeserver ne fournit donc pas l'erreur typée de `FR-13` pour
       le fil, et le SDK retente ce 500 (un `send` de fil vers une racine inconnue a duré plus de 300 s) : **arbitré le 2026-11-22 (user instruction) :** `send` vérifie la racine avant l'envoi (`EventNotFound`), tâche J de
       `SpecDD /src/matrix/client.sdd`.
-    - **(c) Édition.** `EditError::NotAuthor` est une cause nouvelle : `MatrixError` est `#[non_exhaustive]`, deux variantes
+    - **(c) Édition.** `EditError::NotAuthor` est une cause nouvelle : `MatrixError` est `#[non_exhaustive]` (retiré le 2026-12-05, `miryad-core` `DEC-5`), deux variantes
       (`MRD-MATRIX-009` et `-010`, non retryables ; corrigé le 2026-11-22) s'ajoute sans casser les hôtes. Une édition ne reprend pas la relation de fil de
       l'original (le remplacement porte uniquement `m.replace`).
     - **(d) Kind d'édition.** Le `config` de `matrix_send` refuse les champs inconnus (`deny_unknown_fields`) et exige

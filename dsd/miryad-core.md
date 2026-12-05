@@ -122,6 +122,13 @@ contenus d'origine restent consultables par Git :
     - **Consequences:** une première vague, juste après le lot 7 et avant la tâche R, migre les tests des zones où les moteurs diffèrent (`OI-2`) ; le reste suit au fil des reprises. Aucun test neuf de ces zones ne s'appuie sur SQLite.
     - **Source:** user instruction, 2026-12-04
 
+- **DEC-5 - Les enums de la crate sont exhaustifs ; pas de `#[non_exhaustive]` (2026-12-05)**
+    - **Context:** dix-huit enums d'erreur publics (`*Error`, `*Failure` des Solutions `dashboards`, `events`, `triggers`, `notifications`, `feeds`, `embedding`, plus `McpError`, `MatrixError`, `StoreError`, `SystemOneError`, `LymailleError`, `ProviderError`) portent `#[non_exhaustive]`, posé pour qu'une variante ajoutée ne casse pas les `match` des hôtes (`mcp#DEC-4` pour `McpError`). Cela casse un principe de Rust : un hôte doit traiter chaque cas d'erreur, et une variante neuve doit l'y obliger à la compilation au lieu de tomber silencieusement dans un bras `_`.
+    - **Decision:** aucun enum de la crate ne porte `#[non_exhaustive]`. Une variante ajoutée est une rupture assumée, groupée dans une version mineure (API instable avant `1.0`). Les dix-huit attributs existants sont retirés dans la 0.5.0, qui compte déjà des ruptures : on ne la paie qu'une fois. Remplace la partie « `McpError` devient `#[non_exhaustive]` » de `mcp#DEC-4` et la mention de `MatrixError` à l'`OI-7` (c) de `matrix`.
+    - **Alternatives:** garder les attributs (écartée : principe) ; purger après la 0.5.0 (écartée : une rupture de plus le moment venu).
+    - **Consequences:** hors périmètre : les structs (`HostCall`, `MatrixMessage`, où l'attribut interdit le littéral sans toucher l'exhaustivité d'un `match`) et les enums amont (`ColumnType`, `TableRef`, types de `lymaille`), qui imposent leurs bras `_` à la crate. Case P de `SpecDD /miryad-core.sdd`, avant la tâche R.
+    - **Source:** user instruction, 2026-12-05
+
 ## Solution Landscape
 
 - `miryad-core/resource-model` : le trait `MiryadResource`, les migrations internes et les hooks CRUD.

@@ -12,10 +12,10 @@ References:
   /dsd/miryad-core/notifications.md ; ../triggers/error.sdd — précédent de forme
 
 Exposes:
-  `NotificationsError` — enum `pub`, `#[derive(Clone, Debug, PartialEq, Eq)]`, `#[non_exhaustive]`, `Error` et `Display` (`"MRD-NOTIFICATIONS-NNN: <message fixe>"`) : `001 UnknownKind` (type non déclaré ou sans règle d'audience) ·
+  `NotificationsError` — enum `pub`, `#[derive(Clone, Debug, PartialEq, Eq)]`, **exhaustif** (sans `#[non_exhaustive]`, amendement 2026-12-05, DSD `miryad-core` `DEC-5`), `Error` et `Display` (`"MRD-NOTIFICATIONS-NNN: <message fixe>"`) : `001 UnknownKind` (type non déclaré ou sans règle d'audience) ·
     `002 InvalidScope` · `003 NotFound` · `004 InvalidRegistration` (bornes de purge invalides) · `005 NotConfigured` (journal d'événements non configuré).
   `NotificationsError::code(&self) -> &'static str` et `message(&self) -> String` (borné à 200 octets).
-  `NotificationsFailure` — enum `pub`, `#[non_exhaustive]`, `Debug` : `Invalid(NotificationsError)` et `Db(sea_orm::DbErr)` ; `From` des deux ; `Display` (délègue), `Error`.
+  `NotificationsFailure` — enum `pub`, **exhaustif** (sans `#[non_exhaustive]`, amendement 2026-12-05, DSD `miryad-core` `DEC-5`), `Debug` : `Invalid(NotificationsError)` et `Db(sea_orm::DbErr)` ; `From` des deux ; `Display` (délègue), `Error`.
 
 Must:
   Un message n'embarque aucune valeur fournie par un appelant ni charge utile. Un code n'est attribué qu'une fois, jamais réutilisé.
@@ -32,6 +32,7 @@ Tasks:
     Validé 2026-11-27 (synthèse validator PASS : @NotificationsError aux cinq codes exacts `001`..`005`, @Display « @MRD-NOTIFICATIONS-NNN: … », @message() borné @200 avec coupe sur frontière de caractère ; @NotificationsFailure @From des deux, @Display délègue ; les deux @Scenario testés nommément à assertions fortes ; @mod.rs réduit à @pub mod error; ; @lib.rs : 5 lignes, rien d'autre ; batterie ciblée notifications + complet + fmt + @specdd lint verts).
     [?] Wording anglais des cinq messages fixes (« unknown notification kind », etc.) — la spec ne le fige pas. Choix provisoire : l'appliquée, alignée sur la ratification 2026-11-26 de ./../triggers/error.sdd (anglais minimal, contrat observable = code + borne + pas de contenu variable) ; recommandation : ratifier à l'identique.
     [?] Ligne de doc @/// sur la déclaration `pub mod notifications;` dans /src/lib.rs : requise par @missing_docs, motif identique aux déclarations `workflow`/`dashboards`/`events`/`triggers`. Choix provisoire : conservée ; à confirmer si cette doc devait relever de N13.
+  [ ] Purge `#[non_exhaustive]` (amendement 2026-12-05, DSD `miryad-core` `DEC-5`, case P de /miryad-core.sdd) : retirer l'attribut de `NotificationsError` et `NotificationsFailure` dans ./error.rs ; retirer, dans la crate et dans `tests/`, les bras `_` que ce retrait rend inutiles (`unreachable_patterns`) ; aucun `Scenario` neuf, aucun code `MRD-*` neuf, comportement inchangé. Rupture listée au CHANGELOG 0.5.0.
 
 Done when:
   Les `Scenario` sont verts sur `notifications` et `--all-features`.
