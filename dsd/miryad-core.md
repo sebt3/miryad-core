@@ -153,6 +153,7 @@ contenus d'origine restent consultables par Git :
 - `miryad-core/triggers` : liaisons horaire ou événement vers un run de workflow, exactement un run par événement — ouverte le 2026-11-24, **conception en cours**.
 - `miryad-core/notifications` : liste de notifications par utilisateur, audience fixée par l'émetteur, coupure par l'utilisateur, surfaces REST et MCP — ouverte le 2026-11-24, **conception arbitrée le 2026-11-27**.
 - `miryad-core/memoire-semantique` : mémoire et outil `skill` dans les sessions des agents, puis leur recherche par le sens sur le service d'embedding — ouverte le 2026-11-23, **conception arbitrée le 2026-12-01**, rien de spécifié.
+- `miryad-core/delegation-sessions` : délégation à des sous-agents, watchers, minuteurs et `todo` dans les sessions interactives `Work` (`lymaille` `agent-sessions/delegation` monté par l'hôte) — ouverte le 2026-12-06 à la demande de `vanyline`, dans la 0.5.0, **conception en cours** (Open Issues `OI-1` à `OI-5`), rien de spécifié.
 
 Relations : `rest-api`, `mcp` et `frontend` consomment `resource-model` et `access-control` ; `auth` produit le principal
 que `rest-api` et `mcp` consomment ; `systemone` et `matrix` fournissent des kinds à `workflow` ; `lymaille` (cible)

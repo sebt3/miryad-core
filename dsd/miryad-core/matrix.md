@@ -112,6 +112,21 @@ dont la remontée de code et de spec n'est pas prête) consommera `MatrixEventHa
     - **Realized by:** TBD (`SpecDD /src/matrix/error.sdd`) ; faisabilité : voir `OI-7`
     - **Verified by:** `AC-10`
 
+- **FR-14 - MUST:** Sous les features `matrix` **et** `events`, un message entrant remis par la synchronisation écrit un événement `matrix.message.received` dans le journal d'événements (`miryad-core/events`) : portée `matrix/{room_id}`, clé de déduplication `matrix:{event_id}` (un rattrapage ou un redémarrage ne l'écrit pas deux fois). Sans l'une des deux features, rien n'est écrit et la crate compile comme avant. Les messages que `FR-7` ne remet pas (éditions, messages du bot, sync initial) n'émettent rien.
+    - **Source:** user instruction, 2026-12-06 (un hôte événementiel, sans LLM qui répond : un message entrant déclenche un workflow qui peut répondre par `matrix_send`)
+    - **Realized by:** TBD (`SpecDD /src/matrix/events.sdd`)
+    - **Verified by:** `AC-11`
+
+- **FR-15 - MUST:** La charge utile de `matrix.message.received` ne porte que des références : `room_id`, `event_id`, `sender`, `msgtype`, `thread_root`, `in_reply_to`, `encrypted` et l'horodatage. Le **corps du message n'y figure que sur option de l'hôte** (`with_body`), tronqué à une borne fixe ; par défaut il n'est jamais écrit dans `miryad_events`, afin qu'un salon chiffré ne soit pas stocké en clair en base.
+    - **Source:** user instruction, 2026-12-06 ; `miryad-core/events#FR-4`
+    - **Realized by:** TBD (`SpecDD /src/matrix/events.sdd`)
+    - **Verified by:** `AC-12`
+
+- **FR-16 - MUST:** L'audience de `matrix.message.received` est une règle **fournie par l'hôte** au montage du pont (salon et expéditeur vers les utilisateurs concernés). Sans règle, l'événement est écrit mais n'a pour audience personne : aucune liaison de déclencheur ne s'exécute (`miryad-core/events#FR-6`). La crate n'associe jamais un compte Matrix à un utilisateur miryad (`OI-5`).
+    - **Source:** user instruction, 2026-12-06
+    - **Realized by:** TBD (`SpecDD /src/matrix/events.sdd`)
+    - **Verified by:** `AC-13`
+
 ## Constraints
 
 - **CON-1 - MUST:** `matrix-sdk` est en `0.19` (depuis le 2026-11-18, `DEC-4`), sans la feature `sqlite`.
@@ -220,6 +235,9 @@ non vérifiée dans la migration DSD.
 - **AC-9:** Un événement entrant d'un fil expose l'identifiant de sa racine, une réponse l'identifiant de sa cible.
 - **AC-10:** Un identifiant d'événement mal formé est refusé en `InvalidId` ; un événement visé inconnu rend une erreur
   non retryable.
+- **AC-11:** Avec `matrix` et `events`, un message entrant écrit un seul `matrix.message.received` de portée `matrix/{room_id}`, même rejoué ; sans `events`, rien n'est écrit.
+- **AC-12:** Par défaut la charge utile ne contient pas le corps du message ; avec `with_body` elle le contient, tronqué.
+- **AC-13:** Sans règle d'audience fournie par l'hôte, l'événement est écrit et aucun déclencheur ne s'exécute ; avec une règle, seuls les utilisateurs désignés peuvent déclencher une liaison.
 
 ## Open Issues
 
