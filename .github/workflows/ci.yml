@@ -22,7 +22,7 @@ jobs:
           - name: defaut
             args: ""
           - name: vanyline
-            args: "--no-default-features --features swagger-ui,workflow,mcp,lymaille,matrix,dashboards,events,triggers,notifications,feeds,embedding"
+            args: "--no-default-features --features swagger-ui,workflow,mcp,lymaille,matrix,dashboards,events,triggers,notifications,feeds,embedding,lymaille-feeds"
           - name: complet
             args: "--all-features"
     steps:
@@ -64,7 +64,7 @@ jobs:
           - name: defaut
             args: ""
           - name: vanyline
-            args: "--no-default-features --features swagger-ui,workflow,mcp,lymaille,matrix,dashboards,events,triggers,notifications,feeds,embedding"
+            args: "--no-default-features --features swagger-ui,workflow,mcp,lymaille,matrix,dashboards,events,triggers,notifications,feeds,embedding,lymaille-feeds"
           - name: complet
             args: "--all-features"
     steps:
@@ -196,6 +196,25 @@ jobs:
           out=$(cargo tree --no-default-features --features feeds -e normal -i feed-rs) || exit 1
           if [ -z "$out" ]; then echo "la feature feeds ne tire pas feed-rs : sortie vide" ; exit 1 ; fi
           echo "$out"
+
+      - name: lymaille seule ne tire pas feed-rs, lymaille-feeds l'y met
+        shell: bash
+        run: |
+          out=$(cargo tree --no-default-features --features lymaille -e normal -i feed-rs 2>/dev/null) || true
+          if [ -n "$out" ]; then echo "feed-rs est dans le graphe sous lymaille seule (il n'entre que par lymaille-feeds) :" ; echo "$out" ; exit 1 ; fi
+          out=$(cargo tree --no-default-features --features lymaille-feeds -e normal -i feed-rs) || exit 1
+          if [ -z "$out" ]; then echo "lymaille-feeds ne tire pas feed-rs : sortie vide" ; exit 1 ; fi
+          echo "$out"
+
+      - name: les relais prometheus et loki n'entrent que par leurs features
+        shell: bash
+        run: |
+          base=$(cargo tree --no-default-features --features lymaille -e features -i vynil-core)
+          for f in prometheus loki; do
+            if echo "$base" | grep -q "feature \"$f\""; then echo "vynil-core/$f est résolu sous lymaille seule (il n'entre que par lymaille-$f)" ; exit 1 ; fi
+            with=$(cargo tree --no-default-features --features "lymaille-$f" -e features -i vynil-core)
+            if ! echo "$with" | grep -q "feature \"$f\""; then echo "lymaille-$f ne résout pas vynil-core/$f" ; exit 1 ; fi
+          done
 
   banc-pg:
     name: Banc PostgreSQL (pgvector)

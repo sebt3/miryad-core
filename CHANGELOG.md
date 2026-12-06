@@ -77,6 +77,9 @@ exhaustifs.
 - **`lymaille` et `embedding`, dépendances d'assemblage** : `AssembleDeps` et `SubagentDeps` gagnent le champ public `embedding:
   Option<EmbeddingService>` (sous la feature `embedding`) ; un littéral de struct doit l'initialiser (`None` : pas de recherche
   sémantique ; `AssembleDeps::new` le pose à `None`).
+- **`lymaille`, modules amont** (L1, DSD `lymaille` `DEC-33`, `DEC-34`) : `AssembleDeps` et `SubagentDeps` gagnent le champ public
+  `upstream: Arc<UpstreamModules>` ; un littéral de struct doit l'initialiser (`Arc::default()` : aucun client, rien ne change ;
+  `AssembleDeps::new` le pose ainsi). Sans la feature `lymaille`, la struct n'existe pas.
 - **Migrations, fin de liste centrale** : `m20261204_000001_add_lymaille_memory_embedding` (sous `lymaille` et `embedding`
   combinés ; PostgreSQL seulement : colonne `memory` de `miryad_lymaille_memories` en `jsonb`, clé `vector_id BIGSERIAL UNIQUE`,
   colonnes d'embedding) et `m20261205_000001_lymaille_toolset_draft_jsonb` (sous `lymaille` ; PostgreSQL seulement : colonne `draft`
@@ -84,6 +87,13 @@ exhaustifs.
 
 ### Ajouts
 
+- **`lymaille`, modules amont `prometheus`, `loki` et `feeds`** (L1) : trois features hors `default`, `lymaille-prometheus`,
+  `lymaille-loki` et `lymaille-feeds`, relais des modules de `vynil-core` 0.10.1 que `lymaille` expose sous feature. L'application fournit
+  les clients au montage (`UpstreamModules::with_prometheus(client, HostAccess)`, `with_loki(client, HostAccess)`, `with_feeds_access(HostAccess)`) :
+  la crate ne construit aucun client et ne lit aucun environnement. La politique d'accès est un paramètre **obligatoire** pour `prometheus` et
+  `loki`, et `AdminOnly` par défaut pour `feeds` (le serveur récupère des URL fournies par un script). Un module d'hôte du nom d'un module
+  amont échoue fermé. Le profil `vanyline` des batteries inclut `lymaille-feeds`. `vynil-core` passe à 0.10.1 au minimum : la 0.10.0 ne
+  compilait pas sa feature `feeds` sous `feed-rs` 3.1.
 - **`workflow`, politique d'échec d'un step** (#26) : `on_failure: "continue"` absorbe un échec terminal du step (échec du kind, d'un run
   enfant `subworkflow`, profondeur maximale, `config` invalide, annulation du step isolé) : le step se termine avec la sortie
   `{"error": {"message": …}}` et ses dépendants s'exécutent ; un repli se déclare par un `when` `exists` sur `/error`. Un échec transitoire
@@ -234,7 +244,9 @@ exhaustifs.
 
 - **Mémoire des sessions** : la recherche sémantique exige PostgreSQL (avec `pgvector`) et un fournisseur d'embedding ; aucune surface d'administration ne lit ni ne purge la mémoire utilisateur d'un autre compte, et les données d'un utilisateur qui disparaît (ses Memory) ne sont pas retirées — la crate ne supprime aucun compte (DSD `OI-10`, dette assumée) ; une
   session reprise pile entre les deux suppressions d'une purge garde sa ligne mais perd sa mémoire (`DEC-5`).
-- Les relais des features amont (`lymaille-prometheus`, `lymaille-loki`, `lymaille-embedder`, `lymaille-feeds`, `DEC-33`) sont **reportés** à une version suivante.
+- **Modules amont** (`prometheus`, `loki`, `feeds`) : pas de revalidation d'accès par appel (la politique se contrôle à l'assemblage, `OI-16`) ;
+  un script sans LLM (`ScriptRunner`) ne monte pas les modules amont (un `ScriptGrants::modules` qui les nomme reste sans effet) ;
+  `lymaille-embedder` reste reporté à une version suivante.
 - Les tests d'intégration Restate `#[ignore]` (conditions `when` et exports #84/#85, `on_failure` #26, chaînes périodiques) ont été joués
   le 2026-12-05 contre un vrai `restate-server` (banc podman) ; ils ne tournent pas en CI. Le banc Matrix (`tests/matrix_live.rs`) a été
   rejoué contre Palpo/MAS pour la vérification de la racine d'un fil (statut `404 M_NOT_FOUND` de Palpo) ; il ne tourne pas en CI non plus.

@@ -73,7 +73,7 @@ tâche**. La purge se fait module par module, avec Sébastien.
 La batterie (définie par `tooling.sdd`, amendement « 2026-11-27 (profils supportés) », reprise
 par `validator`) teste **quatre profils**, chacun en `cargo test` et en
 `cargo clippy --all-targets -- -D warnings` : `socle` (`--no-default-features`), `defaut` (sans
-option), `vanyline` (`--no-default-features --features swagger-ui,workflow,mcp,lymaille,matrix,dashboards,events,triggers,notifications,feeds,embedding`)
+option), `vanyline` (`--no-default-features --features swagger-ui,workflow,mcp,lymaille,matrix,dashboards,events,triggers,notifications,feeds,embedding,lymaille-feeds`)
 et `complet` (`--all-features`). Les autres combinaisons ne sont plus testées ; chaque feature
 reste **compilée et lintée seule**, bibliothèque seule et donc sans features de
 dev-dependencies : `cargo hack --each-feature clippy -- -D warnings`. Sont conservés :
@@ -92,12 +92,12 @@ La batterie complète :
 # tests — quatre profils
 cargo test --no-default-features          # socle
 cargo test                               # defaut
-cargo test --no-default-features --features swagger-ui,workflow,mcp,lymaille,matrix,dashboards,events,triggers,notifications,feeds,embedding   # vanyline
+cargo test --no-default-features --features swagger-ui,workflow,mcp,lymaille,matrix,dashboards,events,triggers,notifications,feeds,embedding,lymaille-feeds   # vanyline
 cargo test --all-features                # complet
 # clippy — quatre profils
 cargo clippy --no-default-features --all-targets -- -D warnings                 # socle
 cargo clippy --all-targets -- -D warnings                                        # defaut
-cargo clippy --no-default-features --features swagger-ui,workflow,mcp,lymaille,matrix,dashboards,events,triggers,notifications,feeds,embedding --all-targets -- -D warnings   # vanyline
+cargo clippy --no-default-features --features swagger-ui,workflow,mcp,lymaille,matrix,dashboards,events,triggers,notifications,feeds,embedding,lymaille-feeds --all-targets -- -D warnings   # vanyline
 cargo clippy --all-features --all-targets -- -D warnings                         # complet
 # chaque feature seule, bibliothèque seule (sans features de dev-dependencies)
 cargo hack --each-feature clippy -- -D warnings
@@ -117,6 +117,11 @@ cargo tree --no-default-features --features embedding -e normal -i sqlx-postgres
 cargo tree --no-default-features --features dashboards -e normal -i ts-rs
 cargo tree --no-default-features -e normal -i feed-rs
 cargo tree --no-default-features --features feeds -e normal -i feed-rs
+cargo tree --no-default-features --features lymaille -e normal -i feed-rs
+cargo tree --no-default-features --features lymaille-feeds -e normal -i feed-rs
+cargo tree --no-default-features --features lymaille -e features -i vynil-core
+cargo tree --no-default-features --features lymaille-prometheus -e features -i vynil-core
+cargo tree --no-default-features --features lymaille-loki -e features -i vynil-core
 npx specdd lint
 ```
 
@@ -136,6 +141,8 @@ Même convention pour `jsonschema` (amendement du 2026-11-16, feature `mcp`, iss
 Même convention encore pour les non-fuites des six features neuves (amendement 2026-11-24, DSD `miryad-core` `DEC-2`) : `cargo tree --no-default-features --features events -e normal -i sqlx-postgres` doit rendre une **sortie stdout vide** (`sqlx-postgres` n'entre dans le graphe que par `embedding`, jamais par la chaîne `events`/`triggers`/`notifications`/`feeds`) ; `cargo tree --no-default-features --features embedding -e normal -i sqlx-postgres` doit imprimer une ligne (`embedding` porte `sea-orm/sqlx-postgres`) ; `cargo tree --no-default-features --features dashboards -e normal -i ts-rs` doit imprimer une ligne (`dashboards` porte `dep:ts-rs`).
 
 Même convention pour `feed-rs` (amendement 2026-11-27 `feeds` de `tooling.sdd`, DSD `miryad-core/feeds` `DEC-8`) : `cargo tree --no-default-features -e normal -i feed-rs` doit rendre une **sortie stdout vide** (le test est la stdout vide, pas le code de sortie) — la crate n'entre dans le graphe que par la feature `feeds` (`feeds = ["triggers", "dep:feed-rs", "dep:ipnet", "tokio/net"]`, livrée par la case F1 de `src/feeds/error.sdd`) ; `cargo tree --no-default-features --features feeds -e normal -i feed-rs` doit imprimer une ligne.
+
+Même convention pour les relais amont de `lymaille` (amendement 2026-12-06 de `tooling.sdd`, DSD `lymaille` `DEC-33`, `DEC-34`) : `cargo tree --no-default-features --features lymaille -e normal -i feed-rs` doit rendre une **sortie stdout vide** et `cargo tree --no-default-features --features lymaille-feeds -e normal -i feed-rs` doit imprimer une ligne (`feed-rs` n'entre que par `feeds` ou `lymaille-feeds`) ; `prometheus` et `loki` n'ayant pas de crate témoin propre, le contrôle porte sur les features résolues de `vynil-core` : `cargo tree --no-default-features --features lymaille -e features -i vynil-core` ne liste ni `feature "prometheus"` ni `feature "loki"`, et la même commande avec `--features lymaille-prometheus` (resp. `lymaille-loki`) liste `feature "prometheus"` (resp. `feature "loki"`). Le profil `vanyline` ajoute `lymaille-feeds` (amendement du profil du 2026-12-06 : l'hôte requiert le relais `feeds`).
 
 Le harnais doit tourner sur **les quatre profils comme sur la passe `cargo hack`** : des lints
 `pedantic` (`must_use_candidate`, `missing_errors_doc`) dépendent du graphe de features et peuvent

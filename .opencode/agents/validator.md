@@ -66,12 +66,12 @@ synthèse honnête. Si ce n'est pas bon, l'écart remonte — il ne s'excuse pas
 # tests — quatre profils
 cargo test --no-default-features          # socle
 cargo test                               # defaut
-cargo test --no-default-features --features swagger-ui,workflow,mcp,lymaille,matrix,dashboards,events,triggers,notifications,feeds,embedding   # vanyline
+cargo test --no-default-features --features swagger-ui,workflow,mcp,lymaille,matrix,dashboards,events,triggers,notifications,feeds,embedding,lymaille-feeds   # vanyline
 cargo test --all-features                # complet
 # clippy — quatre profils
 cargo clippy --no-default-features --all-targets -- -D warnings                 # socle
 cargo clippy --all-targets -- -D warnings                                        # defaut
-cargo clippy --no-default-features --features swagger-ui,workflow,mcp,lymaille,matrix,dashboards,events,triggers,notifications,feeds,embedding --all-targets -- -D warnings   # vanyline
+cargo clippy --no-default-features --features swagger-ui,workflow,mcp,lymaille,matrix,dashboards,events,triggers,notifications,feeds,embedding,lymaille-feeds --all-targets -- -D warnings   # vanyline
 cargo clippy --all-features --all-targets -- -D warnings                         # complet
 # chaque feature seule, bibliothèque seule (sans features de dev-dependencies)
 cargo hack --each-feature clippy -- -D warnings
@@ -91,6 +91,11 @@ cargo tree --no-default-features --features embedding -e normal -i sqlx-postgres
 cargo tree --no-default-features --features dashboards -e normal -i ts-rs
 cargo tree --no-default-features -e normal -i feed-rs
 cargo tree --no-default-features --features feeds -e normal -i feed-rs
+cargo tree --no-default-features --features lymaille -e normal -i feed-rs
+cargo tree --no-default-features --features lymaille-feeds -e normal -i feed-rs
+cargo tree --no-default-features --features lymaille -e features -i vynil-core
+cargo tree --no-default-features --features lymaille-prometheus -e features -i vynil-core
+cargo tree --no-default-features --features lymaille-loki -e features -i vynil-core
 npx specdd lint
 ```
 
@@ -103,6 +108,7 @@ quatre profils (`socle`, `defaut`, `vanyline`, `complet`) et la passe `cargo hac
 `--features lymaille` pour `sea-orm`, `--features lymaille-pg` pour `sqlx-postgres`, `--features mcp` pour `jsonschema`,
 `--features embedding` pour `sqlx-postgres` (non-fuite : `sqlx-postgres` n'entre que par `embedding`, et `cargo tree --no-default-features --features events -e normal -i sqlx-postgres` doit alors être vide), `--features dashboards` pour `ts-rs`
 et `--features feeds` pour `feed-rs` (amendement `feeds` 2026-11-27 : `feed-rs` n'entre dans le graphe que par `feeds`), la sortie doit imprimer une ligne.
+Relais amont de `lymaille` (amendement 2026-12-06) : `--features lymaille` ne doit pas tirer `feed-rs` (stdout vide) et `--features lymaille-feeds` l'y met (une ligne) ; `cargo tree --no-default-features --features lymaille -e features -i vynil-core` ne liste ni `feature "prometheus"` ni `feature "loki"`, et la même commande avec `--features lymaille-prometheus` (resp. `lymaille-loki`) liste `feature "prometheus"` (resp. `feature "loki"`). Le profil `vanyline` inclut `lymaille-feeds`.
 
 - Les quatre profils et la passe `cargo hack` comptent tous : un lint `pedantic` peut ne se
   déclencher que sur un seul graphe de features (`must_use_candidate`, `missing_errors_doc`), sur un
