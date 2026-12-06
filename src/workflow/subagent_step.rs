@@ -20,6 +20,11 @@
 //! valeur) ; `SubagentDeps::host` donne à `resolve_role` l'autorité de l'hôte sur les rôles MCP
 //! liés, sous le principal du déclencheur. Le montage des rôles (`./mcp_mount.sdd`, `mount_role`)
 //! ajoute chaque client au moteur du run avant le premier tour : un échec est fatal.
+//! Amendement du 2026-12-06 (`src/lymaille/upstream.sdd`, DSD `DEC-34`) : `SubagentDeps` porte les
+//! modules amont `prometheus`, `loki` et `feeds` de `vynil-core` (`upstream`, `Default` sans
+//! client) ; le registre du step devient `Capabilities::compiled()` + `upstream.apply(…)` +
+//! `resources` + rôles MCP (même ordre que `../lymaille/interactive/assemble.rs`), et la liste
+//! réservée lue par `check_grants` vaut `ADMIN_ONLY_MODULES` ∪ `upstream.reserved_names()`.
 //! Aucune erreur, aucune trace ne contient un prompt, un secret, un contenu de session ou de
 //! ressource.
 
@@ -112,6 +117,7 @@ use crate::lymaille::secret::SecretResolver;
 use crate::lymaille::store::LymailleStores;
 use crate::lymaille::store::SeaSessionStore;
 use crate::lymaille::store::WriteScope;
+use crate::lymaille::upstream::UpstreamModules;
 
 use super::dispatcher::{DEFAULT_LONG_CEILING_SECS, LONG_CEILING_MAX_SECS};
 use super::step::MiryadWorkflowStep;
@@ -151,7 +157,7 @@ pub(crate) fn session_name(run: &RunInfo) -> String {
     format!("wf-{}", digest.chars().take(32).collect::<String>())
 }
 
-/// Les trois dépendances que l'application fournit au step `subagent` (`SubagentDeps`).
+/// Les dépendances que l'application fournit au step `subagent` (`SubagentDeps`).
 pub struct SubagentDeps {
     /// Connexion à la base de l'application (identité, stores, module des ressources).
     pub db: DatabaseConnection,
@@ -164,6 +170,13 @@ pub struct SubagentDeps {
     /// MCP liés qu'elle pourvoit sont tranchés par sa décision, sous le principal du
     /// déclencheur. `None` par défaut : seule la liaison classique de `mcp_servers` répond.
     pub host: Option<SharedHost>,
+    /// Modules amont `prometheus`, `loki` et `feeds` de `vynil-core` relayés par `lymaille`
+    /// (`src/lymaille/upstream.sdd`, amendement du 2026-12-06, DSD `DEC-34`) : clients construits
+    /// par l'application au montage et politiques choisies par l'hôte ; enregistrés au registre
+    /// `Capabilities` avant `resources` (`upstream.apply`), leurs noms `AdminOnly` augmentent la
+    /// liste réservée de `check_grants`. `Default` ne porte aucun client : une application qui n'en
+    /// fournit pas ne change en rien.
+    pub upstream: Arc<UpstreamModules>,
     /// Service d'embedding de l'application (amendement du 2026-12-03, lot 7, `S7`) : quand la cible des Memory
     /// y est enregistrée, la mémoire et l'outil `skill` du run se cherchent par le sens. `None` par défaut.
     #[cfg(feature = "embedding")]
@@ -239,12 +252,24 @@ pub struct SubagentStep {
     /// principal) : `SubagentDeps` garde sa forme de littéral publique.
     mcp: Arc<dyn McpConnectorFactory>,
     /// Liste des modules réservés à l'admin lue par `check_grants` sur les **dépendances** des
-    /// toolsets à l'étape 7 (amendement DEC-32) : [`ADMIN_ONLY_MODULES`] en production — la
-    /// constante unique de `../lymaille/identity.rs`, vide au lot 1. Le step ne monte pas de
-    /// modules d'hôte (`SubagentDeps` ne porte pas de `HostModules`) ; la couture
-    /// `#[cfg(test)] with_admin_only` la remplace comme `inference` et `mcp`, pour verrouiller le
-    /// `Scenario` « un toolset à dépendance réservée admin échoue sans exécution ».
-    admin_only: &'static [&'static str],
+    /// toolsets à l'étape 7 (amendement DEC-32) : [`ADMIN_ONLY_MODULES`] augmentée des noms
+    /// `AdminOnly` des modules amont présents (`upstream.reserved_names()`, amendement du
+    /// 2026-12-06, `../upstream.sdd`, DSD `DEC-34`) — un `Vec` (partie amont dans l'ordre
+    /// `feeds`, `loki`, `prometheus`, sans doublon). Le step ne monte pas de modules d'hôte
+    /// (`SubagentDeps` ne porte pas de `HostModules`) ; la couture `#[cfg(test)] with_admin_only`
+    /// la remplace comme `inference` et `mcp`, pour verrouiller le `Scenario` « un toolset à
+    /// dépendance réservée admin échoue sans exécution ».
+    admin_only: Vec<&'static str>,
+}
+
+/// La liste réservée lue par `check_grants` sur les dépendances des toolsets :
+/// [`ADMIN_ONLY_MODULES`] augmentée des noms `AdminOnly` des modules amont présents
+/// (`upstream.reserved_names()`, amendement du 2026-12-06, `../upstream.sdd`, DSD `DEC-34`) —
+/// partie amont dans l'ordre `feeds`, `loki`, `prometheus`, sans doublon.
+fn admin_only_list(upstream: &UpstreamModules) -> Vec<&'static str> {
+    let mut names: Vec<&'static str> = ADMIN_ONLY_MODULES.to_vec();
+    names.extend(upstream.reserved_names());
+    names
 }
 
 impl SubagentStep {
@@ -253,12 +278,13 @@ impl SubagentStep {
     /// ([`DEFAULT_LONG_CEILING_SECS`], DEC-29).
     #[must_use]
     pub fn new(deps: SubagentDeps) -> Self {
+        let admin_only = admin_only_list(&deps.upstream);
         Self {
             deps,
             inference: Arc::new(RigInferenceFactory),
             max_secs_ceiling: DEFAULT_LONG_CEILING_SECS,
             mcp: Arc::new(RmcpConnectorFactory),
-            admin_only: ADMIN_ONLY_MODULES,
+            admin_only,
         }
     }
 
@@ -297,21 +323,22 @@ impl SubagentStep {
         factory: Arc<dyn InferenceFactory>,
         mcp: Arc<dyn McpConnectorFactory>,
     ) -> Self {
+        let admin_only = admin_only_list(&deps.upstream);
         Self {
             deps,
             inference: factory,
             max_secs_ceiling: DEFAULT_LONG_CEILING_SECS,
             mcp,
-            admin_only: ADMIN_ONLY_MODULES,
+            admin_only,
         }
     }
 
-    /// Remplace la liste des modules réservés à l'admin (couture de test seule — la production
-    /// lit [`ADMIN_ONLY_MODULES`], vide au lot 1) : le `Scenario` « un toolset à dépendance
-    /// réservée admin échoue sans exécution » pose ainsi son `Given`.
+    /// Remplace la liste des modules réservés à l'admin (couture de test seule — la production lit
+    /// [`ADMIN_ONLY_MODULES`] augmentée des noms `AdminOnly` des modules amont) : le `Scenario`
+    /// « un toolset à dépendance réservée admin échoue sans exécution » pose ainsi son `Given`.
     #[cfg(test)]
     fn with_admin_only(mut self, admin_only: &'static [&'static str]) -> Self {
-        self.admin_only = admin_only;
+        self.admin_only = admin_only.to_vec();
         self
     }
 }
@@ -484,8 +511,8 @@ impl SubagentStep {
             .ok_or_else(|| permanent("sub-agent has no output schema"))?;
         // Étape 5 (amendement DEC-32) : la définition d'agent ne porte plus de modules
         // (`AgentDefinition::modules` supprimé) — le droit d'accord ne se contrôle plus ici, il
-        // se lit à l'étape 7 sur les dépendances des toolsets (`check_grants`,
-        // `ADMIN_ONLY_MODULES`).
+        // se lit à l'étape 7 sur les dépendances des toolsets (`check_grants`, liste réservée
+        // `ADMIN_ONLY_MODULES` ∪ noms `AdminOnly` des modules amont).
         // Issue #75 (./subagent_step.sdd point 6, amendement du 2026-11-13, même règle que
         // `../lymaille/interactive/assemble.rs`) : une définition sans profil explicite suit le
         // profil par défaut de l'hôte (`LymailleHost::default_profile()`, relu à chaque
@@ -549,12 +576,15 @@ struct ModuleHost<'a> {
 }
 
 /// Début de l'étape 7 (amendement DEC-32) : le registre des capacités brutes du run — un
-/// [`Capabilities::compiled`] (les modules des features compilées de `lymaille`, dont `host`),
-/// auquel `with_module` ajoute `resources` sous le `WriteScope` du step. Les modules des rôles
-/// MCP montés le complètent ensuite ; les modules natifs (`todo`, `memory_*`, `result`) n'y
-/// entrent pas — ils viennent de la nature `Sub` de `lymaille` (`native_modules`) et sont
-/// enregistrés sur le moteur. Aucune capacité n'est présentée au LLM : `assemble` ne les donne
-/// qu'aux toolsets qui les déclarent.
+/// [`Capabilities::compiled`] (les modules des features compilées de `lymaille`, dont `host`), puis
+/// les clients amont fournis par l'application (`upstream.apply`, amendement du 2026-12-06,
+/// DSD `DEC-34` — ordre du contrat : avant `resources`, comme
+/// `../lymaille/interactive/assemble.rs` ; le step ne monte aucun module d'hôte), auquel
+/// `with_module` ajoute `resources` sous le `WriteScope` du step. Les modules des rôles MCP montés
+/// le complètent ensuite ; les modules natifs (`todo`, `memory_*`, `result`) n'y entrent pas — ils
+/// viennent de la nature `Sub` de `lymaille` (`native_modules`) et sont enregistrés sur le moteur.
+/// Aucune capacité n'est présentée au LLM : `assemble` ne les donne qu'aux toolsets qui les
+/// déclarent.
 fn base_capabilities(host: &ModuleHost<'_>) -> Result<Capabilities, StepError> {
     let resources = resources_module(
         Arc::clone(&host.step.deps.registry),
@@ -562,7 +592,10 @@ fn base_capabilities(host: &ModuleHost<'_>) -> Result<Capabilities, StepError> {
         host.trigger.to_owned(),
         Some(host.scope.clone()),
     );
-    let capabilities = Capabilities::compiled()
+    // Amendement du 2026-12-06 (`../upstream.sdd`, DSD `DEC-34`) : ordre d'enregistrement du
+    // contrat — `compiled()`, les clients amont, puis `resources`.
+    let capabilities = host.step.deps.upstream.apply(Capabilities::compiled());
+    let capabilities = capabilities
         .with_module("resources", Arc::new(resources))
         .ok_or_else(|| permanent("invalid module name: resources"))?;
     Ok(capabilities)
@@ -992,10 +1025,12 @@ struct PreparedRun {
 /// Étape 7 complète (amendement DEC-32) : contexte lié `SUBAGENT_CONTEXT_TYPE` relu sous le sujet
 /// du déclencheur, toolsets sélectionnés par `select_toolsets` et relus actifs par nom (« unknown
 /// toolset » sinon), `check_grants` sur les DÉPENDANCES de chaque toolset (droit réservé à l'admin
-/// refusé avant tout tour, nommant le module), registre `Capabilities` (capacités compilées de
-/// l'hôte, `resources` sous le `WriteScope` du run, modules des rôles MCP montés par
-/// `mount_context_roles`), puis assemblage et moteur. Les noms hors liste de la restriction ne sont
-/// qu'un avis, jamais un ajout ni un échec (`Selection::ignored()`, DEC-16).
+/// refusé avant tout tour, nommant le module — la liste réservée vaut [`ADMIN_ONLY_MODULES`] ∪
+/// `upstream.reserved_names()`, amendement du 2026-12-06), registre `Capabilities` (capacités
+/// compilées de l'hôte, clients amont par `upstream.apply`, `resources` sous le `WriteScope` du
+/// run, modules des rôles MCP montés par `mount_context_roles`), puis assemblage et moteur. Les
+/// noms hors liste de la restriction ne sont qu'un avis, jamais un ajout ni un échec
+/// (`Selection::ignored()`, DEC-16).
 async fn prepare_run(
     step: &SubagentStep,
     resolved: &Resolved,
@@ -1036,10 +1071,11 @@ async fn prepare_run(
         .collect();
     // Défense en profondeur (amendement DEC-32) : le droit d'accord se lit sur les
     // DÉPENDANCES des toolsets — un réservé à l'admin refusé à un non-admin échoue le step
-    // avant tout tour, nommant le module (`check_grants`, `ADMIN_ONLY_MODULES`).
+    // avant tout tour, nommant le module (`check_grants`, liste réservée `ADMIN_ONLY_MODULES` ∪
+    // `upstream.reserved_names()`, amendement du 2026-12-06).
     for toolset in &toolsets {
         let dependencies: Vec<String> = toolset.dependencies().iter().cloned().collect();
-        check_grants(&resolved.caller, &dependencies, step.admin_only)
+        check_grants(&resolved.caller, &dependencies, &step.admin_only)
             .map_err(|error| from_lymaille(&error))?;
     }
     let mut capabilities = base_capabilities(host)?;
@@ -1203,6 +1239,8 @@ mod tests {
 
     use crate::lymaille::definitions::mcp_server;
     use crate::lymaille::host::{HostError, LymailleHost, McpDecision, McpGrant, McpRequest};
+    #[cfg(feature = "lymaille-prometheus")]
+    use crate::lymaille::host_module::HostAccess;
     use crate::lymaille::mcp_mount::{DynMcpAuth, DynMcpConnector};
     use crate::lymaille::store::test_support::test_db;
     use crate::resource::{AccessPolicy, MiryadResource};
@@ -1614,6 +1652,7 @@ mod tests {
                 secrets: Arc::new(FixedSecret("s3cret")),
                 registry: Arc::new(registry),
                 host: None,
+                upstream: Arc::default(),
                 #[cfg(feature = "embedding")]
                 embedding: None,
             },
@@ -1635,6 +1674,7 @@ mod tests {
                 secrets: Arc::new(FixedSecret("s3cret")),
                 registry: Arc::new(ResourceRegistry::new()),
                 host: Some(host),
+                upstream: Arc::default(),
                 #[cfg(feature = "embedding")]
                 embedding: None,
             },
@@ -2626,6 +2666,7 @@ mod tests {
                 secrets: Arc::new(FixedSecret("s3cret")),
                 registry: Arc::new(ResourceRegistry::new()),
                 host,
+                upstream: Arc::default(),
                 #[cfg(feature = "embedding")]
                 embedding: None,
             },
@@ -2980,6 +3021,7 @@ mod tests {
                 secrets: Arc::new(FixedSecret(cle)),
                 registry: Arc::new(ResourceRegistry::new()),
                 host: None,
+                upstream: Arc::default(),
                 #[cfg(feature = "embedding")]
                 embedding: None,
             },
@@ -3185,6 +3227,7 @@ mod tests {
                 secrets: Arc::new(FixedSecret("s3cret")),
                 registry: Arc::new(ResourceRegistry::new()),
                 host: None,
+                upstream: Arc::default(),
                 embedding: Some(service),
             },
             factory,
@@ -3947,6 +3990,81 @@ mod tests {
             error.message.contains("module reserved to admins: admin_secrets"),
             "le refus vient de `check_grants` sur les dépendances et nomme le module réservé : \
              {error}"
+        );
+        assert!(provider.requests().is_empty(), "aucune inférence, aucun tour");
+    }
+
+    // ── Scenario: un toolset à dépendance amont AdminOnly échoue sans exécution pour un non-admin ──
+
+    /// Un `vynil_core::query_client::QueryClient` de style hôte : URL et jeton porteur, rien de
+    /// lu du processus, aucune connexion (le client ne fait que valider sa configuration) — même
+    /// construction que les tests de `../lymaille/upstream.rs` et de
+    /// `../lymaille/interactive/assemble.rs`.
+    #[cfg(feature = "lymaille-prometheus")]
+    fn query_client(base_url: &str, token: &str) -> vynil_core::query_client::QueryClient {
+        use vynil_core::query_client::{QueryAuth, QueryClient, QueryClientConfig};
+        let config = QueryClientConfig {
+            base_url: base_url.to_owned(),
+            auth: QueryAuth::Bearer(token.to_owned()),
+            ..Default::default()
+        };
+        QueryClient::new(config).expect("a valid host configuration")
+    }
+
+    /// Scenario « un toolset à dépendance amont `AdminOnly` échoue sans exécution pour un non-admin »
+    /// (2026-11-23, DSD `lymaille` `DEC-34`, feature `lymaille-prometheus`) : `upstream` porte un
+    /// client `prometheus` en `HostAccess::AdminOnly` et un toolset du contexte déclare
+    /// `prometheus` — sous un déclencheur non-admin le step échoue d'un `StepError` non retryable
+    /// nommant le module, avant tout tour d'inférence (même forme que le `Scenario` « un toolset à
+    /// dépendance réservée admin échoue sans exécution »).
+    #[cfg(feature = "lymaille-prometheus")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn un_toolset_a_dependance_amont_admin_only_echoue_sans_execution_pour_un_non_admin() {
+        let db = test_db().await;
+        user(&db, "alice", false).await;
+        user(&db, "root", true).await;
+        wire_catalog(&db).await;
+        put_active_toolset(
+            &db,
+            &toolset_depends(
+                "G_prom",
+                "import \"prometheus\" as m;\nfn ping() { m::query(\"up\", 0) }",
+                &["prometheus"],
+            ),
+        )
+        .await;
+        put_catalog_agent(&db, &sub_agent("G_sub", "tu rends un verdict")).await;
+        lier_contexte_avec_toolsets(&db, "alice", &["G_prom"], &[]).await;
+        let provider = Arc::new(ScriptedProvider::new(Vec::new()));
+        let step = SubagentStep::with_inference(
+            SubagentDeps {
+                db,
+                secrets: Arc::new(FixedSecret("s3cret")),
+                registry: Arc::new(ResourceRegistry::new()),
+                host: None,
+                upstream: Arc::new(UpstreamModules::default().with_prometheus(
+                    query_client("https://prom.test.invalid", "token-test"),
+                    HostAccess::AdminOnly,
+                )),
+                #[cfg(feature = "embedding")]
+                embedding: None,
+            },
+            Arc::new(ScriptFactory(Arc::clone(&provider))),
+        );
+
+        let error = step
+            .run(
+                &run_info("t-amont-admin", "s1", Some("alice")),
+                config("G_sub", "inspecter"),
+                HashMap::new(),
+            )
+            .await
+            .expect_err("un toolset dépendant d'un module amont AdminOnly échoue sous un non-admin");
+
+        assert!(!error.retryable, "le refus est définitif : {error}");
+        assert!(
+            error.message.contains("module reserved to admins: prometheus"),
+            "le refus vient de `check_grants` sur les dépendances et nomme le module amont : {error}"
         );
         assert!(provider.requests().is_empty(), "aucune inférence, aucun tour");
     }
