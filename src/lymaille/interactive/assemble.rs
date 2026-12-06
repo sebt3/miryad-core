@@ -8,9 +8,11 @@
 //! ligne privée d'un autre, règle 3 de `../store/mod.rs`), restreints pour un sous-agent par
 //! `select_toolsets` (`lymaille` 0.4.0, `DEC-32`) ; le droit se contrôle par `check_grants` sur
 //! les **dépendances** de ces toolsets (`ADMIN_ONLY_MODULES` augmenté des noms `AdminOnly` du
-//! registre d'hôte), plus sur la définition qui ne porte plus de modules. Les capacités **brutes**
-//! (module des features compilées et `host`, `resources` avec le sujet de la session, tous les
-//! modules d'hôte enregistrés, modules des rôles MCP) entrent dans un registre `Capabilities` :
+//! registre d'hôte et des modules amont réservés — `../upstream.rs`, amendement du 2026-12-06),
+//! plus sur la définition qui ne porte plus de modules. Les capacités **brutes** (module des
+//! features compilées et `host`, clients amont fournis par l'application, `resources` avec le
+//! sujet de la session, tous les modules d'hôte enregistrés, modules des rôles MCP) entrent dans
+//! un registre `Capabilities` :
 //! seule la fonction `assemble` des toolsets produit la `Presentation` présentée au LLM — aucun
 //! module brut n'est présenté. Pour chaque rôle lié du contexte ou exigé par les toolsets et leurs
 //! types : `resolve_role` (hôte d'abord, repli table `mcp_access`) et `build_auth` avec le jeton
@@ -100,6 +102,7 @@ use crate::lymaille::resource_module::{ResourceRegistry, resources_module};
 use crate::lymaille::secret::SecretResolver;
 use crate::lymaille::store::LymailleStores;
 use crate::lymaille::store::SeaSessionStore;
+use crate::lymaille::upstream::UpstreamModules;
 
 use super::hub::EventHub;
 
@@ -160,8 +163,9 @@ impl InferenceProvider for DynProvider {
 }
 
 /// Ce que l'application fournit à l'assemblage (`Must` de la spec) : connexion, lecteurs de
-/// ressources, secrets, hub d'événements, horloge, hôte optionnel, et les deux coutures de test
-/// (inférence, connecteurs MCP) dont les valeurs par défaut sont les fabriques de production.
+/// ressources, secrets, hub d'événements, horloge, hôte optionnel, modules amont (`../upstream.rs`,
+/// aucun client par défaut), et les deux coutures de test (inférence, connecteurs MCP) dont les
+/// valeurs par défaut sont les fabriques de production.
 pub struct AssembleDeps {
     /// Connexion à la base de l'application (identité, stores, module des ressources).
     pub db: DatabaseConnection,
@@ -169,6 +173,13 @@ pub struct AssembleDeps {
     /// ceux que la définition accorde sont montés à l'étape 5, les noms `AdminOnly` augmentent
     /// la liste réservée de `check_grants` (amendement du 2026-11-11). `Default` est vide.
     pub host_modules: Arc<HostModules>,
+    /// Modules amont `prometheus`, `loki` et `feeds` de `vynil-core` relayés par `lymaille`
+    /// (`../upstream.rs`, amendement du 2026-12-06, DSD `DEC-34`) : clients construits par
+    /// l'application au montage et politiques choisies par l'hôte ; enregistrés au registre
+    /// `Capabilities` avant `resources` et les modules d'hôte, leurs noms `AdminOnly` augmentent
+    /// la liste réservée de `check_grants`. `Default` ne porte aucun client : une application
+    /// qui n'en fournit pas ne change en rien.
+    pub upstream: Arc<UpstreamModules>,
     /// Registre des entités lisibles et écrivable par les agents (`../resource_module.rs`).
     pub readers: Arc<ResourceRegistry>,
     /// Résolveur des références d'authentification (`../secret.rs`).
@@ -206,6 +217,7 @@ impl AssembleDeps {
         Self {
             db,
             host_modules: Arc::new(HostModules::new()),
+            upstream: Arc::default(),
             readers,
             secrets,
             hub,
@@ -722,7 +734,8 @@ async fn mount_mcp_roles(
 ///
 /// - étape 4 bis : `check_grants` sur les **dépendances** de chaque toolset actif, la liste
 ///   réservée étant celle de l'appel (`ADMIN_ONLY_MODULES` en production) augmentée des noms
-///   `AdminOnly` du registre d'hôte — un toolset qui dépend d'un module réservé pour un non-admin
+///   `AdminOnly` du registre d'hôte et des modules amont réservés (`upstream.reserved_names()`,
+///   amendement du 2026-12-06) — un toolset qui dépend d'un module réservé pour un non-admin
 ///   est un `Forbidden` nommant le module, jamais la source (défense en profondeur : l'enrobage de
 ///   `../host_module.rs` revalide à chaque appel) ;
 /// - étape 5 (première moitié) : le registre brut (`build_capabilities`) ;
@@ -749,6 +762,10 @@ async fn gather_capabilities(
 ) -> Result<(Capabilities, Vec<String>), LymailleError> {
     let mut reserved: Vec<&str> = reserved.to_vec();
     reserved.extend(deps.host_modules.admin_only_names());
+    // Amendement du 2026-12-06 (`../upstream.sdd`, DSD `DEC-34`) : les modules amont dont la
+    // politique vaut `AdminOnly` rejoignent la liste réservée, comme les noms `AdminOnly` du
+    // registre d'hôte.
+    reserved.extend(deps.upstream.reserved_names());
     for toolset in &scope.toolsets {
         let dependencies: Vec<String> = toolset.dependencies().iter().cloned().collect();
         check_grants(caller, &dependencies, &reserved)?;
@@ -786,24 +803,30 @@ async fn gather_capabilities(
 }
 
 /// Les capacités brutes de la session (`Must` étape 5, `DEC-32`) : le registre des modules des
-/// features compilées (dont `host`, ajouté par `Capabilities::compiled` — noté au rapport), plus
-/// `resources` avec le sujet de la session (lecture et écritures, `../resource_module.rs` —
-/// interactive : `scope = None`, pas de journal), plus **tous** les modules d'hôte enregistrés
-/// (`mount_host_modules(…, All)` — l'enrobage d'autorité de `../host_module.rs` revalide la
-/// politique à chaque appel). Aucune de ces capacités n'est présentée au LLM : `assemble` ne les
-/// donne en dépendance qu'aux toolsets qui les déclarent.
+/// features compilées (dont `host`, ajouté par `Capabilities::compiled` — noté au rapport), les
+/// clients amont fournis par l'application (`../upstream.rs`, `apply` — amendement du 2026-12-06,
+/// ordre du contrat : avant `resources` et les modules d'hôte, un module d'hôte du nom d'un module
+/// amont échoue fermé au lieu de le remplacer en silence), plus `resources` avec le sujet de la
+/// session (lecture et écritures, `../resource_module.rs` — interactive : `scope = None`, pas de
+/// journal), plus **tous** les modules d'hôte enregistrés (`mount_host_modules(…, All)` —
+/// l'enrobage d'autorité de `../host_module.rs` revalide la politique à chaque appel). Aucune de
+/// ces capacités n'est présentée au LLM : `assemble` ne les donne en dépendance qu'aux toolsets
+/// qui les déclarent.
 fn build_capabilities(
     deps: &AssembleDeps,
     caller: &CallerPrincipal,
     session: &SessionId,
 ) -> Result<Capabilities, LymailleError> {
+    // Amendement du 2026-12-06 (`../upstream.sdd`, DSD `DEC-34`) : ordre d'enregistrement du
+    // contrat — `compiled()`, les clients amont, puis `resources`, puis les modules d'hôte.
+    let capabilities = deps.upstream.apply(Capabilities::compiled());
     let resources = resources_module(
         Arc::clone(&deps.readers),
         deps.db.clone(),
         caller.subject.clone(),
         None,
     );
-    let mut capabilities = Capabilities::compiled()
+    let mut capabilities = capabilities
         .with_module("resources", Arc::new(resources))
         .ok_or_else(|| LymailleError::InvalidDefinition("invalid module name: resources".to_owned()))?;
     for (name, module) in mount_host_modules(
@@ -1533,6 +1556,7 @@ mod tests {
         AssembleDeps {
             db,
             host_modules: Arc::new(HostModules::new()),
+            upstream: Arc::default(),
             readers: Arc::new(ResourceRegistry::new()),
             secrets: Arc::new(FixedSecret("cle-fixe")),
             hub: Arc::new(EventHub::new(None, 16)),
@@ -4413,6 +4437,189 @@ mod tests {
                     if content.contains("reasoning: raisonnement de test")
             )),
             "le raisonnement rejoué figure dans la transcription du résumé"
+        );
+    }
+
+    // ── Modules amont `prometheus`, `loki` et `feeds` (`DEC-34`, 2026-11-23) ────
+
+    /// Un `vynil_core::query_client::QueryClient` de style hôte : URL et jeton porteur, rien de
+    /// lu du processus, aucune connexion (le client ne fait que valider sa configuration) — même
+    /// construction que les tests de `../upstream.rs`.
+    #[cfg(feature = "lymaille-prometheus")]
+    fn query_client(base_url: &str, token: &str) -> vynil_core::query_client::QueryClient {
+        use vynil_core::query_client::{QueryAuth, QueryClient, QueryClientConfig};
+        let config = QueryClientConfig {
+            base_url: base_url.to_owned(),
+            auth: QueryAuth::Bearer(token.to_owned()),
+            ..Default::default()
+        };
+        QueryClient::new(config).expect("a valid host configuration")
+    }
+
+    /// Toolset de fixture qui déclare `prometheus` en dépendance et importe son module : l'import
+    /// ne réussit que si le module amont est au registre `Capabilities` (DEC-32) — un module
+    /// absent du registre omet le toolset en avis, comme `G_fantome`.
+    #[cfg(feature = "lymaille-prometheus")]
+    fn toolset_amont(name: &str) -> Toolset {
+        toolset_depends(
+            name,
+            "import \"prometheus\" as m;\nfn ping() { 1 }",
+            &["prometheus"],
+        )
+    }
+
+    /// Scenario « un module amont `AdminOnly` est refusé à un non-admin » (2026-11-23, DSD
+    /// `lymaille` `DEC-34`, feature `lymaille-prometheus`) : `Forbidden` nommant `prometheus`,
+    /// sans source de toolset ; avec un appelant admin l'assemblage réussit et `prometheus`
+    /// n'est jamais présenté tel quel — appelable seulement depuis le toolset qui le déclare.
+    #[cfg(feature = "lymaille-prometheus")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn un_module_amont_admin_only_est_refuse_a_un_non_admin() {
+        let db = db_test().await;
+        wire_catalog(&db).await;
+        let alice = compte(&db, "alice", false).await;
+        let bob = compte(&db, "bob", true).await;
+        put_active_toolset(&db, &toolset_amont("G_prom"), None).await;
+        put_agent(&db, &alice, &agent("dev", AgentKind::Work)).await;
+        put_agent(&db, &bob, &agent("dev", AgentKind::Work)).await;
+        inserer_contexte(&db, alice.user_id, "moncontexte", &["G_prom"], &[]).await;
+        inserer_contexte(&db, bob.user_id, "moncontexte", &["G_prom"], &[]).await;
+        let mut deps = deps_with(
+            db.clone(),
+            Arc::new(ScriptedProvider::new(Vec::new())),
+            SpyFactory::new(),
+        );
+        deps.upstream = Arc::new(UpstreamModules::default().with_prometheus(
+            query_client("https://prom.test.invalid", "token-test"),
+            HostAccess::AdminOnly,
+        ));
+        let session = SessionId::new("s-amont").expect("identifiant de session de test");
+        inserer_session(&deps, &alice, &session, "moncontexte", SessionKind::Work).await;
+
+        let refus = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect_err("un module amont AdminOnly refuse l'assemblage d'un non-admin");
+        match &refus {
+            LymailleError::Forbidden(message) => {
+                assert!(
+                    message.contains("prometheus"),
+                    "le refus nomme le module amont : {refus:?}"
+                );
+                assert!(
+                    !message.contains("import") && !message.contains("G_prom"),
+                    "le refus ne porte pas la source du toolset : {message}"
+                );
+            }
+            autre => panic!("`Forbidden` attendue, obtenu : {autre:?}"),
+        }
+
+        let admin_session = SessionId::new("s-amont-admin").expect("identifiant de session de test");
+        inserer_session(&deps, &bob, &admin_session, "moncontexte", SessionKind::Work).await;
+        let assembled = assemble_session(&deps, &bob, SessionKind::Work, "dev", &admin_session, None, None)
+            .await
+            .expect("l'admin assemble le toolset qui depend du module amont");
+        let pad = Scratchpad::new(assembled.engine());
+        let clock = SystemClock::new();
+        let redactor = Redactor::default();
+        let env = RunEnv::new("dev", &redactor, &clock);
+        let through = pad.run("G_prom::ping()", &CancelHandle::new(), &env).await;
+        assert!(
+            matches!(through.status(), RunStatus::Ok),
+            "le module amont est appelable depuis le toolset qui le declare : {:?}",
+            through.status()
+        );
+        let brut = pad
+            .run("prometheus::query(\"up\", 0)", &CancelHandle::new(), &env)
+            .await;
+        assert!(
+            matches!(
+                brut.status(),
+                RunStatus::Failed(::lymaille::ScriptErrorClass::NotFound)
+            ),
+            "le module brut `prometheus` n'est pas dans la presentation : {:?}",
+            brut.status()
+        );
+    }
+
+    /// Scenario « un module amont Authenticated est accordé à un non-admin » (2026-11-23, DSD
+    /// `lymaille` `DEC-34`, feature `lymaille-prometheus`) : la politique `Authenticated` ne
+    /// réserve pas le module — l'assemblage d'un non-admin réussit, aucun refus, et le toolset
+    /// qui le déclare l'appelle depuis son propre module.
+    #[cfg(feature = "lymaille-prometheus")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn un_module_amont_authenticated_est_accorde_a_un_non_admin() {
+        let db = db_test().await;
+        wire_catalog(&db).await;
+        let alice = compte(&db, "alice", false).await;
+        put_active_toolset(&db, &toolset_amont("G_prom"), None).await;
+        put_agent(&db, &alice, &agent("dev", AgentKind::Work)).await;
+        inserer_contexte(&db, alice.user_id, "moncontexte", &["G_prom"], &[]).await;
+        let mut deps = deps_with(
+            db.clone(),
+            Arc::new(ScriptedProvider::new(Vec::new())),
+            SpyFactory::new(),
+        );
+        deps.upstream = Arc::new(UpstreamModules::default().with_prometheus(
+            query_client("https://prom.test.invalid", "token-test"),
+            HostAccess::Authenticated,
+        ));
+        let session = SessionId::new("s-amont-auth").expect("identifiant de session de test");
+        inserer_session(&deps, &alice, &session, "moncontexte", SessionKind::Work).await;
+
+        let assembled = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("la politique Authenticated n'accuse aucun refus pour un non-admin");
+        let pad = Scratchpad::new(assembled.engine());
+        let clock = SystemClock::new();
+        let redactor = Redactor::default();
+        let env = RunEnv::new("dev", &redactor, &clock);
+        let through = pad.run("G_prom::ping()", &CancelHandle::new(), &env).await;
+        assert!(
+            matches!(through.status(), RunStatus::Ok),
+            "le module amont accordé est appelable depuis le toolset qui le declare : {:?}",
+            through.status()
+        );
+    }
+
+    /// Scenario « un module d'hôte du nom d'un module amont échoue fermé » (2026-11-23, DSD
+    /// `lymaille` `DEC-34`, feature `lymaille-prometheus`) : l'ordre d'enregistrement du contrat
+    /// (`compiled()`, `apply`, `resources`, modules d'hôte) fait échouer un `HostModule` nommé
+    /// `prometheus` au lieu de remplacer silencieusement le module amont.
+    #[cfg(feature = "lymaille-prometheus")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn un_module_hote_du_nom_dun_module_amont_echoue_ferme() {
+        let db = db_test().await;
+        wire_catalog(&db).await;
+        let alice = compte(&db, "alice", false).await;
+        let mut registry = HostModules::new();
+        registry
+            .register(Arc::new(Temoignage {
+                name: "prometheus",
+                access: HostAccess::Authenticated,
+            }))
+            .expect("`prometheus` s'enregistre cote hote");
+        put_agent(&db, &alice, &agent("dev", AgentKind::Work)).await;
+        inserer_contexte(&db, alice.user_id, "moncontexte", &[], &[]).await;
+        let mut deps = deps_with(
+            db.clone(),
+            Arc::new(ScriptedProvider::new(Vec::new())),
+            SpyFactory::new(),
+        );
+        deps.host_modules = Arc::new(registry);
+        deps.upstream = Arc::new(UpstreamModules::default().with_prometheus(
+            query_client("https://prom.test.invalid", "token-test"),
+            HostAccess::Authenticated,
+        ));
+        let session = SessionId::new("s-amont-collision").expect("identifiant de session de test");
+        inserer_session(&deps, &alice, &session, "moncontexte", SessionKind::Work).await;
+
+        let refus = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect_err("le module d'hote du nom du module amont echoue ferme");
+        assert!(
+            matches!(&refus, LymailleError::InvalidDefinition(message)
+                if message == "host module name invalid or taken: prometheus"),
+            "l'echec est ferme, le module amont n'est pas remplace en silence : {refus:?}"
         );
     }
 }

@@ -92,8 +92,6 @@ impl UpstreamModules {
     ///
     /// Ordre d'enregistrement (contrat pour les consommateurs) : `Capabilities::compiled()`,
     /// puis `apply`, puis `resources` et les modules d'hôte.
-    #[allow(dead_code)]
-    // ./interactive/assemble.sdd et ../../workflow/subagent_step.sdd (étapes 3-4 de L1) : consommateurs de `apply` et `reserved_names` ; l'allow disparaît avec eux (précédent ./natives.sdd).
     #[cfg_attr(
         not(any(feature = "lymaille-prometheus", feature = "lymaille-loki")),
         allow(clippy::unused_self)
@@ -124,7 +122,6 @@ impl UpstreamModules {
         feature = "lymaille-loki",
         feature = "lymaille-feeds"
     )))]
-    #[allow(dead_code)] // Voir l'allow de `apply` : mêmes consommateurs, même disparition.
     #[allow(clippy::unused_self)] // ./upstream.sdd `Must` : cette variante n'existe que sans aucune des trois sous-features — la liste est vide, `self` n'a rien à lire.
     pub(crate) fn reserved_names(&self) -> Vec<&'static str> {
         // Sans aucune des trois sous-features, la liste réservée est vide (identité de la
@@ -140,7 +137,6 @@ impl UpstreamModules {
         feature = "lymaille-loki",
         feature = "lymaille-feeds"
     ))]
-    #[allow(dead_code)] // Voir l'allow de `apply` : mêmes consommateurs, même disparition.
     pub(crate) fn reserved_names(&self) -> Vec<&'static str> {
         let mut names: Vec<&'static str> = Vec::new();
         #[cfg(feature = "lymaille-feeds")]

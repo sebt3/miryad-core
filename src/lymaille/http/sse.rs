@@ -392,6 +392,7 @@ mod tests {
             assemble: AssembleDeps {
                 db,
                 host_modules: Arc::new(crate::lymaille::host_module::HostModules::new()),
+                upstream: Arc::default(),
                 readers: Arc::new(ResourceRegistry::new()),
                 secrets: Arc::new(FixedSecret("cle-fixe")),
                 hub,
