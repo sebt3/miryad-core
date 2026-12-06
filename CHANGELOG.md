@@ -87,6 +87,12 @@ exhaustifs.
 
 ### Ajouts
 
+- **`lymaille`, API Rust de la mémoire d'un utilisateur** (DSD `miryad-core/memoire-semantique` `OI-8`, `OI-10`) : `store::memory_scopes(db, &caller)`
+  énumère les portées (niveau, référence, nombre de `Memory`) que l'appelant porte, et `store::purge_subject_memories(db, subject)` supprime
+  toutes les `Memory` d'un sujet (tous niveaux ; idempotente ; retire aussi leurs colonnes d'embedding, portées par la même ligne). Lister,
+  lire et supprimer une portée reste `LymailleStores::new(db, subject).memories()` (`SeaMemoryStore`). **La crate ne monte aucune route, aucun
+  outil MCP ni module de script** : c'est l'hôte qui construit la surface (écran, export) et qui appelle la purge quand il supprime un compte.
+  Aucun accès à la mémoire d'autrui : un administrateur ne lit rien de plus que les autres.
 - **`lymaille`, modules amont `prometheus`, `loki` et `feeds`** (L1) : trois features hors `default`, `lymaille-prometheus`,
   `lymaille-loki` et `lymaille-feeds`, relais des modules de `vynil-core` 0.10.1 que `lymaille` expose sous feature. L'application fournit
   les clients au montage (`UpstreamModules::with_prometheus(client, HostAccess)`, `with_loki(client, HostAccess)`, `with_feeds_access(HostAccess)`) :

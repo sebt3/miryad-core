@@ -68,6 +68,7 @@ pub use catalog::{SeaAgentStore, SeaProfileStore, SeaProviderStore};
 pub use draft::SeaDraftStore;
 pub use events::{LoggedEvent, ReplayPage, SeaEventLog};
 pub use memory::SeaMemoryStore;
+pub use memory_user::{MemoryScopeCount, memory_scopes, purge_subject_memories};
 pub use purge::{PurgeReport, purge_sessions};
 pub use session::SeaSessionStore;
 pub use session_index::SeaSessionIndex;
@@ -772,5 +773,19 @@ mod tests {
                 .is_some(),
             "avec hôte, `contexts()` délègue à `resolve_context`"
         );
+    }
+
+    /// Amendement 2026-12-06 (API mémoire d'un utilisateur, DSD
+    /// `miryad-core/memoire-semantique` `OI-8`) : test de chemins plats du module `store` — les
+    /// trois noms ré-exportés à plat se nomment depuis `crate::lymaille::store::` sans nommer le
+    /// module `memory_user`. Compilation seule, forme des témoins du test
+    /// `chemins_plats_resolvent` de `../mod.rs` : témoins `Option<>` en paramètre, fonctions
+    /// référencées en valeur et `black_box`ées sans appel.
+    #[test]
+    fn les_chemins_plats_du_store_resolvent() {
+        fn witness(_: Option<crate::lymaille::store::MemoryScopeCount>) {}
+        witness(None);
+        std::hint::black_box(crate::lymaille::store::memory_scopes);
+        std::hint::black_box(crate::lymaille::store::purge_subject_memories);
     }
 }

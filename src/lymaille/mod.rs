@@ -39,6 +39,11 @@
 //! montage des routeurs (`conversations_router`, et le pont Matrix) est fait par l'application,
 //! jamais par ce module.
 //!
+//! Mémoire d'un utilisateur (amendement 2026-12-06, DSD `miryad-core/memoire-semantique` `OI-8`) :
+//! la crate n'offre que l'API Rust des `Memory` d'un utilisateur — énumération des portées
+//! (`store::memory_scopes`) et purge d'un sujet (`store::purge_subject_memories`) —, aucune route
+//! ni outil n'est monté pour elles.
+//!
 //! Hôte applicatif (amendement DEC-27/DEC-30) : l'application fournit un `SharedHost` (optionnel)
 //! à `LymailleStores::with_host`, à `SubagentDeps::host` et au gestionnaire de sessions
 //! (`ManagerDeps`) pour ses serveurs MCP et ses contextes `H_…`. L'export TypeScript des
@@ -148,7 +153,8 @@ pub mod upstream;
 // `interactive`, `mcp_access`, `store`), amendement DEC-27/DEC-30 (`host`, `interactive` par son
 // chemin `event::export_typescript`, `mcp_access`) et amendement 2026-11-11 DSD `scripts-hote`
 // (`host_module`, `script_runner`) et amendement 2026-12-06 DSD `lymaille` `DEC-34`
-// (`upstream`). `store` et `definitions` restent aussi
+// (`upstream`) et amendement 2026-12-06 API mémoire d'un utilisateur DSD
+// `miryad-core/memoire-semantique` `OI-8` (`store`). `store` et `definitions` restent aussi
 // atteignables par leur chemin : leurs entités et stores se nomment par sous-module (collisions
 // de noms).
 pub use error::LymailleError;
@@ -165,7 +171,10 @@ pub use mcp_access::{RoleBinding, SeaHostMcpAuth, SeaMcpAuth, resolve_role, serv
 pub use migration::migrations;
 pub use script_runner::{ScriptLimits, ScriptRunner};
 pub use secret::{EnvSecretResolver, SecretResolver};
-pub use store::{AuditWriter, LymailleStores, PurgeReport, purge_sessions};
+pub use store::{
+    AuditWriter, LymailleStores, MemoryScopeCount, PurgeReport, memory_scopes, purge_sessions,
+    purge_subject_memories,
+};
 pub use tls::install_crypto_provider;
 pub use turn_lock::{PgTurnLock, pg_turn_lock};
 pub use upstream::UpstreamModules;
@@ -184,7 +193,9 @@ mod tests {
     /// `mcp_access::{resolve_role, RoleBinding, SeaHostMcpAuth}` ; amendement 2026-11-11
     /// (DSD `scripts-hote`) : `host_module::{HostAccess, HostModule, HostFunction, HostCallError,
     /// HostModules, HostSelect}` et `script_runner::{ScriptRunner, ScriptLimits}` ; amendement
-    /// 2026-12-06 (DSD `lymaille` `DEC-34`) : `upstream::UpstreamModules` — chaque item résout
+    /// 2026-12-06 (DSD `lymaille` `DEC-34`) : `upstream::UpstreamModules` ; amendement
+    /// 2026-12-06 (API mémoire d'un utilisateur, DSD `miryad-core/memoire-semantique` `OI-8`) :
+    /// `store::{MemoryScopeCount, memory_scopes, purge_subject_memories}` — chaque item résout
     /// depuis `crate::lymaille::` sans nommer les sous-modules (sauf le chemin `event::export_typescript`
     /// promis tel quel par l'amendement). Compilation seule — témoins de type en position de
     /// paramètre, rien n'est instancié ni appelé (forme des témoins `Option<>` de
@@ -255,6 +266,9 @@ mod tests {
         }
         // Amendement 2026-12-06 (DSD `lymaille` `DEC-34`) : modules amont de `vynil-core`.
         fn witness_upstream(_: Option<crate::lymaille::UpstreamModules>) {}
+        // Amendement 2026-12-06 (API mémoire d'un utilisateur, DSD
+        // `miryad-core/memoire-semantique` `OI-8`) : énumération des portées et purge d'un sujet.
+        fn witness_memoire_utilisateur(_: Option<crate::lymaille::MemoryScopeCount>) {}
         witness(None, None, None, None, None, None);
         witness_lotte2(None, None, None, None, None, None);
         witness_hote(None, None, None, None, None, None);
@@ -263,6 +277,7 @@ mod tests {
         witness_script_runner(None, None);
         witness_turn_lock(None, None);
         witness_upstream(None);
+        witness_memoire_utilisateur(None);
         std::hint::black_box(crate::lymaille::migrations);
         std::hint::black_box(crate::lymaille::install_crypto_provider);
         std::hint::black_box(crate::lymaille::server_for::<sea_orm::DatabaseConnection>);
@@ -273,6 +288,8 @@ mod tests {
         std::hint::black_box(crate::lymaille::resolve_role);
         std::hint::black_box(crate::lymaille::interactive::event::export_typescript);
         std::hint::black_box(crate::lymaille::pg_turn_lock);
+        std::hint::black_box(crate::lymaille::memory_scopes);
+        std::hint::black_box(crate::lymaille::purge_subject_memories);
     }
 
     /// Scenario « la feature implique db » : sous `--no-default-features --features lymaille`,
