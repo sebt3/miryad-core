@@ -8,8 +8,8 @@ use std::fmt;
 use std::sync::{Arc, Mutex};
 
 use ::lymaille::{
-    DelegationError, EventHub, InferenceLimiter, RunRecord, RunRegistry, SessionState, SubagentLauncher,
-    TimerSource, Timestamp, UserInbox, WatcherSet,
+    DelegationError, DelegationResult, EventHub, InferenceLimiter, RunRecord, RunRegistry, SessionState,
+    SubagentLauncher, TimerSource, Timestamp, UserInbox, WatcherSet,
 };
 
 use crate::lymaille::driver::guard::{AutoTurn, AutoTurnGuard};
@@ -48,8 +48,10 @@ pub(crate) struct DriverValues {
     pub(crate) watchers: Vec<serde_json::Value>,
     /// La forme persistée des minuteurs (`TimerSource::to_values`).
     pub(crate) timers: Vec<serde_json::Value>,
-    /// Les handles des runs en cours, sérialisés (`RunRegistry::records`).
-    pub(crate) run_handles: Vec<serde_json::Value>,
+    /// Les handles des runs en cours, sérialisés (`RunRegistry::records`) ; `None` quand le
+    /// registre est illisible : jamais une liste vide, qui ferait écrire à `./store.sdd` un état
+    /// sans handle et perdrait les runs en cours.
+    pub(crate) run_handles: Option<Vec<serde_json::Value>>,
 }
 
 impl fmt::Debug for DriverValues {
@@ -57,7 +59,7 @@ impl fmt::Debug for DriverValues {
         f.debug_struct("DriverValues")
             .field("watcher_count", &self.watchers.len())
             .field("timer_count", &self.timers.len())
-            .field("run_handle_count", &self.run_handles.len())
+            .field("run_handle_count", &self.run_handles.as_ref().map_or(0, Vec::len))
             .finish()
     }
 }
@@ -190,7 +192,9 @@ impl<L: SubagentLauncher> DelegationDriver<L> {
     }
 
     /// Les valeurs à persister avec la session : les trois collections courantes. Deux appels
-    /// consécutifs sans changement rendent des valeurs égales.
+    /// consécutifs sans changement rendent des valeurs égales. Les `run_handles` valent `None`
+    /// quand le registre est illisible : `./store.sdd` laisse alors les handles de l'état
+    /// intacts, jamais une liste vide n'est écrite.
     #[must_use]
     pub(crate) fn values(&self) -> DriverValues {
         DriverValues {
@@ -200,22 +204,10 @@ impl<L: SubagentLauncher> DelegationDriver<L> {
         }
     }
 
-    /// Les handles des runs en cours, sérialisés en JSON.
-    fn run_handles(&self) -> Vec<serde_json::Value> {
-        let mut run_handles = Vec::new();
-        match self.deps.registry.records() {
-            Ok(records) => {
-                for record in records {
-                    // La sérialisation d'un RunRecord ne peut pas échouer : ses champs sont des
-                    // textes et des identifiants.
-                    run_handles.push(serde_json::to_value(&record).unwrap_or_default());
-                }
-            }
-            Err(_error) => {
-                tracing::warn!("lymaille driver: run records unreadable, persisted without them");
-            }
-        }
-        run_handles
+    /// Les handles des runs en cours, sérialisés en JSON ; `None` quand le registre est
+    /// illisible (verrou empoisonné), avec une trace `warn` à message fixe.
+    fn run_handles(&self) -> Option<Vec<serde_json::Value>> {
+        handles_of(self.deps.registry.records())
     }
 
     /// Restaure les collections de délégation depuis l'état relu par `restore_session`, **tout ou
@@ -339,6 +331,27 @@ fn map_restore_error(error: &DelegationError) -> LymailleError {
     }
 }
 
+/// Les handles de runs à persister : `Some` de leur forme JSON quand le registre se lit, `None`
+/// quand il est illisible (verrou empoisonné), avec une trace `warn` à message fixe. Un registre
+/// illisible ne devient jamais une liste vide : les handles de l'état restent intacts à la
+/// sauvegarde (`./store.sdd`). Fonction pure, appelée avec le résultat de `RunRegistry::records`.
+fn handles_of(records: DelegationResult<Vec<RunRecord>>) -> Option<Vec<serde_json::Value>> {
+    match records {
+        // La sérialisation d'un `RunRecord` ne peut pas échouer : ses champs sont des textes et
+        // des identifiants.
+        Ok(records) => Some(
+            records
+                .iter()
+                .map(|record| serde_json::to_value(record).unwrap_or_default())
+                .collect(),
+        ),
+        Err(_error) => {
+            tracing::warn!("lymaille driver: run records unreadable, run handles left untouched");
+            None
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeMap, VecDeque};
@@ -364,7 +377,7 @@ mod tests {
     use crate::lymaille::driver::pump::{McpPump, NotificationSource};
     use crate::lymaille::error::LymailleError;
 
-    use super::{DelegationDriver, DriverDeps};
+    use super::{DelegationDriver, DriverDeps, DriverValues};
 
     /// Instant de référence des scénarios (millisecondes depuis l'époque).
     const T0: u64 = 1_000_000;
@@ -606,8 +619,12 @@ mod tests {
             !values.timers.is_empty(),
             "le minuteur est porté par les valeurs persistées"
         );
+        let handles = values
+            .run_handles
+            .as_ref()
+            .expect("le registre est lisible : les handles sont portés");
         assert!(
-            !values.run_handles.is_empty(),
+            !handles.is_empty(),
             "le run en cours est porté par les valeurs persistées"
         );
 
@@ -615,6 +632,52 @@ mod tests {
         assert_eq!(
             values, again,
             "deux appels consécutifs sans changement rendent des valeurs égales"
+        );
+    }
+
+    // Case « values() sur un registre illisible » (ajoutée le 2026-12-06, DSD `FR-4`) : le
+    // `Debug` des valeurs persistées compte un registre illisible (`None`) à zéro, jamais son
+    // contenu.
+    #[test]
+    fn the_debug_of_driver_values_counts_an_unreadable_registry_to_zero() {
+        let values = DriverValues {
+            watchers: vec![],
+            timers: vec![],
+            run_handles: None,
+        };
+        let debug = format!("{values:?}");
+        assert!(
+            debug.contains("run_handle_count: 0"),
+            "un registre illisible compte à zéro : {debug}"
+        );
+    }
+
+    // Scenario: values() sur un registre illisible (case ajoutée le 2026-12-06, DSD `FR-4`) :
+    // `run_handles` vaut `None` quand `RunRegistry::records()` échoue (verrou empoisonné) —
+    // jamais une liste vide qui ferait écrire à ./store.sdd un état sans handle. Le verrou du
+    // registre est privé à `lymaille` et jamais tenu pendant du code hôte : l'échec ne se provoque
+    // pas depuis ici ; la décision est donc une fonction pure, `handles_of`, appelée avec le
+    // résultat de `records()` et testée directement avec une erreur.
+    #[test]
+    fn values_on_an_unreadable_registry_reports_none() {
+        // Le registre illisible : `None`, jamais une liste vide.
+        assert_eq!(
+            super::handles_of(Err(DelegationError::Poisoned)),
+            None,
+            "un registre illisible rend None"
+        );
+        // Un registre lisible sans run : `Some(vide)` — la distinction qu'exploite ./store.sdd.
+        assert_eq!(
+            super::handles_of(Ok(Vec::new())),
+            Some(Vec::new()),
+            "un registre lisible sans run rend Some(vide)"
+        );
+        // Et le pilote lui-même rend `Some` quand son registre se lit.
+        let driver = build_driver(deps());
+        assert_eq!(
+            driver.values().run_handles,
+            Some(Vec::new()),
+            "un pilote au registre lisible rend Some(vide)"
         );
     }
 
@@ -1000,9 +1063,12 @@ mod tests {
             .start("worker", "tâche de test", &CancelHandle::new())
             .expect("le run démarre");
         let values = source.values();
+        let handles = values
+            .run_handles
+            .as_ref()
+            .expect("le registre est lisible : les handles sont portés");
         let record: RunRecord = serde_json::from_value(
-            values
-                .run_handles
+            handles
                 .first()
                 .expect("le run en cours est porté par les valeurs persistées")
                 .clone(),
@@ -1012,7 +1078,12 @@ mod tests {
         let mut state = state();
         state.set_watchers(values.watchers.clone());
         state.set_timers(values.timers.clone());
-        state.set_run_handles(values.run_handles.clone());
+        state.set_run_handles(
+            values
+                .run_handles
+                .clone()
+                .expect("le registre est lisible : les handles sont portés"),
+        );
 
         // La cible : un pilote neuf, dont le registre enregistre ses événements de run.
         let target_sink = Arc::new(RecordingSink::new());
@@ -1135,9 +1206,10 @@ mod tests {
             1,
             "les minuteurs sont inchangés : t1 seul"
         );
-        assert!(
-            driver.values().run_handles.is_empty(),
-            "les runs sont inchangés : aucun"
+        assert_eq!(
+            driver.values().run_handles,
+            Some(Vec::new()),
+            "les runs sont inchangés : aucun, le registre reste lisible"
         );
     }
 
@@ -1274,7 +1346,12 @@ mod tests {
         let mut state = state();
         state.set_watchers(values.watchers.clone());
         state.set_timers(values.timers.clone());
-        state.set_run_handles(values.run_handles.clone());
+        state.set_run_handles(
+            values
+                .run_handles
+                .clone()
+                .expect("le registre est lisible : les handles sont portés"),
+        );
 
         let sink = Arc::new(RecordingSink::new());
         let target = build_driver(deps_on(as_sink(&sink)));
