@@ -319,8 +319,7 @@ mod tests {
         );
     }
 
-    /// Scenario « feeds est `AdminOnly` par défaut et reste réglable » (feature `lymaille-feeds` —
-    /// la dépendance amont ne compile pas encore : test écrit, exécution ajournée).
+    /// Scenario « feeds est `AdminOnly` par défaut et reste réglable » (feature `lymaille-feeds`).
     #[cfg(feature = "lymaille-feeds")]
     #[test]
     fn feeds_admin_only_par_defaut_et_reglable() {
@@ -392,8 +391,7 @@ mod tests {
         );
     }
 
-    /// Scenario « la liste réservée est triée et sans doublon » (les trois sous-features
-    /// compilées — `lymaille-feeds` ne compile pas encore : test écrit, exécution ajournée).
+    /// Scenario « la liste réservée est triée et sans doublon » (les trois sous-features compilées).
     #[cfg(all(
         feature = "lymaille-prometheus",
         feature = "lymaille-loki",
