@@ -1,0 +1,97 @@
+Spec: memory_user — l'API Rust des Memory d'un utilisateur (énumération de ses portées, purge d'un sujet)
+
+Purpose:
+  Livrer ce qu'un **hôte** a besoin d'appeler pour offrir à ses utilisateurs une surface sur leur propre mémoire, et pour retirer les données d'un compte qu'il supprime (DSD `miryad-core/memoire-semantique`, `OI-8`, `OI-10`, `DEC-5`). La crate ne monte **aucune route, aucun outil ni module de script** :
+    elle offre l'API Rust, l'hôte construit la surface (REST, écran, export). Lister, lire et supprimer les `Memory` d'**une portée** existe déjà et ne se réécrit pas : c'est `SeaMemoryStore` (./memory.sdd), obtenu par `LymailleStores::new(db, subject).memories()`, qui ne lit ni n'écrit
+    que les lignes de son `subject` (`DEC-7`) ; la portée utilisateur d'un sujet est `MemoryScope::user(subject)`, celle d'une session `MemoryScope::session(&session_id)`. Ce fichier ajoute les deux opérations qu'aucun store par portée ne peut porter : **énumérer** les portées qui portent des
+    `Memory` pour un appelant, et **purger toutes** les `Memory` d'un sujet. Ne couvre pas la lecture ni l'effacement de la mémoire d'**autrui** : un administrateur n'a aucun accès (la mémoire reste privée, admin compris, `OI-10`). Fichier neuf, conception.
+
+Owns:
+  ./memory_user.rs
+
+References:
+  /dsd/miryad-core/memoire-semantique.md — `OI-8`, `OI-10`, `FR-1`, `FR-7`, `DEC-2`, `DEC-5`, `AC-7`, `AC-9`
+  ./memory.sdd — @SeaMemoryStore, la table `miryad_lymaille_memories` et sa clé (`subject`, `level`, `reference`, `memory_id`) ; ./purge.sdd — précédent de requête de suppression par `sea_query` et du rapport en nombre de lignes ; ./mod.sdd — règles communes (erreurs, texte de base expurgé)
+  ../identity.sdd — @CallerPrincipal (`subject`) ; ../error.sdd — @LymailleError (`Store`, `MRD-LYMAILLE-009`, `InvalidDefinition`, `MRD-LYMAILLE-004`)
+
+Exposes:
+  `MemoryScopeCount` — `pub struct { pub level: String, pub reference: String, pub count: u64 }` ; `Debug`, `Clone`, `PartialEq`, `Eq`. `level` est le texte canonique de `MemoryLevel` (`as_str()`, `user` ou `session`), `reference` celle de la portée (le `subject` pour `user`, l'identifiant de session pour `session`).
+  `memory_scopes(db: &DatabaseConnection, caller: &CallerPrincipal) -> Result<Vec<MemoryScopeCount>, LymailleError>` — `async`.
+  `purge_subject_memories(db: &DatabaseConnection, subject: &str) -> Result<u64, LymailleError>` — `async` ; rend le nombre de lignes supprimées.
+
+Accepts:
+  `memory_scopes` : tout `CallerPrincipal` déjà résolu par `Identity::resolve` ; seul `caller.subject` est lu (`is_admin` n'ouvre rien).
+  `purge_subject_memories` : tout `subject` non vide, y compris celui d'un compte qui n'existe plus.
+
+Returns:
+  `memory_scopes` : une entrée par couple (`level`, `reference`) qui porte au moins une `Memory` du `subject` de l'appelant, **triées** par `level` puis `reference` croissants ; liste vide quand il n'en porte aucune.
+  `purge_subject_memories` : le nombre de lignes supprimées ; `0` quand le sujet n'en portait aucune.
+
+Raises:
+  `LymailleError::Store` (`MRD-LYMAILLE-009`) : toute panne de la base, texte expurgé (règle 5 de ./mod.sdd).
+  `LymailleError::InvalidDefinition` (`MRD-LYMAILLE-004`) : `purge_subject_memories` appelée avec un `subject` vide (jamais une suppression sans condition de sujet).
+
+Must:
+  `memory_scopes` : une seule requête de dénombrement sur `miryad_lymaille_memories`, filtrée par `subject = caller.subject`, groupée par (`level`, `reference`), qui rend `COUNT(*)` ; elle ne lit ni le contenu des `Memory` ni aucune autre table. Les deux niveaux écrits par la crate (`user`, `session`) sont rendus tels quels ; un niveau stocké inconnu l'est aussi, sans erreur (le texte canonique n'est pas reconverti).
+  `purge_subject_memories` : une seule requête de suppression `DELETE FROM miryad_lymaille_memories WHERE subject = <subject>` (tous niveaux, toutes références) ; elle supprime donc aussi les colonnes d'embedding portées par la ligne (`DEC-3` d'`embedding`), sans autre étape. **Idempotente** : un second appel immédiat rend `0`. Sans transaction englobante (une seule requête). Ne touche ni aux sessions, ni à leur index, ni à `miryad_users`, ni aux événements du journal.
+  Trace `tracing::info!` à la fin d'une purge : le **nombre** de lignes supprimées seulement.
+  Compiler sous `#[cfg(feature = "lymaille")]`.
+
+Must not:
+  Lire ou supprimer une ligne d'un autre `subject` que celui de l'appelant (`memory_scopes`) ou que celui donné (`purge_subject_memories`). Donner un accès particulier à un administrateur (`caller.is_admin` n'est jamais lue). Journaliser ou rendre dans une erreur le `subject`, une `reference`, un identifiant de `Memory` ou un contenu.
+  Se faire appeler par une route, un outil MCP, un module Rhai ou une session : la purge d'un sujet est une opération de l'**hôte** sur ses propres comptes (la crate ne supprime jamais de compte, `OI-10`), l'énumération est celle d'un appelant sur lui-même ; aucune des deux n'est exposée par la crate.
+  Supprimer des sessions, des toolsets ou toute autre donnée du sujet : le retrait complet d'un compte reste à l'hôte.
+
+Depends on:
+  ./memory.rs (nom de la table, `db_text`), ../identity.rs, ../error.rs, @sea_orm (`sea_query`), @tracing.
+
+Tasks:
+  [ ] Tests d'abord (un par `Scenario`, base de test du store comme ./memory.sdd : `crate::lymaille::store::test_support::test_db`), puis ./memory_user.rs. La déclaration du module et les ré-exports de ./mod.rs sont la tâche d'amendement de ./mod.sdd (même lot, après ce fichier) ; pour que les tests tournent, ./mod.rs reçoit d'abord `pub mod memory_user;` seul.
+
+Done when:
+  Les `Scenario` sont verts sous `lymaille` et sur `--all-features` ; clippy `-D warnings` vert sur les profils touchés ; la spec est relue et approuvée avant ./memory_user.rs.
+
+Scenario: les portées d'un appelant sont dénombrées, triées, sans celles d'un autre
+  Given alice avec trois `Memory` de niveau `user` (référence `alice`) et deux de la session `s2` et une de la session `s1`, et bob avec une `Memory` de niveau `user`
+  When `memory_scopes` est appelée pour alice
+  Then `[ {session, s1, 1}, {session, s2, 2}, {user, alice, 3} ]` dans cet ordre exact, et rien de bob
+
+Scenario: un appelant sans Memory n'a aucune portée
+  Given alice sans aucune `Memory`
+  When `memory_scopes` est appelée pour alice
+  Then la liste est vide
+
+Scenario: l'administrateur ne voit pas la mémoire d'autrui
+  Given alice avec des `Memory` et un `CallerPrincipal` d'administrateur (`is_admin` vrai) pour bob
+  When `memory_scopes` est appelée pour cet administrateur
+  Then seules les portées de bob sont rendues (aucune d'alice)
+
+Scenario: purger un sujet retire tous ses niveaux et seulement les siens
+  Given alice avec deux `Memory` de niveau `user` et deux de niveau `session`, et bob avec une `Memory` de chaque niveau
+  When `purge_subject_memories` est appelée pour `alice`
+  Then elle rend `4`, `memory_scopes` d'alice est vide, et les deux `Memory` de bob sont intactes
+
+Scenario: la purge est idempotente
+  Given alice purgée une première fois
+  When `purge_subject_memories` est appelée de nouveau pour `alice`
+  Then elle rend `0`
+
+Scenario: la purge d'un sujet inconnu ne fait rien
+  Given une base sans `Memory` pour `fantome`
+  When `purge_subject_memories` est appelée pour `fantome`
+  Then elle rend `0` et la base est inchangée
+
+Scenario: un sujet vide est refusé avant toute requête
+  Given une base quelconque
+  When `purge_subject_memories` est appelée avec `""`
+  Then `LymailleError::InvalidDefinition` (`MRD-LYMAILLE-004`) et aucune ligne supprimée
+
+Scenario: la purge laisse les sessions et leur index
+  Given alice avec une session et sa `Memory` de session
+  When `purge_subject_memories` est appelée pour `alice`
+  Then la `Memory` de session est supprimée et la session de `miryad_lymaille_sessions` est toujours là
+
+Scenario: une panne de base est une erreur de store sans contenu
+  Given une base dont la requête échoue
+  When `memory_scopes` puis `purge_subject_memories` sont appelées
+  Then `LymailleError::Store` (`MRD-LYMAILLE-009`) dont le texte ne contient ni le sujet, ni une référence, ni un identifiant de `Memory`
