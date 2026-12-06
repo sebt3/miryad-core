@@ -75,7 +75,7 @@ Exposes:
     `db_text` (`pub(crate)`), les huit types de store ré-exportés, et le module `publish` (`Provenance`, `PublishOutcome`, `SkipReason`, `ensure_*`, par leur chemin de module).
 
 Tasks:
-  [ ] Amendement 2026-12-06 (API mémoire d'un utilisateur, DSD `miryad-core/memoire-semantique` `OI-8`) : déclarer `pub mod memory_user;` et ré-exporter à plat `memory_user::{MemoryScopeCount, memory_scopes, purge_subject_memories}` (à côté de `purge::{PurgeReport, purge_sessions}`) ; étendre le test de chemins plats du store, rouge d'abord. Après ./memory_user.sdd ; périmètre : ./mod.rs seul.
+  [ ] Amendement 2026-12-06 (API mémoire d'un utilisateur, DSD `miryad-core/memoire-semantique` `OI-8`) : déclarer `pub mod memory_user;` et ré-exporter à plat `memory_user::{MemoryScopeCount, memory_scopes, purge_subject_memories}` (à côté de `purge::{PurgeReport, purge_sessions}`) ; ajouter au `mod tests` de ./mod.rs un test de chemins plats pour ces trois noms (il n'en existe pas encore pour les exports du store, ils se nomment aujourd'hui par `crate::lymaille::store::…` dans les tests de leurs fichiers), compilation seule, rouge d'abord. Après ./memory_user.sdd ; périmètre : ./mod.rs seul.
   [x] Amendement DEC-27 (2026-11-03) : `with_host`, champ `host` propagé aux stores de contextes, règles 3 et 4 pour `Host` ; tests d'abord, puis ./mod.rs en dernier. Après ../host.rs et ../identity.rs.
   [x] Amendement lot 2 : accesseurs `drafts` et `session_index`, déclaration des enfants du lot 2, tests de chemins plats d'abord, puis ./mod.rs en dernier.
   [x] Tests d'abord (SQLite mémoire : cloisonnement et règles 1 à 6 sur un store de test), puis ./mod.rs en dernier du
