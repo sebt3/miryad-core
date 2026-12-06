@@ -40,6 +40,7 @@ pub mod catalog;
 pub mod draft;
 pub mod events;
 pub mod memory;
+pub mod memory_user;
 pub mod publish;
 pub mod purge;
 pub mod session;
