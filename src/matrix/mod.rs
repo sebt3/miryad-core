@@ -25,6 +25,8 @@ pub mod client;
 pub mod config;
 mod device_code;
 pub mod error;
+#[cfg(all(feature = "matrix", feature = "events"))]
+pub mod events;
 // allow: `session::clear` n'a pas encore d'appelant de production (src/matrix/session.sdd) ; à retirer à son arrivée.
 #[allow(dead_code)]
 mod session;
