@@ -559,6 +559,175 @@ impl SubagentStep {
             api_key,
         })
     }
+
+    /// Étapes 3 à 11, partagées par `run` (step de workflow) et `run_delegated` (délégation de
+    /// session) — extraction de l'amendement 2026-12-06 (case 1/4) : résolution du principal, de la
+    /// définition et du profil, assemblage du moteur, session (reprise ou neuve), runner, run batch.
+    /// Rend l'`SubagentOutcome` **brut** de `run_batch` : `run` le convertit en sortie de step
+    /// ([`outcome_to_result`]), `run_delegated` le rend tel quel (case 2/4 — le registre lit l'issue
+    /// dans le collecteur de la requête). C'est la forme la plus simple qui serve les deux appelants.
+    async fn run_agent(&self, req: AgentRun) -> Result<SubagentOutcome, StepError> {
+        let AgentRun {
+            agent,
+            subject,
+            trigger,
+            task,
+            session_id,
+            scope,
+            context_source,
+            token,
+            cancel,
+            max_turns,
+            max_secs,
+            collector,
+        } = req;
+
+        // ── 3 à 6. principal, définition, profil, provider, secret, client ──
+        let resolved = self.resolve(&agent, &subject).await?;
+        let schema = resolved
+            .definition
+            .output_schema()
+            .cloned()
+            .ok_or_else(|| permanent("sub-agent has no output schema"))?;
+        let clock: Arc<dyn ::lymaille::Clock> = Arc::new(SystemClock::new());
+        let sink: Arc<dyn EventSink> = Arc::new(NullSink::new());
+
+        // ── 7. contexte (lié ou donné), toolsets sélectionnés, capacités et rôles MCP → moteur ──
+        // Le scope d'idempotence du run : les clés fournies par l'appelant (amendement lot 2,
+        // DSD `DEC-21`) — un rejeu rejourne les écritures sous les mêmes clés du journal.
+        let host = ModuleHost {
+            step: self,
+            stores: &resolved.stores,
+            trigger: &trigger,
+            session_id: &session_id,
+            scope: &scope,
+            sink: &sink,
+            clock: &clock,
+        };
+        let request = RunRequest {
+            context_source: &context_source,
+            schema: &schema,
+            api_key: resolved.api_key.as_ref(),
+            token: token.as_ref(),
+            collector,
+        };
+        let prepared = prepare_run(self, &resolved, &host, &request).await?;
+        let parts = prepared.parts;
+
+        // ── 8. session : reprise si elle existe (avis de provenance transmis), sinon état neuf `Sub` ──
+        let session_store = resolved.stores.sessions();
+        let (state, pad, notices) = restore_or_new(
+            &session_store,
+            &session_id,
+            &parts.engine,
+            &resolved.definition,
+            &parts.toolset_versions,
+            &clock,
+        )
+        .await?;
+
+        // ── 9. moteur du principal, prompt rendu et outil `skill` construits sur l'état connu ──
+        let prompt = prompt_du_step(&resolved, &parts.contexte, &parts.skills, state.created_at())?;
+        let skill = skill_tool_du_step(
+            parts.skills,
+            resolved.api_key.as_ref(),
+            resolved.definition.id(),
+            state.created_at(),
+            &ScratchpadLimits::new(),
+            #[cfg(feature = "embedding")]
+            self.deps.embedding.as_ref(),
+        )?;
+        let mut runner = build_runner(RunnerParts {
+            resolved: &resolved,
+            session_store,
+            state,
+            pad,
+            sink: &sink,
+            clock: &clock,
+            render_cap_chars: parts.render_cap_chars,
+            skill,
+            prompt,
+        })?;
+
+        // ── 10. plafond max_secs + run batch ──
+        // Les avis de provenance d'une reprise (DSD OI-8) et les noms hors liste de la
+        // restriction (`Selection::ignored()`, DEC-16) ouvrent le premier message de la tâche.
+        let mut notices = notices;
+        notices.extend(prepared.avis);
+        let task = if notices.is_empty() {
+            task
+        } else {
+            format!("{}\n\n{}", notices.join("\n"), task)
+        };
+        let timer = {
+            let cancel = cancel.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(max_secs)).await;
+                cancel.cancel();
+            })
+        };
+        let outcome = run_batch(&mut runner, &task, &parts.collector, &cancel, max_turns).await;
+        timer.abort();
+
+        // ── 11. issue brute — aucune session n'est supprimée (rétention : DSD OI-7) ──
+        match outcome {
+            Ok(outcome) => Ok(outcome),
+            Err(error) => Err(permanent(format!("agent run failed: {error}"))),
+        }
+    }
+
+    /// Run délégué d'un sous-agent depuis une session interactive (amendement 2026-12-06, case
+    /// 2/4, DSD `miryad-core/delegation-sessions` `FR-1`, `FR-2`) : le même moteur que le step de
+    /// workflow ([`SubagentStep::run_agent`]), mais le contexte de toolsets est celui que la requête
+    /// donne (`ContextSource::Given`), le collecteur est celui de la requête (branché au lieu d'en
+    /// construire un depuis le schéma), et l'issue de `run_batch` est rendue **telle quelle** — le
+    /// `Valid`/échec n'est pas converti en sortie de step (le registre lit l'issue dans le
+    /// collecteur de la requête). Aucun jeton, sujet, nom de sous-agent ni tâche dans une erreur ni
+    /// une trace.
+    ///
+    /// # Errors
+    ///
+    /// [`StepError`] quand le sous-agent n'a pas pu être assemblé ou mené — son message ne porte ni
+    /// le jeton, ni le sujet, ni le nom du sous-agent, ni la tâche.
+    // Allow provisoire : aucun consommateur dans la crate tant que le lanceur de session
+    // (`./../lymaille/driver/launcher.sdd`) n'est pas écrit — amendement 2026-12-06 de
+    // `./subagent_step.sdd`, cases 2/4 à 4/4. À retirer quand le lanceur branche `run_delegated`.
+    #[allow(dead_code)]
+    pub(crate) async fn run_delegated(&self, req: DelegatedRun) -> Result<SubagentOutcome, StepError> {
+        let DelegatedRun {
+            agent,
+            task,
+            subject,
+            session_id,
+            parent,
+            context,
+            token,
+            cancel,
+            collector,
+        } = req;
+        let scope = WriteScope {
+            // Clés d'idempotence du journal d'écritures d'un run délégué (arbitré le 2026-12-06,
+            // `./subagent_step.sdd` case 2/4) : la session parente en `run_key`, l'identifiant de
+            // la session du run en `step_key` — stable à la reprise.
+            run_key: parent.as_str().to_owned(),
+            step_key: session_id.as_str().to_owned(),
+        };
+        self.run_agent(AgentRun {
+            agent,
+            subject: subject.clone(),
+            trigger: subject,
+            task,
+            session_id,
+            scope,
+            context_source: ContextSource::Given(context),
+            token,
+            cancel,
+            max_turns: DEFAULT_BATCH_MAX_TURNS,
+            max_secs: DEFAULT_MAX_SECS,
+            collector: Some(collector),
+        })
+        .await
+    }
 }
 
 /// Contexte des constructions d'étape 7 : les objets déjà disponibles, rien de plus — un module
@@ -687,25 +856,58 @@ fn mcp_redactor(api_key: Option<&Zeroizing<String>>) -> ::lymaille::Redactor {
     redactor
 }
 
-/// Fin de l'étape 7 (DSD `DEC-27`, `DEC-20`, amendement DEC-32) : chaque rôle MCP du contexte lié
-/// (`SUBAGENT_CONTEXT_TYPE`, relu sous le sujet du déclencheur) est **monté** en client par `mount_role`
-/// (`./mcp_mount.sdd`), `interactive_token = None`, sous le principal du déclencheur. Les modules
-/// bruts obtenus rejoignent le registre `Capabilities` du run (ils ne sont jamais présentés au
-/// LLM : seuls les toolsets qui les déclarent les atteignent). Tout échec (refus, panne de
-/// l'hôte, `forward`, nom invalide) est fatal et précède le premier tour, sans avis ni repli. Le
-/// `Grant` de l'hôte n'est ni persisté ni tracé ; aucun texte de l'hôte ne remonte dans l'erreur.
+/// Message fixe de l'absence de session interactive pour l'auth `forward` (`build_auth`,
+/// `../lymaille/mcp_access.rs` — constante privée là-bas, appariée ici comme `SKILL_NAME_RESERVED`) :
+/// un rôle `forward` sans jeton échoue avec ce message exact.
+const FORWARD_NEEDS_SESSION: &str = "forward auth needs an interactive session";
+
+/// Politique d'un rôle MCP `forward` sans jeton (case 3/4, DSD `DEC-5` (e)) : un step de workflow
+/// (`ContextSource::SubagentType`) reste fatal comme avant ([`ForwardPolicy::Fatal`]) ; un run
+/// délégué (`ContextSource::Given`) retire le rôle d'une trace sans contenu
+/// ([`ForwardPolicy::Drop`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ForwardPolicy {
+    /// `ContextSource::SubagentType` : un `forward` sans jeton est un `StepError` non retryable.
+    Fatal,
+    /// `ContextSource::Given` : un `forward` sans jeton retire le rôle, d'une trace sans contenu.
+    Drop,
+}
+
+/// La trace d'un rôle `forward` retiré faute de jeton (case 3/4 (c), DSD `DEC-5` (e)) : un message
+/// **fixe**, sans champ — jamais le rôle, le serveur, le sujet ni la tâche. Fonction à part pour
+/// que le test en prouve le contenu sans passer par `run_delegated`.
+fn warn_role_dropped() {
+    tracing::warn!("mcp role dropped: forward auth has no token");
+}
+
+/// L'erreur est exactement l'absence de session interactive pour l'auth `forward` (`build_auth`) :
+/// seul cas où un run délégué retire un rôle au lieu d'échouer (case 3/4 (c)).
+fn is_forward_without_token(error: &LymailleError) -> bool {
+    matches!(error, LymailleError::Forbidden(message) if message == FORWARD_NEEDS_SESSION)
+}
+
+/// Fin de l'étape 7 (DSD `DEC-27`, `DEC-20`, amendement DEC-32, case 3/4) : chaque rôle MCP du
+/// contexte (lié `SUBAGENT_CONTEXT_TYPE` pour un step de workflow, **donné** par la requête pour un
+/// run délégué) est **monté** en client par `mount_role` (`./mcp_mount.sdd`), sous le principal du
+/// déclencheur, avec le jeton interactif de la requête (`token`, `None` pour un step de workflow).
+/// Les modules bruts obtenus rejoignent le registre `Capabilities` du run (ils ne sont jamais
+/// présentés au LLM : seuls les toolsets qui les déclarent les atteignent). Un rôle `forward` sans
+/// jeton donné ni fourni par l'hôte suit [`ForwardPolicy`] : retiré d'une trace sans contenu en run
+/// délégué (`Drop`), fatal en step de workflow (`Fatal`). Tout autre échec (refus, panne de l'hôte,
+/// nom invalide) est fatal et précède le premier tour, sans avis ni repli. Le `Grant` de l'hôte n'est
+/// ni persisté ni tracé ; aucun texte de l'hôte ne remonte dans l'erreur.
 async fn mount_context_roles(
-    step: &SubagentStep,
+    host: &ModuleHost<'_>,
     resolved: &Resolved,
     context: Option<&ToolsetContext>,
-    session_id: &SessionId,
-    sink: &Arc<dyn EventSink>,
-    clock: &Arc<dyn ::lymaille::Clock>,
+    interactive_token: Option<&Zeroizing<String>>,
+    policy: ForwardPolicy,
     taken: &[&str],
 ) -> Result<Vec<(String, rhai::Module)>, StepError> {
     let Some(context) = context else {
         return Ok(Vec::new());
     };
+    let step = host.step;
     let deps = MountDeps {
         db: &step.deps.db,
         secrets: &step.deps.secrets,
@@ -717,23 +919,35 @@ async fn mount_context_roles(
     for (role, server) in context_roles(context) {
         let env = McpEnv::new(
             Arc::clone(&redactor),
-            Arc::clone(sink),
-            Arc::clone(clock),
-            session_id.clone(),
+            Arc::clone(host.sink),
+            Arc::clone(host.clock),
+            host.session_id.clone(),
             McpRetryPolicy::default(),
         );
-        let module = mount_role(
+        let module = match mount_role(
             &deps,
             &resolved.caller,
             SUBAGENT_CONTEXT_TYPE,
             &role,
             Some(&server),
-            None,
+            interactive_token,
             taken,
             env,
         )
         .await
-        .map_err(|error| mount_failure(&error))?;
+        {
+            Ok(module) => module,
+            Err(error) => {
+                // Case 3/4 (c), DSD `DEC-5` (e) : un run délégué (`Drop`) retire un rôle `forward`
+                // sans jeton d'une trace sans contenu ; un step de workflow (`Fatal`) échoue comme
+                // avant. Tout autre échec de montage reste fatal sur les deux surfaces.
+                if policy == ForwardPolicy::Drop && is_forward_without_token(&error) {
+                    warn_role_dropped();
+                    continue;
+                }
+                return Err(mount_failure(&error));
+            }
+        };
         mounted.push((role, module));
     }
     Ok(mounted)
@@ -827,8 +1041,7 @@ fn assemble_and_engine(
     toolsets: &[Toolset],
     capabilities: &Capabilities,
     context: Option<&ToolsetContext>,
-    schema: &Value,
-    api_key: Option<&Zeroizing<String>>,
+    request: &RunRequest<'_>,
 ) -> Result<EngineParts, StepError> {
     // Un nom de dépendance absent du registre → échec non retryable nommant le module, avant
     // l'assemblage (`Must` étape 7, amendement DEC-32) — jamais le repli « toolset monté à
@@ -864,10 +1077,16 @@ fn assemble_and_engine(
     }
     // Les skills des seuls toolsets présentés, lus avant que la présentation ne parte au moteur.
     let skills = SessionSkills::collect(toolsets, assembled.presentation(), resolved_context.clone());
-    let collector = Arc::new(
-        ResultCollector::new(definition.id(), schema, DEFAULT_CORRECTIONS)
-            .map_err(|error| permanent(format!("agent run failed: {error}")))?,
-    );
+    // Le collecteur des valeurs soumises : celui de la requête de délégation quand il est donné
+    // (amendement 2026-12-06, case 2/4 — `run_delegated` branche le collecteur de la requête au
+    // lieu d'en construire un depuis le schéma), sinon construit ici depuis le schéma de sortie.
+    let collector = match request.collector.clone() {
+        Some(collector) => collector,
+        None => Arc::new(
+            ResultCollector::new(definition.id(), request.schema, DEFAULT_CORRECTIONS)
+                .map_err(|error| permanent(format!("agent run failed: {error}")))?,
+        ),
+    };
     // Étape 9 : `builder(limits, presentation)` puis les enregistrements des modules natifs de
     // la nature `Sub` — le seul canal ouvert à l'hôte depuis `lymaille` 0.4.0
     // (`Presentation::with_module` est `pub(crate)` : seul `assemble` présente ; le module
@@ -884,7 +1103,7 @@ fn assemble_and_engine(
     // `Redactor` du run (clé d'API du provider).
     let builder = builder.with_registration(session_context_registration(
         resolved_context.clone(),
-        Arc::new(mcp_redactor(api_key)),
+        Arc::new(mcp_redactor(request.api_key)),
     ));
     let engine = Arc::new(
         builder
@@ -1035,20 +1254,22 @@ async fn prepare_run(
     step: &SubagentStep,
     resolved: &Resolved,
     host: &ModuleHost<'_>,
-    session_id: &SessionId,
-    sink: &Arc<dyn EventSink>,
-    clock: &Arc<dyn ::lymaille::Clock>,
-    schema: &Value,
+    request: &RunRequest<'_>,
 ) -> Result<PreparedRun, StepError> {
-    // Le contexte lié du step : sa liste est la source des toolsets du run, que la définition
-    // peut seulement restreindre (`select_toolsets`, DEC-16/DEC-32) ; ses rôles sont montés en
-    // clients MCP (DSD `DEC-27`, `DEC-20`).
-    let context: Option<ToolsetContext> = resolved
-        .stores
-        .contexts()
-        .get_context(SUBAGENT_CONTEXT_TYPE)
-        .await
-        .map_err(from_toolsets)?;
+    // Le contexte du run : lié sous `SUBAGENT_CONTEXT_TYPE` pour un step de workflow
+    // (`ContextSource::SubagentType`), donné par la requête pour un run délégué
+    // (`ContextSource::Given`, amendement 2026-12-06, case 2/4). Sa liste est la source des
+    // toolsets du run, que la définition peut seulement restreindre (`select_toolsets`,
+    // DEC-16/DEC-32) ; ses rôles sont montés en clients MCP (DSD `DEC-27`, `DEC-20`).
+    let context: Option<ToolsetContext> = match request.context_source {
+        ContextSource::SubagentType => resolved
+            .stores
+            .contexts()
+            .get_context(SUBAGENT_CONTEXT_TYPE)
+            .await
+            .map_err(from_toolsets)?,
+        ContextSource::Given(context) => Some(context.clone()),
+    };
     let empty = empty_context()?;
     let selection = select_toolsets(context.as_ref().unwrap_or(&empty), &resolved.definition);
     let mut toolsets: Vec<Toolset> = Vec::new();
@@ -1092,8 +1313,14 @@ async fn prepare_run(
     // de la table native ci-dessus.
     taken_names.extend(MEMORY_MODULE_NAMES.iter().map(|name| (*name).to_owned()));
     let taken: Vec<&str> = taken_names.iter().map(String::as_str).collect();
+    // Politique du `forward` sans jeton (case 3/4 (c), DSD `DEC-5` (e)) : un step de workflow
+    // (`SubagentType`) reste fatal ; un run délégué (`Given`) retire le rôle d'une trace.
+    let policy = match request.context_source {
+        ContextSource::SubagentType => ForwardPolicy::Fatal,
+        ContextSource::Given(_) => ForwardPolicy::Drop,
+    };
     let mounted =
-        mount_context_roles(step, resolved, context.as_ref(), session_id, sink, clock, &taken).await?;
+        mount_context_roles(host, resolved, context.as_ref(), request.token, policy, &taken).await?;
     for (role, module) in mounted {
         let Some(next) = capabilities.with_module(&role, Arc::new(module)) else {
             return Err(permanent(format!("mcp role name collides with a module: {role}")));
@@ -1106,12 +1333,109 @@ async fn prepare_run(
         &toolsets,
         &capabilities,
         context.as_ref(),
-        schema,
-        resolved.api_key.as_ref(),
+        request,
     )?;
     let mut avis = restriction_avis;
     avis.append(&mut parts.avis);
     Ok(PreparedRun { parts, avis })
+}
+
+/// Source du contexte de toolsets d'un run d'agent (amendement 2026-12-06, cases 1/4 et 2/4) :
+/// le contexte lié `SUBAGENT_CONTEXT_TYPE` pour un step de workflow, ou le contexte que la requête
+/// de délégation donne.
+enum ContextSource {
+    /// Lecture du contexte lié `SUBAGENT_CONTEXT_TYPE` sous le sujet du déclencheur — le
+    /// comportement du step de workflow, inchangé par l'extraction.
+    SubagentType,
+    /// Contexte de toolsets donné par la requête de délégation (`run_delegated`, case 2/4).
+    Given(ToolsetContext),
+}
+
+/// Entrées propres à un run d'agent, partagées par [`prepare_run`] et [`assemble_and_engine`]
+/// (amendement 2026-12-06, cases 1/4 et 2/4) : la source du contexte, le schéma de sortie, le
+/// secret du provider, le jeton interactif et — pour un run délégué — le collecteur de la requête.
+/// Regroupées dans un struct pour rester sous la limite d'arguments du harnais
+/// (`clippy::too_many_arguments`, deny).
+struct RunRequest<'a> {
+    /// Source du contexte de toolsets — lié (`SubagentType`) pour un step de workflow, donné
+    /// (`Given`) pour un run délégué.
+    context_source: &'a ContextSource,
+    /// Schéma de sortie du sous-agent : le collecteur de repli se construit depuis lui.
+    schema: &'a Value,
+    /// Secret du provider, pour le masquage (`Redactor`) du contexte de session.
+    api_key: Option<&'a Zeroizing<String>>,
+    /// Jeton interactif de la requête de délégation (case 3/4) : passé en `interactive_token` au
+    /// montage des rôles MCP en auth `forward`. `None` pour un step de workflow.
+    token: Option<&'a Zeroizing<String>>,
+    /// Collecteur de la requête de délégation (case 2/4) ; `None` en construit un depuis `schema`.
+    collector: Option<Arc<ResultCollector>>,
+}
+
+/// Run d'agent partagé par `run` (step de workflow) et `run_delegated` (délégation de session) —
+/// extraction de l'amendement 2026-12-06 (case 1/4) : tout ce que [`SubagentStep::run_agent`]
+/// (étapes 3 à 11) reçoit de plus que la méthode elle-même. `run` construit un `AgentRun` de
+/// [`ContextSource::SubagentType`], sans jeton ni collecteur, et rend le même résultat qu'avant.
+struct AgentRun {
+    /// Nom du sous-agent à résoudre et assembler.
+    agent: String,
+    /// `subject` du principal — le principal est reconstruit depuis la table des utilisateurs sous
+    /// ce sujet à chaque run (droits relus, jamais mis en cache).
+    subject: String,
+    /// Sujet « déclencheur » porté par le [`ModuleHost`] (stores et module `resources`).
+    trigger: String,
+    /// Tâche du run, ouverte des avis de provenance et de sélection le cas échéant.
+    task: String,
+    /// Identifiant de session du run (déterministe pour un step de workflow, donné par la requête
+    /// pour un run délégué).
+    session_id: SessionId,
+    /// Clés d'idempotence du journal d'écritures du run.
+    scope: WriteScope,
+    /// Source du contexte de toolsets.
+    context_source: ContextSource,
+    /// Jeton interactif optionnel — passé en `interactive_token` au montage des rôles MCP en auth
+    /// `forward` (case 3/4) ; `None` pour un step de workflow.
+    token: Option<Zeroizing<String>>,
+    /// Annulation coopérative du run (celle de la requête pour un run délégué).
+    cancel: CancelHandle,
+    /// Budget de tours du run batch.
+    max_turns: u32,
+    /// Plafond en secondes du run (annulation coopérative).
+    max_secs: u64,
+    /// Collecteur de la requête de délégation ; `None` pour un step de workflow, qui en construit
+    /// un depuis le schéma de sortie.
+    collector: Option<Arc<ResultCollector>>,
+}
+
+/// Requête d'un run délégué d'un sous-agent (amendement 2026-12-06, case 2/4, DSD
+/// `miryad-core/delegation-sessions` `FR-1`, `FR-2`) : ce que `./../lymaille/driver/launcher.sdd`
+/// adapte d'une `LaunchRequest` de `lymaille` pour appeler [`SubagentStep::run_delegated`].
+// Allow provisoire : aucun consommateur dans la crate tant que le lanceur de session
+// (`./../lymaille/driver/launcher.sdd`) n'est pas écrit — amendement 2026-12-06 de
+// `./subagent_step.sdd`, cases 2/4 à 4/4. À retirer quand le lanceur branche `run_delegated`.
+#[allow(dead_code)]
+pub(crate) struct DelegatedRun {
+    /// Nom du sous-agent, tel que la définition de l'agent principal le déclare.
+    pub(crate) agent: String,
+    /// Tâche confiée au sous-agent — entrée du run : jamais dans une erreur ni une trace.
+    pub(crate) task: String,
+    /// Sujet de la session dont procède la délégation — le principal est reconstruit sous ce sujet
+    /// (jamais plus de droits que l'utilisateur, `FR-2`).
+    pub(crate) subject: String,
+    /// Identifiant de session du sous-agent : neuf, ou la session sauvegardée à reprendre selon
+    /// `resumed`.
+    pub(crate) session_id: SessionId,
+    /// Session parente (celle de l'agent principal) — `run_key` du journal d'écritures.
+    pub(crate) parent: SessionId,
+    /// Contexte de toolsets donné de la session.
+    pub(crate) context: ToolsetContext,
+    /// Jeton interactif optionnel du tour — passé en `interactive_token` au montage des rôles MCP
+    /// en auth `forward` (case 3/4), jamais dans une trace.
+    pub(crate) token: Option<Zeroizing<String>>,
+    /// Annulation de la requête de délégation (un enfant de celle de l'appelant).
+    pub(crate) cancel: CancelHandle,
+    /// Collecteur de la requête : c'est lui que le moteur conclut, au lieu d'un collecteur construit
+    /// depuis le schéma.
+    pub(crate) collector: Arc<ResultCollector>,
 }
 
 #[async_trait::async_trait]
@@ -1138,98 +1462,31 @@ impl MiryadWorkflowStep for SubagentStep {
             .clone()
             .ok_or_else(|| permanent("subagent step requires a trigger identity"))?;
 
-        // ── 3 à 6. principal, définition, profil, provider, secret, client ──
-        let resolved = self.resolve(&cfg.agent, &trigger).await?;
-        let schema = resolved
-            .definition
-            .output_schema()
-            .cloned()
-            .ok_or_else(|| permanent("sub-agent has no output schema"))?;
-        let session_id = SessionId::new(session_name(run))
-            .ok_or_else(|| permanent("the deterministic session name is not a valid session identifier"))?;
-        let clock: Arc<dyn ::lymaille::Clock> = Arc::new(SystemClock::new());
-        let sink: Arc<dyn EventSink> = Arc::new(NullSink::new());
-
-        // ── 7. contexte lié, toolsets sélectionnés, capacités et rôles MCP → moteur ──
-        // Le scope d'idempotence du step batch : les clés de la session `Sub` (amendement lot 2,
-        // DSD `DEC-21`) — un rejeu rejourne les écritures sous les mêmes clés du journal.
-        let scope = WriteScope {
-            run_key: run.run_key.clone(),
-            step_key: run.step_id.clone(),
-        };
-        let host = ModuleHost {
-            step: self,
-            stores: &resolved.stores,
-            trigger: &trigger,
-            session_id: &session_id,
-            scope: &scope,
-            sink: &sink,
-            clock: &clock,
-        };
-        let prepared = prepare_run(self, &resolved, &host, &session_id, &sink, &clock, &schema).await?;
-        let parts = prepared.parts;
-
-        // ── 8. session déterministe : reprise, ou état neuf `Sub` ──
-        let session_store = resolved.stores.sessions();
-        let (state, pad, notices) = restore_or_new(
-            &session_store,
-            &session_id,
-            &parts.engine,
-            &resolved.definition,
-            &parts.toolset_versions,
-            &clock,
-        )
-        .await?;
-
-        // ── 9. moteur du principal, prompt rendu et outil `skill` construits sur l'état connu ──
-        let prompt = prompt_du_step(&resolved, &parts.contexte, &parts.skills, state.created_at())?;
-        let skill = skill_tool_du_step(
-            parts.skills,
-            resolved.api_key.as_ref(),
-            resolved.definition.id(),
-            state.created_at(),
-            &ScratchpadLimits::new(),
-            #[cfg(feature = "embedding")]
-            self.deps.embedding.as_ref(),
-        )?;
-        let mut runner = build_runner(RunnerParts {
-            resolved: &resolved,
-            session_store,
-            state,
-            pad,
-            sink: &sink,
-            clock: &clock,
-            render_cap_chars: parts.render_cap_chars,
-            skill,
-            prompt,
-        })?;
-
-        // ── 10. plafond max_secs + run batch ──
-        // Les avis de provenance d'une reprise (DSD OI-8) et les noms hors liste de la
-        // restriction (`Selection::ignored()`, DEC-16) ouvrent le premier message de la tâche.
-        let mut notices = notices;
-        notices.extend(prepared.avis);
-        let task = if notices.is_empty() {
-            cfg.task
-        } else {
-            format!("{}\n\n{}", notices.join("\n"), cfg.task)
-        };
-        let cancel = CancelHandle::new();
-        let timer = {
-            let cancel = cancel.clone();
-            tokio::spawn(async move {
-                tokio::time::sleep(Duration::from_secs(max_secs)).await;
-                cancel.cancel();
+        // ── 3 à 11. run partagé (amendement 2026-12-06, case 1/4) : contexte lié
+        // `SUBAGENT_CONTEXT_TYPE` (`ContextSource::SubagentType`), sans jeton ni collecteur — le
+        // comportement du step de workflow, inchangé par l'extraction. ──
+        let outcome = self
+            .run_agent(AgentRun {
+                agent: cfg.agent,
+                subject: trigger.clone(),
+                trigger,
+                task: cfg.task,
+                session_id: SessionId::new(session_name(run)).ok_or_else(|| {
+                    permanent("the deterministic session name is not a valid session identifier")
+                })?,
+                scope: WriteScope {
+                    run_key: run.run_key.clone(),
+                    step_key: run.step_id.clone(),
+                },
+                context_source: ContextSource::SubagentType,
+                token: None,
+                cancel: CancelHandle::new(),
+                max_turns,
+                max_secs,
+                collector: None,
             })
-        };
-        let outcome = run_batch(&mut runner, &task, &parts.collector, &cancel, max_turns).await;
-        timer.abort();
-
-        // ── 11. issue — aucune session n'est supprimée (rétention : DSD OI-7) ──
-        match outcome {
-            Ok(outcome) => outcome_to_result(&outcome),
-            Err(error) => Err(permanent(format!("agent run failed: {error}"))),
-        }
+            .await?;
+        outcome_to_result(&outcome)
     }
 }
 
@@ -1859,6 +2116,44 @@ mod tests {
         assert!(
             session_of(&db, "bob", &run).await.is_none(),
             "la session est la session d'`alice`, visible sous son seul subject"
+        );
+    }
+
+    // ── Non-régression (amendement 2026-12-06, case 1/4) : l'extraction du corps de `run` en
+    //    `run_agent` ne change aucun résultat — `run` rend toujours la même sortie validée. ───────
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn run_rend_toujours_le_meme_resultat() {
+        let db = test_db().await;
+        user(&db, "alice", false).await;
+        user(&db, "root", true).await;
+        wire_catalog(&db).await;
+        put_catalog_agent(&db, &sub_agent("G_sub", "tu rends un verdict")).await;
+        let provider = Arc::new(ScriptedProvider::new(vec![Ok(pad_call(SUBMIT_OK))]));
+        let step = step_with(db.clone(), Arc::new(ScriptFactory(Arc::clone(&provider))));
+        let run = run_info("t-non-regression", "s1", Some("alice"));
+
+        let output = step
+            .run(&run, config("G_sub", "rends ton verdict"), HashMap::new())
+            .await
+            .expect("le sous-agent soumet sa sortie");
+
+        assert_eq!(
+            output,
+            json!({ "verdict": "ok" }),
+            "la sortie validée est toujours rendue"
+        );
+        let saved = session_of(&db, "alice", &run)
+            .await
+            .expect("la session `wf-…` est sauvegardée sous le subject du déclencheur");
+        assert!(
+            !saved.history().messages().is_empty(),
+            "la session porte les tours du run"
+        );
+        assert_eq!(
+            provider.requests().len(),
+            1,
+            "une seule requête d'inférence pour le run"
         );
     }
 
@@ -4477,6 +4772,729 @@ mod tests {
                     if content.contains("reasoning: raisonnement de test")
             )),
             "le raisonnement rejoué figure dans la transcription du résumé"
+        );
+    }
+
+    // ── Amendement 2026-12-06, case 2/4 : run délégué (`run_delegated`) ───────────────────────────
+
+    /// `Scenario` « un run délégué conclut le collecteur de la requête » : le moteur branche le
+    /// collecteur de la requête (pas celui construit depuis le schéma) et `run_delegated` rend
+    /// l'issue brute. Un contexte lié leurre sous le sujet (un toolset au module non compilable)
+    /// prouve que le run lit le contexte **donné** par la requête, jamais le contexte lié.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn un_run_delegue_conclut_le_collecteur_de_la_requete() {
+        let db = test_db().await;
+        user(&db, "alice", false).await;
+        user(&db, "root", true).await;
+        wire_catalog(&db).await;
+        put_catalog_agent(&db, &sub_agent("G_sub", "tu rends un verdict")).await;
+        // Leurre : un contexte `SUBAGENT_CONTEXT_TYPE` lié à `alice` liste un toolset au module non
+        // compilable — si le run délégué lisait le contexte lié, l'assemblage échouerait.
+        put_active_toolset(&db, &toolset_depends("G_casse", "fn oops( {", &[])).await;
+        lier_contexte_avec_toolsets(&db, "alice", &["G_casse"], &[]).await;
+        let provider = Arc::new(ScriptedProvider::new(vec![Ok(pad_call(SUBMIT_OK))]));
+        let step = step_with(db.clone(), Arc::new(ScriptFactory(Arc::clone(&provider))));
+        // Le collecteur de la requête de délégation, construit comme `lymaille` le construit.
+        let collector = Arc::new(
+            ResultCollector::new("G_sub", &verdict_schema(), DEFAULT_CORRECTIONS)
+                .expect("le schéma de test se compile"),
+        );
+        let contexte = ToolsetContext::new("session_deleguee".to_owned(), ContextLevel::Session)
+            .expect("le contexte de test se construit");
+        let req = DelegatedRun {
+            agent: "G_sub".to_owned(),
+            task: "inspecter le leurre".to_owned(),
+            subject: "alice".to_owned(),
+            session_id: SessionId::new("delegue-1").expect("un identifiant non vide est valide"),
+            parent: SessionId::new("session-parente").expect("un identifiant non vide est valide"),
+            context: contexte,
+            token: None,
+            cancel: CancelHandle::new(),
+            collector: Arc::clone(&collector),
+        };
+
+        let outcome = step
+            .run_delegated(req)
+            .await
+            .expect("le run délégué se mène à son terme");
+
+        assert!(
+            matches!(outcome.status(), SubagentStatus::Valid),
+            "le run conclut valide : {outcome:?}"
+        );
+        // Le collecteur de la requête est conclu avec la valeur soumise — pas un collecteur construit
+        // depuis le schéma.
+        let concluded = collector
+            .outcome()
+            .expect("le collecteur se lit")
+            .expect("le collecteur est conclu");
+        assert_eq!(
+            concluded.result(),
+            Some(&json!({ "verdict": "ok" })),
+            "le collecteur de la requête porte le résultat soumis"
+        );
+        // La session du run est sauvegardée sous le sujet de la session.
+        let session_id = SessionId::new("delegue-1").expect("un identifiant non vide est valide");
+        let saved = LymailleStores::new(db.clone(), "alice")
+            .sessions()
+            .load(&session_id)
+            .await
+            .expect("la session se lit");
+        assert!(
+            saved.is_some(),
+            "la session du run délégué est sauvegardée sous le sujet de la session"
+        );
+        assert_eq!(provider.requests().len(), 1, "une seule requête d'inférence");
+    }
+
+    /// `Scenario` « l'échec d'assemblage est une erreur sans contenu » : un run délégué dont le
+    /// contexte donné liste un toolset en échec d'assemblage rend un `StepError` qui ne porte ni le
+    /// jeton, ni le sujet, ni le nom du sous-agent, ni la tâche.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn l_echec_d_assemblage_d_un_run_delegue_est_une_erreur_sans_contenu() {
+        let db = test_db().await;
+        user(&db, "alice", false).await;
+        user(&db, "root", true).await;
+        wire_catalog(&db).await;
+        put_catalog_agent(&db, &sub_agent("G_sub", "tu rends un verdict")).await;
+        put_active_toolset(&db, &toolset_depends("G_casse", "fn oops( {", &[])).await;
+        let provider = Arc::new(ScriptedProvider::new(vec![Ok(pad_call(SUBMIT_OK))]));
+        let step = step_with(db.clone(), Arc::new(ScriptFactory(Arc::clone(&provider))));
+        let collector = Arc::new(
+            ResultCollector::new("G_sub", &verdict_schema(), DEFAULT_CORRECTIONS)
+                .expect("le schéma de test se compile"),
+        );
+        // Le contexte donné liste le toolset cassé : l'assemblage échoue avant tout tour.
+        let mut contexte = ToolsetContext::new("session_deleguee".to_owned(), ContextLevel::Session)
+            .expect("le contexte de test se construit");
+        contexte = contexte
+            .with_toolset("G_casse".to_owned())
+            .expect("lister un toolset de test est accepté");
+        let req = DelegatedRun {
+            agent: "G_sub".to_owned(),
+            task: "TACHE-SECRETE-DELEGUEE".to_owned(),
+            subject: "alice".to_owned(),
+            session_id: SessionId::new("delegue-2").expect("un identifiant non vide est valide"),
+            parent: SessionId::new("session-parente").expect("un identifiant non vide est valide"),
+            context: contexte,
+            token: Some(Zeroizing::new("JETON-SENSIBLE".to_owned())),
+            cancel: CancelHandle::new(),
+            collector,
+        };
+
+        let erreur = step
+            .run_delegated(req)
+            .await
+            .expect_err("un toolset en échec d'assemblage fait échouer le run délégué");
+
+        assert!(
+            !erreur.retryable,
+            "l'échec n'est pas retryable : {}",
+            erreur.message
+        );
+        assert!(
+            erreur.message.starts_with("toolset assembly failed"),
+            "le message nomme l'échec d'assemblage : {}",
+            erreur.message
+        );
+        // Ni jeton, ni sujet, ni nom de sous-agent, ni tâche dans l'erreur.
+        let tout = format!("{} {:?}", erreur.message, erreur);
+        for interdit in ["TACHE-SECRETE-DELEGUEE", "JETON-SENSIBLE", "alice", "G_sub"] {
+            assert!(
+                !tout.contains(interdit),
+                "l'erreur ne doit pas contenir {interdit} : {tout}"
+            );
+        }
+        assert!(
+            provider.requests().is_empty(),
+            "aucune requête d'inférence avant l'échec"
+        );
+    }
+
+    // ── Amendement 2026-12-06, cases 3/4 et 4/4 : droits et contexte, reprise et annulation ────
+
+    // ——— Capture des traces (patron des tests de ../auth/mod.rs) : preuve négative sur le texte
+    // consigné — la trace d'un rôle retiré ne cite ni le rôle, ni le serveur, ni le sujet. ———
+
+    #[derive(Clone, Default)]
+    struct CapturedTraces(Arc<Mutex<Vec<String>>>);
+
+    impl CapturedTraces {
+        fn lines(&self) -> Vec<String> {
+            self.0
+                .lock()
+                .expect("verrou de la capture non empoisonné")
+                .clone()
+        }
+    }
+
+    struct CaptureLayer(Arc<Mutex<Vec<String>>>);
+
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for CaptureLayer {
+        fn on_event(&self, event: &tracing::Event<'_>, _ctx: tracing_subscriber::layer::Context<'_, S>) {
+            if !event.metadata().target().starts_with("miryad_core") {
+                return;
+            }
+            let mut visitor = MessageVisitor::default();
+            event.record(&mut visitor);
+            self.0
+                .lock()
+                .expect("verrou de la capture non empoisonné")
+                .push(visitor.finish());
+        }
+    }
+
+    #[derive(Default)]
+    struct MessageVisitor {
+        rendered: String,
+    }
+
+    impl MessageVisitor {
+        fn finish(&self) -> String {
+            self.rendered.clone()
+        }
+    }
+
+    impl tracing::field::Visit for MessageVisitor {
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            use std::fmt::Write as _;
+
+            if !self.rendered.is_empty() {
+                self.rendered.push(' ');
+            }
+            let _ = write!(&mut self.rendered, "{}={value:?}", field.name());
+        }
+    }
+
+    fn capture_traces() -> (tracing::subscriber::DefaultGuard, CapturedTraces) {
+        use tracing_subscriber::layer::SubscriberExt as _;
+
+        let captured = CapturedTraces::default();
+        let subscriber =
+            tracing_subscriber::registry::Registry::default().with(CaptureLayer(Arc::clone(&captured.0)));
+        let guard = tracing::subscriber::set_default(subscriber);
+        (guard, captured)
+    }
+
+    /// `Scenario` « le principal est celui du sujet de la session, reconstruit à chaque appel »
+    /// (case 3/4 (a)) : sous `run_delegated`, un toolset du contexte **donné** dont une dépendance
+    /// est réservée à l'admin est refusé pour un non-admin (`check_grants` sur les dépendances,
+    /// liste `ADMIN_ONLY_MODULES` ∪ `upstream.reserved_names()` posée ici par la couture), sans
+    /// requête au fournisseur ; le même run, une fois le sujet promu admin, aboutit — le principal
+    /// est reconstruit de la table à chaque appel, jamais mis en cache.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn un_run_delegue_refuse_un_module_reserve_admin_pour_un_non_admin() {
+        let db = test_db().await;
+        user(&db, "alice", false).await;
+        user(&db, "root", true).await;
+        wire_catalog(&db).await;
+        put_catalog_agent(&db, &sub_agent("G_sub", "tu rends un verdict")).await;
+        // Le toolset dépend de `resources`, toujours au registre (`base_capabilities`) ; la couture
+        // le réserve à l'admin pour ce test.
+        put_active_toolset(
+            &db,
+            &toolset_depends("G_reserve", "fn ping() { 1 }", &["resources"]),
+        )
+        .await;
+        let provider = Arc::new(ScriptedProvider::new(vec![Ok(pad_call(SUBMIT_OK))]));
+        let step = step_with(db.clone(), Arc::new(ScriptFactory(Arc::clone(&provider))))
+            .with_admin_only(&["resources"]);
+        let collector = Arc::new(
+            ResultCollector::new("G_sub", &verdict_schema(), DEFAULT_CORRECTIONS)
+                .expect("le schéma de test se compile"),
+        );
+        let contexte = ToolsetContext::new("session_deleguee".to_owned(), ContextLevel::Session)
+            .expect("le contexte de test se construit");
+        let contexte = contexte
+            .with_toolset("G_reserve".to_owned())
+            .expect("lister un toolset de test est accepté");
+
+        // Run 1 : alice non-admin — le toolset dépend d'un module réservé, refusé avant tout tour.
+        let req = DelegatedRun {
+            agent: "G_sub".to_owned(),
+            task: "inspecter".to_owned(),
+            subject: "alice".to_owned(),
+            session_id: SessionId::new("delegue-droits").expect("un identifiant non vide est valide"),
+            parent: SessionId::new("session-parente").expect("un identifiant non vide est valide"),
+            context: contexte,
+            token: None,
+            cancel: CancelHandle::new(),
+            collector: Arc::clone(&collector),
+        };
+        let erreur = step
+            .run_delegated(req)
+            .await
+            .expect_err("un toolset dépendant d'un module réservé échoue pour un non-admin");
+        assert!(!erreur.retryable, "le refus est définitif : {}", erreur.message);
+        assert!(
+            erreur.message.contains("module reserved to admins: resources"),
+            "le refus vient de `check_grants` sur les dépendances et nomme le module : {}",
+            erreur.message
+        );
+        assert!(
+            provider.requests().is_empty(),
+            "aucune requête au fournisseur avant le refus"
+        );
+
+        // Run 2 : alice promue admin — le principal est reconstruit de la table, le même run aboutit.
+        user(&db, "alice", true).await;
+        let contexte_admin = ToolsetContext::new("session_deleguee".to_owned(), ContextLevel::Session)
+            .expect("le contexte de test se construit");
+        let contexte_admin = contexte_admin
+            .with_toolset("G_reserve".to_owned())
+            .expect("lister un toolset de test est accepté");
+        let req_admin = DelegatedRun {
+            agent: "G_sub".to_owned(),
+            task: "inspecter".to_owned(),
+            subject: "alice".to_owned(),
+            session_id: SessionId::new("delegue-droits").expect("un identifiant non vide est valide"),
+            parent: SessionId::new("session-parente").expect("un identifiant non vide est valide"),
+            context: contexte_admin,
+            token: None,
+            cancel: CancelHandle::new(),
+            collector: Arc::clone(&collector),
+        };
+        let outcome = step
+            .run_delegated(req_admin)
+            .await
+            .expect("le run délégué aboutit une fois le sujet promu admin");
+        assert!(
+            matches!(outcome.status(), SubagentStatus::Valid),
+            "le run conclut valide : {outcome:?}"
+        );
+        assert_eq!(provider.requests().len(), 1, "une seule requête d'inférence");
+    }
+
+    /// `Scenario` « la liste des toolsets vient du contexte donné » (case 3/4 (b)) : sous
+    /// `run_delegated`, les toolsets du run sont ceux du `ToolsetContext` **donné** par la requête
+    /// (`select_toolsets`), jamais du contexte lié `SUBAGENT_CONTEXT_TYPE`. Un contexte lié leurre
+    /// listant un AUTRE toolset prouve la distinction : si le run lisait le contexte lié, le
+    /// toolset du contexte donné ne serait pas présenté et le script échouerait.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn un_run_delegue_lit_les_toolsets_du_contexte_donnes() {
+        let db = test_db().await;
+        user(&db, "alice", false).await;
+        user(&db, "root", true).await;
+        wire_catalog(&db).await;
+        put_catalog_agent(&db, &sub_agent("G_sub", "tu rends un verdict")).await;
+        put_active_toolset(&db, &toolset_depends("G_donnes", "fn ping() { 1 }", &[])).await;
+        put_active_toolset(&db, &toolset_depends("G_lies", "fn ping() { 1 }", &[])).await;
+        // Leurre : le contexte lié `SUBAGENT_CONTEXT_TYPE` liste un autre toolset actif.
+        lier_contexte_avec_toolsets(&db, "alice", &["G_lies"], &[]).await;
+        let provider = Arc::new(ScriptedProvider::new(vec![Ok(pad_call(
+            r#"G_donnes::ping(); result::submit(#{ verdict: "ok" })"#,
+        ))]));
+        let step = step_with(db.clone(), Arc::new(ScriptFactory(Arc::clone(&provider))));
+        let collector = Arc::new(
+            ResultCollector::new("G_sub", &verdict_schema(), DEFAULT_CORRECTIONS)
+                .expect("le schéma de test se compile"),
+        );
+        let contexte = ToolsetContext::new("session_deleguee".to_owned(), ContextLevel::Session)
+            .expect("le contexte de test se construit");
+        let contexte = contexte
+            .with_toolset("G_donnes".to_owned())
+            .expect("lister un toolset de test est accepté");
+        let req = DelegatedRun {
+            agent: "G_sub".to_owned(),
+            task: "inspecter".to_owned(),
+            subject: "alice".to_owned(),
+            session_id: SessionId::new("delegue-outils").expect("un identifiant non vide est valide"),
+            parent: SessionId::new("session-parente").expect("un identifiant non vide est valide"),
+            context: contexte,
+            token: None,
+            cancel: CancelHandle::new(),
+            collector: Arc::clone(&collector),
+        };
+
+        let outcome = step
+            .run_delegated(req)
+            .await
+            .expect("le run délégué aboutit avec le toolset du contexte donné");
+
+        assert!(
+            matches!(outcome.status(), SubagentStatus::Valid),
+            "le run conclut valide : {outcome:?}"
+        );
+        let concluded = collector
+            .outcome()
+            .expect("le collecteur se lit")
+            .expect("le collecteur est conclu");
+        assert_eq!(
+            concluded.result(),
+            Some(&json!({ "verdict": "ok" })),
+            "le collecteur porte le résultat soumis"
+        );
+    }
+
+    /// `Scenario` « un rôle MCP en auth `forward` utilise le jeton donné » (case 3/4 (c)) : sous
+    /// `run_delegated`, un rôle `forward` monte avec le jeton interactif que la requête donne
+    /// (`DelegatedRun.token`), prioritaire sur celui de l'hôte ; le connecteur relève ce jeton.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn un_run_delegue_monte_un_role_forward_avec_le_jeton_donnes() {
+        let db = test_db().await;
+        user(&db, "alice", false).await;
+        user(&db, "root", true).await;
+        wire_catalog(&db).await;
+        put_catalog_agent(&db, &sub_agent("G_sub", "tu rends un verdict")).await;
+        inserer_serveur(&db, "srv_fwd_donnes", "forward", json!(["all"])).await;
+        put_active_toolset(&db, &toolset_sandbox()).await;
+        let spy = Arc::new(SpyMcp::default());
+        let mcp: Arc<dyn McpConnectorFactory> = spy.clone();
+        let provider = Arc::new(ScriptedProvider::new(vec![Ok(pad_call(
+            r#"G_sandbox_outils::ping(); result::submit(#{ verdict: "ok" })"#,
+        ))]));
+        let step = step_with_seams(
+            db.clone(),
+            Arc::new(ScriptFactory(Arc::clone(&provider))),
+            None,
+            mcp,
+        );
+        let collector = Arc::new(
+            ResultCollector::new("G_sub", &verdict_schema(), DEFAULT_CORRECTIONS)
+                .expect("le schéma de test se compile"),
+        );
+        let mut contexte = ToolsetContext::new("session_deleguee".to_owned(), ContextLevel::Session)
+            .expect("le contexte de test se construit");
+        contexte = contexte
+            .with_toolset("G_sandbox_outils".to_owned())
+            .expect("lister un toolset de test est accepté");
+        contexte = contexte
+            .with_role("sandbox".to_owned(), "srv_fwd_donnes".to_owned())
+            .expect("liaison role-serveur de test");
+        let req = DelegatedRun {
+            agent: "G_sub".to_owned(),
+            task: "inspecter".to_owned(),
+            subject: "alice".to_owned(),
+            session_id: SessionId::new("delegue-jeton-donne").expect("un identifiant non vide est valide"),
+            parent: SessionId::new("session-parente").expect("un identifiant non vide est valide"),
+            context: contexte,
+            token: Some(Zeroizing::new("JETON-DONNE-DELEGUE".to_owned())),
+            cancel: CancelHandle::new(),
+            collector: Arc::clone(&collector),
+        };
+
+        let outcome = step
+            .run_delegated(req)
+            .await
+            .expect("le jeton donné monte le serveur forward");
+
+        assert!(
+            matches!(outcome.status(), SubagentStatus::Valid),
+            "le run conclut valide : {outcome:?}"
+        );
+        assert_eq!(spy.montes(), vec!["https://mcp.example/".to_owned()]);
+        // Listage au montage puis un appel d'outil : deux relevés porteurs — le jeton donné est
+        // bien celui que le connecteur relève.
+        assert_eq!(spy.releves(), vec![("https://mcp.example/".to_owned(), true); 2]);
+    }
+
+    /// `Scenario` « un rôle MCP en auth `forward` utilise le jeton de l'hôte » (case 3/4 (c)) :
+    /// sous `run_delegated`, sans jeton donné, un rôle `forward` monte avec le jeton que fournit
+    /// l'hôte (`LymailleHost::forward_token`), consulté une fois au montage.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn un_run_delegue_monte_un_role_forward_avec_le_jeton_de_l_hote() {
+        let db = test_db().await;
+        user(&db, "alice", false).await;
+        user(&db, "root", true).await;
+        wire_catalog(&db).await;
+        put_catalog_agent(&db, &sub_agent("G_sub", "tu rends un verdict")).await;
+        inserer_serveur(&db, "srv_fwd_hote", "forward", json!(["all"])).await;
+        put_active_toolset(&db, &toolset_sandbox()).await;
+        let hote = Arc::new(HoteJeton {
+            rendu: RenduJeton::Fourni,
+            appels: AtomicUsize::new(0),
+        });
+        let shared: SharedHost = Arc::clone(&hote) as SharedHost;
+        let spy = Arc::new(SpyMcp::default());
+        let mcp: Arc<dyn McpConnectorFactory> = spy.clone();
+        let provider = Arc::new(ScriptedProvider::new(vec![Ok(pad_call(
+            r#"G_sandbox_outils::ping(); result::submit(#{ verdict: "ok" })"#,
+        ))]));
+        let step = step_with_seams(
+            db.clone(),
+            Arc::new(ScriptFactory(Arc::clone(&provider))),
+            Some(shared),
+            mcp,
+        );
+        let collector = Arc::new(
+            ResultCollector::new("G_sub", &verdict_schema(), DEFAULT_CORRECTIONS)
+                .expect("le schéma de test se compile"),
+        );
+        let mut contexte = ToolsetContext::new("session_deleguee".to_owned(), ContextLevel::Session)
+            .expect("le contexte de test se construit");
+        contexte = contexte
+            .with_toolset("G_sandbox_outils".to_owned())
+            .expect("lister un toolset de test est accepté");
+        contexte = contexte
+            .with_role("sandbox".to_owned(), "srv_fwd_hote".to_owned())
+            .expect("liaison role-serveur de test");
+        let req = DelegatedRun {
+            agent: "G_sub".to_owned(),
+            task: "inspecter".to_owned(),
+            subject: "alice".to_owned(),
+            session_id: SessionId::new("delegue-jeton-hote").expect("un identifiant non vide est valide"),
+            parent: SessionId::new("session-parente").expect("un identifiant non vide est valide"),
+            context: contexte,
+            token: None,
+            cancel: CancelHandle::new(),
+            collector: Arc::clone(&collector),
+        };
+
+        let outcome = step
+            .run_delegated(req)
+            .await
+            .expect("le jeton de l'hôte monte le serveur forward");
+
+        assert!(
+            matches!(outcome.status(), SubagentStatus::Valid),
+            "le run conclut valide : {outcome:?}"
+        );
+        assert_eq!(spy.montes(), vec!["https://mcp.example/".to_owned()]);
+        assert_eq!(spy.releves(), vec![("https://mcp.example/".to_owned(), true); 2]);
+        // Une seule consultation de l'hôte : au montage, jamais par appel d'outil.
+        assert_eq!(hote.appels.load(Ordering::SeqCst), 1);
+    }
+
+    /// `Scenario` « un rôle MCP en auth `forward` sans jeton est retiré avec une trace » (case 3/4
+    /// (c), DSD `DEC-5` (e)) : sous `run_delegated`, un rôle `forward` sans jeton donné ni fourni
+    /// par l'hôte est **retiré** (le run se mène à son terme), avec une trace fixe qui ne cite ni
+    /// le rôle, ni le serveur, ni le sujet.
+    #[test]
+    fn un_run_delegue_retire_un_role_forward_sans_jeton() {
+        // Pas de capture de traces ici : couplée à ce run (base de test et runtime), la capture par
+        // subscriber local se bloquait dans la suite `workflow::` complète dès que le test de
+        // `rhai_step.rs` avait installé un subscriber global. La trace est prouvée à part, par
+        // `la_trace_de_retrait_est_fixe_et_sans_contenu`.
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("le runtime de test se construit")
+            .block_on(async {
+                let db = test_db().await;
+                user(&db, "alice", false).await;
+                user(&db, "root", true).await;
+                wire_catalog(&db).await;
+                put_catalog_agent(&db, &sub_agent("G_sub", "tu rends un verdict")).await;
+                inserer_serveur(&db, "srv_sans_jeton", "forward", json!(["all"])).await;
+                let spy = Arc::new(SpyMcp::default());
+                let mcp: Arc<dyn McpConnectorFactory> = spy.clone();
+                let provider = Arc::new(ScriptedProvider::new(vec![Ok(pad_call(SUBMIT_OK))]));
+                let step = step_with_seams(
+                    db.clone(),
+                    Arc::new(ScriptFactory(Arc::clone(&provider))),
+                    None,
+                    mcp,
+                );
+                let collector = Arc::new(
+                    ResultCollector::new("G_sub", &verdict_schema(), DEFAULT_CORRECTIONS)
+                        .expect("le schéma de test se compile"),
+                );
+                // Le contexte donné ne porte QUE le rôle forward, sans toolset : sans jeton ni hôte, le
+                // rôle est retiré et le run se mène à son terme avec la seule soumission.
+                let contexte = ToolsetContext::new("session_deleguee".to_owned(), ContextLevel::Session)
+                    .expect("le contexte de test se construit");
+                let contexte = contexte
+                    .with_role("role_sans_jeton".to_owned(), "srv_sans_jeton".to_owned())
+                    .expect("liaison role-serveur de test");
+                let req = DelegatedRun {
+                    agent: "G_sub".to_owned(),
+                    task: "inspecter".to_owned(),
+                    subject: "alice".to_owned(),
+                    session_id: SessionId::new("delegue-sans-jeton")
+                        .expect("un identifiant non vide est valide"),
+                    parent: SessionId::new("session-parente").expect("un identifiant non vide est valide"),
+                    context: contexte,
+                    token: None,
+                    cancel: CancelHandle::new(),
+                    collector: Arc::clone(&collector),
+                };
+
+                let outcome = step
+                    .run_delegated(req)
+                    .await
+                    .expect("le rôle sans jeton est retiré, le run se mène à son terme");
+
+                assert!(
+                    matches!(outcome.status(), SubagentStatus::Valid),
+                    "le run conclut valide : {outcome:?}"
+                );
+                assert!(spy.montes().is_empty(), "aucun connecteur sans jeton");
+            });
+    }
+
+    /// `Scenario` « le rôle forward retiré laisse une trace fixe » (case 3/4 (c)) : la trace est un
+    /// message constant, sans champ — ni le rôle, ni le serveur, ni le sujet.
+    #[test]
+    fn la_trace_de_retrait_est_fixe_et_sans_contenu() {
+        let (_guard, captured) = capture_traces();
+        super::warn_role_dropped();
+        let lignes = captured.lines();
+        assert_eq!(lignes.len(), 1, "une seule trace : {lignes:?}");
+        assert!(
+            lignes
+                .iter()
+                .any(|ligne| ligne.contains("mcp role dropped: forward auth has no token")),
+            "le message est celui du contrat : {lignes:?}"
+        );
+        for interdit in ["role_sans_jeton", "srv_sans_jeton", "alice"] {
+            assert!(
+                !lignes.iter().any(|ligne| ligne.contains(interdit)),
+                "aucune trace ne cite {interdit} : {lignes:?}"
+            );
+        }
+    }
+
+    /// `Scenario` « un run délégué repris reprend la session sauvegardée » (case 4/4) : un run
+    /// délégué dont la session existe déjà (`restore_or_new`) la reprend, avec les avis de
+    /// provenance habituels — un changement d'empreinte de la définition ouvre la tâche de l'avis
+    /// « the agent definition changed since the session was saved ».
+    #[tokio::test(flavor = "multi_thread")]
+    async fn un_run_delegue_reprend_la_session_sauvegardee() {
+        let db = test_db().await;
+        user(&db, "alice", false).await;
+        user(&db, "root", true).await;
+
+        wire_catalog(&db).await;
+        put_catalog_agent(&db, &sub_agent("G_sub", "tu rends un verdict")).await;
+        // Run 1 : un tour texte seul — la session est sauvegardée avec la réponse assistant marquée.
+        let provider_un = Arc::new(ScriptedProvider::new(vec![Ok(final_text("MARK-TOUR-SAUVAGE"))]));
+        let step_un = step_with(db.clone(), Arc::new(ScriptFactory(Arc::clone(&provider_un))));
+        let collecteur_un = Arc::new(
+            ResultCollector::new("G_sub", &verdict_schema(), DEFAULT_CORRECTIONS)
+                .expect("le schéma de test se compile"),
+        );
+        let session_id = SessionId::new("delegue-reprise").expect("un identifiant non vide est valide");
+        let req_un = DelegatedRun {
+            agent: "G_sub".to_owned(),
+            task: "inspecter".to_owned(),
+            subject: "alice".to_owned(),
+            session_id: session_id.clone(),
+            parent: SessionId::new("session-parente").expect("un identifiant non vide est valide"),
+            context: ToolsetContext::new("session_deleguee".to_owned(), ContextLevel::Session)
+                .expect("le contexte de test se construit"),
+            token: None,
+            cancel: CancelHandle::new(),
+            collector: collecteur_un,
+        };
+        let outcome_un = step_un
+            .run_delegated(req_un)
+            .await
+            .expect("le run délégué se mène à son terme");
+        assert!(
+            !matches!(outcome_un.status(), SubagentStatus::Valid),
+            "le run 1 ne conclut pas valide (script épuisé) : {outcome_un:?}"
+        );
+
+        // La définition change (empreinte) : la reprise porte l'avis de provenance habituel.
+        put_catalog_agent(&db, &sub_agent("G_sub", "tu rends un verdict, version deux")).await;
+
+        // Run 2 : même identifiant de session — la session sauvegardée est reprise, avec un
+        // collecteur neuf (celui de la requête).
+        let provider_deux = Arc::new(ScriptedProvider::new(vec![Ok(pad_call(SUBMIT_OK))]));
+        let step_deux = step_with(db.clone(), Arc::new(ScriptFactory(Arc::clone(&provider_deux))));
+        let collecteur_deux = Arc::new(
+            ResultCollector::new("G_sub", &verdict_schema(), DEFAULT_CORRECTIONS)
+                .expect("le schéma de test se compile"),
+        );
+        let req_deux = DelegatedRun {
+            agent: "G_sub".to_owned(),
+            task: "inspecter".to_owned(),
+            subject: "alice".to_owned(),
+            session_id,
+            parent: SessionId::new("session-parente").expect("un identifiant non vide est valide"),
+            context: ToolsetContext::new("session_deleguee".to_owned(), ContextLevel::Session)
+                .expect("le contexte de test se construit"),
+            token: None,
+            cancel: CancelHandle::new(),
+            collector: Arc::clone(&collecteur_deux),
+        };
+        let outcome_deux = step_deux
+            .run_delegated(req_deux)
+            .await
+            .expect("la reprise se mène à son terme");
+        assert!(
+            matches!(outcome_deux.status(), SubagentStatus::Valid),
+            "la reprise conclut valide : {outcome_deux:?}"
+        );
+        let concluded = collecteur_deux
+            .outcome()
+            .expect("le collecteur se lit")
+            .expect("le collecteur est conclu");
+        assert_eq!(
+            concluded.result(),
+            Some(&json!({ "verdict": "ok" })),
+            "le collecteur porte le résultat soumis"
+        );
+        let requests_deux = provider_deux.requests();
+        assert_eq!(requests_deux.len(), 1, "un seul tour d'inférence à la reprise");
+        let messages = requests_deux.first().expect("une requête d'inférence").messages();
+        assert!(
+            messages.iter().any(|message| matches!(
+                message,
+                Message::Assistant { content, .. } if content.contains("MARK-TOUR-SAUVAGE")
+            )),
+            "la réponse assistant sauvegardée figure dans la reprise"
+        );
+        assert!(
+            messages.iter().any(|message| matches!(
+                message,
+                Message::User { content, .. }
+                    if content.contains("the agent definition changed since the session was saved")
+            )),
+            "l'avis de provenance du changement de définition ouvre la tâche reprise"
+        );
+    }
+
+    /// `Scenario` « l'annulation de la requête interrompt un run délégué » (case 4/4) : l'annulation
+    /// de la `CancelHandle` de la requête interrompt `run_batch` sans résultat accepté — le collecteur
+    /// est conclu `Cancelled`, sans résultat.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn l_annulation_de_la_requete_interrompt_un_run_delegue() {
+        let db = test_db().await;
+        user(&db, "alice", false).await;
+        user(&db, "root", true).await;
+        wire_catalog(&db).await;
+        put_catalog_agent(&db, &sub_agent("G_sub", "tu rends un verdict")).await;
+        // Une inférence qui ne revient jamais : seul l'annulation peut interrompre le run.
+        let step = step_with(db.clone(), Arc::new(HangFactory));
+        let collector = Arc::new(
+            ResultCollector::new("G_sub", &verdict_schema(), DEFAULT_CORRECTIONS)
+                .expect("le schéma de test se compile"),
+        );
+        let cancel = CancelHandle::new();
+        let cancel_tache = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            cancel_tache.cancel();
+        });
+        let req = DelegatedRun {
+            agent: "G_sub".to_owned(),
+            task: "inspecter".to_owned(),
+            subject: "alice".to_owned(),
+            session_id: SessionId::new("delegue-annule").expect("un identifiant non vide est valide"),
+            parent: SessionId::new("session-parente").expect("un identifiant non vide est valide"),
+            context: ToolsetContext::new("session_deleguee".to_owned(), ContextLevel::Session)
+                .expect("le contexte de test se construit"),
+            token: None,
+            cancel,
+            collector: Arc::clone(&collector),
+        };
+
+        let outcome = step
+            .run_delegated(req)
+            .await
+            .expect("le run délégué se mène à son terme (annulé)");
+        assert!(
+            matches!(outcome.status(), SubagentStatus::Cancelled),
+            "le run est annulé : {outcome:?}"
+        );
+        let concluded = collector
+            .outcome()
+            .expect("le collecteur se lit")
+            .expect("le collecteur est conclu");
+        assert!(
+            concluded.result().is_none(),
+            "un run annulé n'a pas de résultat accepté"
         );
     }
 }
