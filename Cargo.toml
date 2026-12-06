@@ -157,6 +157,14 @@ lymaille = ["db", "dep:lymaille", "dep:rustls", "dep:zeroize", "dep:tokio", "dep
 # Portes PostgreSQL du module `lymaille` (src/lymaille/mod.sdd, amendement #81 du 2026-11-14) :
 # seule combinaison qui met `sqlx-postgres` dans le graphe de compilation ; hors `default`.
 lymaille-pg = ["lymaille", "sea-orm/sqlx-postgres"]
+# Relais des modules amont de `lymaille` (DSD `lymaille` `DEC-33`, `DEC-34`), modèle de `lymaille-pg` :
+# une sous-feature par capacité amont, hors `default`, sans logique propre au-delà de ce que l'amont expose.
+# Métriques : relais `prometheus` de `lymaille` (client `QueryClient` fourni au montage par l'hôte).
+lymaille-prometheus = ["lymaille", "lymaille/prometheus", "vynil-core/prometheus"]
+# Logs : relais `loki` de `lymaille` (client `QueryClient` fourni au montage par l'hôte).
+lymaille-loki = ["lymaille", "lymaille/loki", "vynil-core/loki"]
+# Flux Atom/RSS : relais `feeds` de `lymaille` (récupération gardée côté serveur, accès `AdminOnly` par défaut).
+lymaille-feeds = ["lymaille", "lymaille/feeds", "vynil-core/feeds"]
 # Six features neuves de l'amendement 2026-11-24 de tooling.sdd (DSD `miryad-core` `DEC-2`), toutes
 # hors `default`, chaîne d'implications arbitrée. Vide de code pour l'instant : les modules viennent
 # par leurs propres tâches ; ces combinaisons compilent comme avant l'amendement.
