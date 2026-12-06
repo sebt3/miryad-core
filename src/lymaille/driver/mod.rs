@@ -4,6 +4,7 @@
 //! `SessionHost` de `lymaille` n'est pas utilisée : miryad assemble à chaque tour (renvoi à
 //! `DEC-7`) ; `replicas = 1`, le limiteur est local au processus (`DEC-3`).
 
+mod delegation;
 mod guard;
 mod limits;
 mod pump;

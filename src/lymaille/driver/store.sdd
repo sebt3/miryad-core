@@ -23,7 +23,7 @@ Returns:
   `load` : exactement ce que rend le store décoré. `save` : le résultat du store décoré appliqué à l'état **augmenté** ; l'état reçu n'est pas modifié.
 
 Must:
-  `save` travaille sur une **copie** de l'état, y applique `StateExtras::apply_to`, puis appelle `inner.save` sur cette copie : l'appelant garde son état intact. Les champs autres que `watchers`, `timers` et `run_handles` ne changent jamais. Une erreur du store décoré est rendue telle quelle.
+  `save` travaille sur une **copie** de l'état, y applique `StateExtras::apply_to`, puis appelle `inner.save` sur cette copie : l'appelant garde son état intact. Les champs autres que `watchers`, `timers` et `run_handles` ne changent jamais. Quand `DriverValues::run_handles` est `None` (registre de runs illisible, ./delegation.sdd), `apply_to` **laisse intacts** les `run_handles` de l'état reçu : une illisibilité ne doit jamais écrire une liste vide qui ferait perdre les runs en cours à la restauration. Une erreur du store décoré est rendue telle quelle.
   `load` délègue sans lire ni modifier le résultat : la restauration de la délégation est ./delegation.sdd `restore`, appelée par l'assemblage sur l'état relu.
   Aucun contenu de watcher, de minuteur ou de run dans une trace.
 
@@ -63,6 +63,11 @@ Scenario: une erreur du store décoré est rendue telle quelle
   Given un store factice dont `save` échoue
   When `save` est appelée
   Then la même erreur
+
+Scenario: des handles illisibles laissent ceux de l'état intacts (ajouté le 2026-12-06 à la validation du pilote)
+  Given un état qui porte déjà un handle de run et un pilote dont `values().run_handles` vaut `None` (registre empoisonné)
+  When `save` est appelée
+  Then l'état reçu par le store décoré porte toujours ce handle, et watchers et minuteurs sont ceux du pilote
 
 Scenario: un vrai pilote pose ses trois collections
   Given un `DelegationDriver` à lanceur factice portant un watcher, un minuteur et un run, et un décorateur sur un store factice
