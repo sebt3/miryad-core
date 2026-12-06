@@ -17,9 +17,10 @@
 //! # Limite
 //!
 //! Le sync démarre par un sync initial sans jeton : **les messages reçus pendant une coupure ne sont
-//! pas rattrapés** (une trace `info` l'annonce au démarrage). Un message peut être remis deux fois
-//! après une bascule de bail : le handler doit être idempotent. Détails et décisions :
-//! `dsd/miryad-core/matrix.md`.
+//! pas rattrapés** (une trace `info` l'annonce au démarrage). Sous les features `matrix` et `events`,
+//! ces messages ne deviennent jamais des événements : la même limite vaut pour le pont d'événements.
+//! Un message peut être remis deux fois après une bascule de bail : le handler doit être idempotent.
+//! Détails et décisions : `dsd/miryad-core/matrix.md`.
 
 pub mod client;
 pub mod config;
@@ -39,12 +40,17 @@ pub use client::{MatrixClient, MessageKind, MessageRelation, SessionImport};
 pub use config::MatrixConfig;
 pub use device_code::DeviceCodePrompt;
 pub use error::MatrixError;
+#[cfg(all(feature = "matrix", feature = "events"))]
+pub use events::{
+    MATRIX_BODY_MAX_BYTES, MATRIX_MESSAGE_KIND, MatrixAudienceRule, MatrixEventsBridge, register_matrix_kind,
+};
 pub use sync::{MatrixEventHandler, MatrixMessage};
 
 #[cfg(test)]
 mod tests {
-    /// Scenario « les chemins plats existent » : les neuf types ré-exportés à plat résolvent sans
-    /// nommer les sous-modules. Compilation seule.
+    /// Scenario « les chemins plats existent » : les types ré-exportés à plat résolvent sans
+    /// nommer les sous-modules. Compilation seule. Sous `matrix` et `events`, les cinq chemins du
+    /// pont d'événements sont nommés à plat en plus des neuf types de base.
     #[test]
     fn chemins_plats_resolvent_sans_structure_interne() {
         fn witness_client(
@@ -62,7 +68,19 @@ mod tests {
             _: Option<crate::matrix::MatrixMessage>,
         ) {
         }
+        #[cfg(all(feature = "matrix", feature = "events"))]
+        fn witness_bridge(
+            _: Option<crate::matrix::MatrixEventsBridge>,
+            _: Option<Box<dyn crate::matrix::MatrixAudienceRule>>,
+        ) {
+            // Les deux constantes et la fonction sont nommées par leur chemin plat.
+            let _: &'static str = crate::matrix::MATRIX_MESSAGE_KIND;
+            let _: usize = crate::matrix::MATRIX_BODY_MAX_BYTES;
+            let _ = crate::matrix::register_matrix_kind;
+        }
         witness_client(None, None, None, None, None);
         witness_events(None, None, None, None);
+        #[cfg(all(feature = "matrix", feature = "events"))]
+        witness_bridge(None, None);
     }
 }

@@ -74,7 +74,8 @@ Exposes:
     `MatrixEventHandler`, `MatrixMessage`, module `store` ; sous `matrix` et `events` : `MatrixEventsBridge`, `MatrixAudienceRule`, `register_matrix_kind`, `MATRIX_MESSAGE_KIND`, `MATRIX_BODY_MAX_BYTES`.
 
 Tasks:
-  [ ] Amendement 2026-12-06 (pont d'événements) : déclarer `events` et ré-exporter à plat sous `all(matrix, events)` ; étendre le test de chemins plats sous les deux features ; rustdoc du module. Après ./events.sdd (même lot) ; périmètre : ./mod.rs seul.
+  [x] Amendement 2026-12-06 (pont d'événements) : déclarer `events` et ré-exporter à plat sous `all(matrix, events)` ; étendre le test de chemins plats sous les deux features ; rustdoc du module. Après ./events.sdd (même lot) ; périmètre : ./mod.rs seul.
+    Validé 2026-12-06 (synthèse validator PASS, aucun écart bloquant : les cinq ré-exports à plat exacts sous `cfg(all(matrix, events))`, rien d'autre de public ; `chemins_plats_resolvent_sans_structure_interne` nomme les cinq chemins sous les deux features, rouge d'abord (5 × E0425), vert sous `matrix` seul sans eux ; rustdoc de la limite « pas de rattrapage » étendue aux événements ; fmt ; tests et clippy `--all-targets -D warnings` rc 0 sur `complet`, `vanyline`, `defaut` (module absent) et `matrix`, `events`, `matrix,events` seuls ; `cargo doc` : aucune erreur dans `src/matrix/` ; `specdd lint` 0 erreur ; seul `mod.rs` touché).
   [x] Amendement 2026-11-16 (issue #87) : ré-exporter à plat `MessageRelation` (`client::{…, MessageRelation, …}`) ; étendre le test de
     chemins plats. Dernière tâche du lot #87 côté matrix, après ./client.sdd (tâche F).
     Validé 2026-11-17 (validator GO, cycle 9, batterie 17+17 verte) : `pub use client::{MatrixClient, MessageKind, MessageRelation,
