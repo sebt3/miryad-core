@@ -55,6 +55,7 @@ Handles:
 
 Tasks:
   [ ] Tests d'abord (un par `Scenario` ci-dessous ; les clients de test se construisent comme ceux des tests de `lymaille` 0.4.0 — URL et jeton, aucune connexion), puis ./upstream.rs. Après la tâche « Features `lymaille-prometheus`, `lymaille-loki` et `lymaille-feeds` » de /miryad-core.sdd et avant les tâches d'intégration de ./interactive/assemble.sdd et ../workflow/subagent_step.sdd. Les `Scenario` sous feature (`prometheus`, `loki`, `feeds`) ne tournent que sur leur combinaison.
+    Validé partiellement 2026-12-06 (synthèse validator PASS, aucun écart bloquant, **case laissée `[ ]`** : les `Scenario` « feeds est AdminOnly par défaut et reste réglable » et « la liste réservée est triée et sans doublon » sont écrits mais n'ont jamais compilé, `lymaille-feeds` étant bloquée par `vynil-core` 0.10.0 sous `feed-rs` 3.1 — correctif amont `vynil-core` 0.10.1). Verts : les six autres `Scenario` sur `lymaille`, `lymaille-prometheus`, `lymaille-loki` et leur union ; clippy `-D warnings`, fmt, `cargo doc` (rien dans `upstream.rs` ni `mod.rs`), `specdd lint`, profil `vanyline` actuel ; le code `feeds` relu à la main sans défaut. À faire pour cocher : monter `vynil-core` à 0.10.1, rejouer ces deux tests et `clippy --features lymaille-feeds`, puis retirer les `#[allow(dead_code)]`/`unused_self` provisoires aux étapes 3 et 4 (consommateurs).
 
 Done when:
   Les `Scenario` sont verts sur chaque combinaison de features de ./../../tooling.sdd ; la spec est relue et approuvée avant ./upstream.rs.

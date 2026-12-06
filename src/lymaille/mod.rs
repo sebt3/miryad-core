@@ -136,6 +136,12 @@ mod tls;
 /// Ré-exports à plat : `PgTurnLock`, `pg_turn_lock` (amendement #81 lot 1 de ./mod.sdd).
 pub mod turn_lock;
 
+/// Modules amont de `vynil-core` relayés par `lymaille` (`src/lymaille/upstream.sdd`) : clients
+/// fournis au montage par l'application (`prometheus`, `loki`) et politique de `feeds`,
+/// enregistrés au registre `Capabilities` d'une session et noms réservés à `check_grants` selon
+/// la politique choisie par l'hôte.
+pub mod upstream;
+
 // Ré-exports à plat (ordre alphabétique des sous-modules, comme les déclarations ci-dessus) —
 // exactement la liste fermée du `Must` de ./mod.sdd et de ses amendements : lot 1
 // (`error`, `identity`, `migration`, `secret`, `store`, `tls`), amendement lot 2 (`host`, `http`,
