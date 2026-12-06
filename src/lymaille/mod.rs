@@ -147,7 +147,8 @@ pub mod upstream;
 // (`error`, `identity`, `migration`, `secret`, `store`, `tls`), amendement lot 2 (`host`, `http`,
 // `interactive`, `mcp_access`, `store`), amendement DEC-27/DEC-30 (`host`, `interactive` par son
 // chemin `event::export_typescript`, `mcp_access`) et amendement 2026-11-11 DSD `scripts-hote`
-// (`host_module`, `script_runner`). `store` et `definitions` restent aussi
+// (`host_module`, `script_runner`) et amendement 2026-12-06 DSD `lymaille` `DEC-34`
+// (`upstream`). `store` et `definitions` restent aussi
 // atteignables par leur chemin : leurs entités et stores se nomment par sous-module (collisions
 // de noms).
 pub use error::LymailleError;
@@ -167,11 +168,12 @@ pub use secret::{EnvSecretResolver, SecretResolver};
 pub use store::{AuditWriter, LymailleStores, PurgeReport, purge_sessions};
 pub use tls::install_crypto_provider;
 pub use turn_lock::{PgTurnLock, pg_turn_lock};
+pub use upstream::UpstreamModules;
 
 #[cfg(test)]
 mod tests {
     /// Scenario « les chemins plats existent » : la liste fermée du `Exposes` de `mod.sdd` et de
-    /// ses deux amendements — lot 1 : `LymailleError`, `SecretResolver`, `EnvSecretResolver`,
+    /// ses amendements — lot 1 : `LymailleError`, `SecretResolver`, `EnvSecretResolver`,
     /// `Identity`, `CallerPrincipal`, `LymailleStores`, `migrations`, `install_crypto_provider` ;
     /// amendement lot 2 : `mcp_access::server_for`, `mcp_access::SeaMcpAuth`,
     /// `interactive::{SessionManager, ManagerDeps, EventHub}`, `http::conversations_router`,
@@ -181,9 +183,9 @@ mod tests {
     /// `interactive::event::export_typescript` (promis par son chemin, non à plat),
     /// `mcp_access::{resolve_role, RoleBinding, SeaHostMcpAuth}` ; amendement 2026-11-11
     /// (DSD `scripts-hote`) : `host_module::{HostAccess, HostModule, HostFunction, HostCallError,
-    /// HostModules, HostSelect}` et `script_runner::{ScriptRunner, ScriptLimits}` — chaque item
-    /// résout depuis
-    /// `crate::lymaille::` sans nommer les sous-modules (sauf le chemin `event::export_typescript`
+    /// HostModules, HostSelect}` et `script_runner::{ScriptRunner, ScriptLimits}` ; amendement
+    /// 2026-12-06 (DSD `lymaille` `DEC-34`) : `upstream::UpstreamModules` — chaque item résout
+    /// depuis `crate::lymaille::` sans nommer les sous-modules (sauf le chemin `event::export_typescript`
     /// promis tel quel par l'amendement). Compilation seule — témoins de type en position de
     /// paramètre, rien n'est instancié ni appelé (forme des témoins `Option<>` de
     /// `../workflow/mod.rs`, qui évitent `no_effect_underscore_binding` et `type_complexity` sous
@@ -251,6 +253,8 @@ mod tests {
             _: Option<std::sync::Arc<dyn ::lymaille::TurnLock>>,
         ) {
         }
+        // Amendement 2026-12-06 (DSD `lymaille` `DEC-34`) : modules amont de `vynil-core`.
+        fn witness_upstream(_: Option<crate::lymaille::UpstreamModules>) {}
         witness(None, None, None, None, None, None);
         witness_lotte2(None, None, None, None, None, None);
         witness_hote(None, None, None, None, None, None);
@@ -258,6 +262,7 @@ mod tests {
         witness_host_modules(None, None, None, None, None, None);
         witness_script_runner(None, None);
         witness_turn_lock(None, None);
+        witness_upstream(None);
         std::hint::black_box(crate::lymaille::migrations);
         std::hint::black_box(crate::lymaille::install_crypto_provider);
         std::hint::black_box(crate::lymaille::server_for::<sea_orm::DatabaseConnection>);
