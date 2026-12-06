@@ -1,0 +1,70 @@
+Spec: store — le décorateur du store de session qui persiste l'état de délégation
+
+Purpose:
+  Faire écrire par **chaque** sauvegarde d'une session les valeurs que le pilote tient (watchers, minuteurs, handles de runs : ./delegation.sdd, `values()`) sans attendre le montage du tour suivant (DSD `miryad-core/delegation-sessions`, `FR-4`, `DEC-7`). `lymaille` 0.6.0 n'offre aucun crochet de fin de tour : seule sa façade copie ces valeurs dans l'état, et seulement au montage ; un watcher posé au dernier tour avant un arrêt du processus serait perdu. `SessionStore` n'a que `load` et `save` : le décorateur laisse `load` intact et, à `save`, copie l'état, y pose les valeurs du pilote par `SessionState::set_watchers`, `set_timers` et `set_run_handles`, puis délègue au store décoré (`SeaSessionStore`). Fichier neuf, conception.
+
+Owns:
+  ./store.rs
+
+References:
+  /dsd/miryad-core/delegation-sessions.md — `FR-4`, `DEC-7`, `AC-4`
+  ./delegation.sdd — @DriverValues, `values()` ; ./mod.sdd — enfant ; ../store/session.sdd — @SeaSessionStore
+  `lymaille` 0.6.0 : `SessionStore` (`load`, `save`), `SessionState::{set_watchers, set_timers, set_run_handles}`
+
+Exposes:
+  `StateExtras` — `pub(crate) trait` (`Send + Sync`) : `fn apply_to(&self, state: &mut SessionState)`.
+  `ExtrasSessionStore<S, E>` — `pub(crate) struct`, `Clone` quand `S` l'est : `ExtrasSessionStore::new(inner: S, extras: Arc<E>) -> Self` ; `S: SessionStore`, `E: StateExtras`. Implémente `lymaille::SessionStore`.
+  `impl<L: SubagentLauncher> StateExtras for DelegationDriver<L>` : `apply_to` pose `values()` dans `state`.
+
+Accepts:
+  `save` : tout `SessionState` ; `load` : tout identifiant de session.
+
+Returns:
+  `load` : exactement ce que rend le store décoré. `save` : le résultat du store décoré appliqué à l'état **augmenté** ; l'état reçu n'est pas modifié.
+
+Must:
+  `save` travaille sur une **copie** de l'état, y applique `StateExtras::apply_to`, puis appelle `inner.save` sur cette copie : l'appelant garde son état intact. Les champs autres que `watchers`, `timers` et `run_handles` ne changent jamais. Une erreur du store décoré est rendue telle quelle.
+  `load` délègue sans lire ni modifier le résultat : la restauration de la délégation est ./delegation.sdd `restore`, appelée par l'assemblage sur l'état relu.
+  Aucun contenu de watcher, de minuteur ou de run dans une trace.
+
+Must not:
+  Écrire à côté du store décoré, ouvrir une transaction, journaliser l'état, ou dépendre d'un type de la base : le décorateur est générique sur `S`.
+
+Depends on:
+  ./delegation.rs, `lymaille::{SessionStore, SessionState, SessionId, SessionResult}`.
+
+Tasks:
+  [ ] Tests d'abord (un store décoré factice qui consigne les états reçus, un `StateExtras` factice), puis ./store.rs ; l'implémentation de `StateExtras` pour le pilote vient avec la case suivante de ./delegation.sdd, hors de ce fichier (ce fichier la porte : écrite ici, testée avec un vrai pilote à lanceur factice).
+
+Done when:
+  Les `Scenario` sont verts sous `lymaille` ; la spec est relue et approuvée avant ./store.rs.
+
+Scenario: save écrit les valeurs du pilote dans l'état sauvegardé
+  Given un décorateur sur un store factice et des extras qui posent un watcher, un minuteur et un run
+  When `save` est appelée avec un état qui n'en porte aucun
+  Then le store factice a reçu un état portant les trois valeurs
+
+Scenario: l'état de l'appelant n'est pas modifié
+  Given le même décorateur
+  When `save(&state)` est appelée
+  Then `state` ne porte toujours aucun watcher, minuteur ni run
+
+Scenario: les autres champs passent tels quels
+  Given un état dont l'historique, la todo et les compteurs de tokens sont renseignés
+  When `save` est appelée
+  Then le store factice les reçoit inchangés
+
+Scenario: load délègue sans toucher au résultat
+  Given un store factice qui rend un état pour `s1` et rien pour `s2`
+  When `load` est appelée pour chacun
+  Then `Some(état)` identique, puis `None`
+
+Scenario: une erreur du store décoré est rendue telle quelle
+  Given un store factice dont `save` échoue
+  When `save` est appelée
+  Then la même erreur
+
+Scenario: un vrai pilote pose ses trois collections
+  Given un `DelegationDriver` à lanceur factice portant un watcher, un minuteur et un run, et un décorateur sur un store factice
+  When `save` est appelée
+  Then l'état reçu porte `driver.values()` dans ses trois champs

@@ -1,0 +1,36 @@
+Spec: mod — agrégation du module `driver` (pilotage de la délégation des sessions interactives)
+
+Purpose:
+  Contrat d'agrégation de `src/lymaille/driver/` : ce que l'hôte miryad tient **entre** les tours d'une session interactive pour que `lymaille` puisse déléguer à des sous-agents, armer des watchers et des minuteurs, relayer les notifications MCP et lancer un tour sur demande d'un watcher (DSD `miryad-core/delegation-sessions`, `DEC-7`). `lymaille` 0.6.0 offre ce pilotage par sa façade `SessionHost`, que miryad ne peut pas adopter aujourd'hui (un montage par façade alors que miryad assemble à chaque tour, un limiteur par façade, mémoire à portées implicites, `sebt3/lymaille#29`) : les briques publiques sont donc assemblées ici, et ce module est à retirer quand la façade deviendra utilisable. Aucune route, aucune migration, aucune feature neuve : compilé sous `lymaille`, le lanceur sous `lymaille` **et** `workflow`. Fichier neuf, conception.
+
+Owns:
+  ./mod.rs
+
+References:
+  ./limits.sdd, ./guard.sdd, ./pump.sdd, ./delegation.sdd, ./store.sdd, ./launcher.sdd — enfants
+  /dsd/miryad-core/delegation-sessions.md — `DEC-7`, `OI-6`
+  ../mod.sdd — amendé : `pub mod driver;` et le ré-export plat de `DelegationLimits`
+
+Exposes:
+  `DelegationLimits` (ré-exporté à plat : l'hôte règle les bornes) ; `AutoTurn`, `AutoTurnGuard`, `McpPump`, `NotificationSource`, `DelegationDriver`, `DriverDeps`, `DriverReport`, `DriverValues`, `ExtrasSessionStore`, `StateExtras` en `pub(crate)` seulement ; `SessionSubagentLauncher`, `LauncherScope`, `TurnScope` en `pub(crate)`, sous `workflow` et `lymaille`.
+
+Must:
+  Déclarer `mod limits; mod guard; mod pump; mod delegation; mod store;` (privés) et, sous `#[cfg(all(feature = "workflow", feature = "lymaille"))]`, `mod launcher;` ; ré-exporter `pub use limits::DelegationLimits;` et, en `pub(crate) use`, le reste de l'`Exposes`. Documenter dans le bloc `//!` : le rôle du module, que la façade de `lymaille` n'est pas utilisée et pourquoi (renvoi à `DEC-7`), `replicas = 1` (le limiteur est local au processus, `DEC-3`).
+  Compiler sous `#[cfg(feature = "lymaille")]`, posé dans ../mod.rs.
+
+Must not:
+  Monter une route `axum`, ouvrir un état global (`static`, `OnceLock`) ni lancer une tâche : tout objet qui vit est tenu par l'appelant (./../interactive/manager.sdd).
+
+Depends on:
+  ./limits.rs, ./guard.rs, ./pump.rs, ./delegation.rs, ./store.rs, ./launcher.rs
+
+Tasks:
+  [ ] Déclarations et ré-exports, test de chemins plats (compilation seule : `crate::lymaille::DelegationLimits` résout, les types `pub(crate)` se nomment par `crate::lymaille::driver::…`), rouge d'abord. En dernier du lot (après les six enfants) ; ../mod.rs reçoit `pub mod driver;` et le ré-export à plat par la tâche d'amendement de ../mod.sdd.
+
+Done when:
+  Le test de chemins plats est vert sous `lymaille` et sous `workflow,lymaille` ; la spec est relue et approuvée avant ./mod.rs.
+
+Scenario: les chemins plats résolvent
+  Given les features `lymaille`, puis `workflow` et `lymaille`
+  When le test de chemins plats est compilé
+  Then `DelegationLimits` résout à plat depuis `crate::lymaille` et chaque type `pub(crate)` se nomme par `crate::lymaille::driver::<Type>` ; sous `lymaille` seul, `SessionSubagentLauncher` n'existe pas

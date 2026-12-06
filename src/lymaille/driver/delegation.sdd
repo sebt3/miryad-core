@@ -1,0 +1,115 @@
+Spec: delegation — le pilote de délégation d'une session
+
+Purpose:
+  Tenir, **entre les tours** d'une session interactive, ce que la délégation de `lymaille` exige de l'hôte (DSD `miryad-core/delegation-sessions`, `FR-3` à `FR-5`, `FR-9`, `FR-10`, `DEC-7`) : le concentrateur d'événements, les watchers, les minuteurs, le registre des runs de sous-agents, le limiteur de requêtes, la boîte des messages injectés, la pompe MCP et la garde des tours automatiques. L'assemblage de ../interactive/assemble.sdd est refait à chaque tour ; ce pilote vit plus longtemps (tant que la session est chargée et armée) et lui prête ses objets partagés. Il offre : l'**avance périodique** `tick` (limiteur, minuteurs, pompe MCP, puis évaluation des watchers — l'ordre de `SessionHost::tick` de `lymaille` 0.6.0, que la façade ne permet pas d'appeler sans elle), les valeurs à **persister** avec la session, et leur **restauration tout ou rien**. Il ne lance aucun tour, ne démarre aucune tâche, ne lit aucune horloge : tout vient de l'appelant (./../interactive/manager.sdd). Fichier neuf, conception.
+
+Owns:
+  ./delegation.rs
+
+References:
+  /dsd/miryad-core/delegation-sessions.md — `FR-3` à `FR-5`, `FR-9`, `FR-10`, `DEC-5`, `DEC-7`, `AC-3` à `AC-5`, `AC-8`, `AC-9`
+  ./guard.sdd, ./pump.sdd, ./limits.sdd ; ./store.sdd — le décorateur qui écrit `values()` ; ./mod.sdd — enfant
+  `lymaille` 0.6.0 : `src/host.sdd` (`SessionHost::tick`, `restore_delegation` : ordre et règles à reprendre), `src/delegation/{sources,watcher,run,capacity}.sdd`, `src/runtime/turn.sdd` (`UserInbox`), `src/session/state.sdd` (`watchers`, `timers`, `run_handles`)
+
+Exposes:
+  `DriverDeps<L>` — `pub(crate) struct` : `registry: Arc<RunRegistry<L>>`, `limiter: Arc<InferenceLimiter>`, `hub: Arc<EventHub>`, `watchers: Arc<WatcherSet>`, `timers: Arc<TimerSource>`, `inbox: UserInbox`, `pump: McpPump`, `limits: DelegationLimits` ; `L: SubagentLauncher`.
+  `DriverValues` — `pub(crate) struct`, `Clone`, `Debug` (compte seulement), `PartialEq` : `watchers: Vec<serde_json::Value>`, `timers: Vec<serde_json::Value>`, `run_handles: Vec<serde_json::Value>`.
+  `DriverReport` — `pub(crate) struct`, `Debug`, `PartialEq` : `auto_turn: Option<AutoTurn>`, `disarmed: Vec<String>`, `failures: Vec<String>`.
+  `DelegationDriver<L>` — `pub(crate) struct` : `new(deps: DriverDeps<L>) -> Result<Self, LymailleError>` ; `tick(&self, now: Timestamp, turn_active: bool) -> Result<DriverReport, LymailleError>` ; `is_armed(&self) -> bool` ; `values(&self) -> DriverValues` ; `restore(&self, state: &SessionState, now: Timestamp) -> Result<(), LymailleError>` ; accesseurs `hub()`, `watchers()`, `timers()`, `registry()`, `limiter()`, `inbox()` rendant des `Arc` ou clones (pour l'assemblage du tour).
+
+Accepts:
+  `new` : des objets partagés déjà construits par l'hôte ; `limits` est validé par `DelegationLimits::validate`. `tick` : l'instant courant et si un tour de la session est actif. `restore` : l'état relu par `restore_session`.
+
+Returns:
+  `tick` : un `DriverReport` — le tour automatique à démarrer maintenant (`auto_turn`), les watchers désarmés et **déjà retirés** du `WatcherSet` (`disarmed`), les identifiants des watchers dont le prédicat a échoué (`failures`). `is_armed` : vrai dès qu'un watcher ou un minuteur est armé ou qu'un run de sous-agent est en cours (la session ne doit alors pas être déchargée, `FR-6`).
+
+Raises:
+  `LymailleError::InvalidDefinition` (`MRD-LYMAILLE-004`) : `limits` invalides à `new` ; un contenu persisté mal formé à `restore` (watcher qui ne compile pas, minuteur illisible, handle de run illisible). `LymailleError::Store` (`MRD-LYMAILLE-009`) à message fixe : un verrou interne empoisonné (`DelegationError::Poisoned`) à `tick`.
+
+Must:
+  `new` rattache le `TimerSource` au `EventHub` (`EventHub::attach_timers`), une fois.
+  `tick` avance, **dans cet ordre** : `InferenceLimiter::tick`, `TimerSource::tick(now)`, la pompe MCP (`McpPump::drain(hub, now)`), puis draine `EventHub::poll` et évalue chaque événement par `WatcherSet::evaluate`. Pour chaque `Triggered` : les notifications `Inject` sont versées dans la boîte (`UserInbox::send(notification.text())`, texte fixe du watcher, jamais le contenu de l'événement) ; les `launches` (identifiant du watcher, texte fixe) et les échecs de prédicat sont réunis. Les `launches` de l'avance (même vides) passent par `AutoTurnGuard::offer(launches, now, turn_active)` : `start` devient `DriverReport::auto_turn`, `disarm` retire chaque watcher du `WatcherSet` (`WatcherSet::remove`) et devient `DriverReport::disarmed`.
+  `values()` rend les valeurs courantes (`WatcherSet::to_values`, `TimerSource::to_values`, les `RunRegistry::records()` sérialisés en JSON) ; deux appels consécutifs sans changement rendent des valeurs égales.
+  `restore` est **tout ou rien** sur les trois collections : il valide d'abord le contenu de `state` sans rien toucher (`WatcherSet::from_values`, `TimerSource` lu sans remplacement, handles de runs désérialisés), puis seulement remplace (minuteurs par `TimerSource::restore_values` — qui tire les échéances manquées une fois —, watchers par `WatcherSet::restore_from`, runs par `RunRegistry::restore`, qui produit l'événement de fin « interrompu » d'un run non terminé, `agent-sessions/delegation#FR-14`). Un contenu absent se lit comme un ensemble vide ; un contenu invalide refuse tout et laisse les trois collections telles qu'elles étaient.
+  Aucune trace ne porte un texte de watcher, un contenu de notification, un identifiant de session ni une tâche confiée à un sous-agent.
+
+Must not:
+  Lancer un tour, démarrer une tâche ou un minuteur système, lire une horloge ou la base, créer ou résoudre un utilisateur. Évaluer un prédicat hors de `tick`. Conserver un jeton.
+
+Depends on:
+  ./guard.rs, ./pump.rs, ./limits.rs, ../error.rs, `lymaille::{RunRegistry, SubagentLauncher, InferenceLimiter, EventHub, WatcherSet, TimerSource, UserInbox, SessionState, Timestamp}`, @serde_json, @tracing.
+
+Tasks:
+  [ ] Construction, accesseurs, `is_armed` et `values` : tests d'abord (un lanceur factice, un `Timestamp` construit), puis ./delegation.rs (partie construction et valeurs).
+  [ ] `tick` : l'ordre des quatre avances, la pompe, `Inject` vers la boîte, les échecs de prédicat ; tests d'abord, puis le corps de `tick` sans la garde (`auto_turn` toujours `None` à cette case).
+  [ ] `tick` et la garde : `launches` → `AutoTurnGuard::offer`, désarmement retiré du `WatcherSet` ; tests d'abord, puis le branchement.
+  [ ] `restore` tout ou rien et l'événement « interrompu » d'un run non terminé ; tests d'abord, puis ./delegation.rs.
+  [ ] Cohérence : un aller-retour `values()` → état → `restore()` rend les mêmes watchers, minuteurs et runs ; test d'abord (aucun nouveau code attendu).
+
+Done when:
+  Les `Scenario` sont verts sous `lymaille` ; la spec est relue et approuvée avant ./delegation.rs.
+
+Scenario: un pilote neuf n'est pas armé
+  Given un pilote sans watcher, sans minuteur et sans run
+  When `is_armed` est appelée
+  Then faux ; avec un watcher ajouté au `WatcherSet`, vrai ; avec un minuteur d'échéance, vrai ; retirés, de nouveau faux
+
+Scenario: un run en cours arme le pilote
+  Given un lanceur factice qui ne termine pas et un run démarré par le registre
+  When `is_armed` est appelée
+  Then vrai, et faux une fois le run annulé et terminé
+
+Scenario: l'avance suit l'ordre du contrat
+  Given un limiteur, un minuteur échu, une source MCP prête et un watcher qui accepte les événements de ces deux sources
+  When `tick` est appelée
+  Then le limiteur avance, le minuteur tire son événement, la notification MCP est livrée masquée, puis les watchers sont évalués sur les deux événements (le watcher de la source `mcp` voit l'événement MCP, celui de la source `timer` le minuteur)
+
+Scenario: Inject va à la boîte avec le texte fixe, jamais le contenu
+  Given un watcher `Inject("pods prêts")` sur la source `mcp` et une notification dont les paramètres portent `secret-123`
+  When `tick` est appelée
+  Then la boîte reçoit « pods prêts » et ne contient `secret-123` nulle part
+
+Scenario: un prédicat qui échoue est signalé sans effet de bord
+  Given un watcher dont le prédicat appelle une fonction interdite
+  When `tick` est appelée
+  Then `failures` nomme ce watcher, la boîte est vide, `auto_turn` est `None`
+
+Scenario: un LaunchTurn devient un tour automatique unique
+  Given deux watchers `LaunchTurn` sur la source `timer` dont les minuteurs échoient au même tick, et `turn_active` faux
+  When `tick` est appelée
+  Then `auto_turn` fusionne leurs deux textes fixes en un tour ; rien n'est lancé par le pilote lui-même
+
+Scenario: un tour actif diffère le LaunchTurn
+  Given la même situation avec `turn_active` vrai, puis un second `tick` avec `turn_active` faux
+  When les deux avances sont jouées
+  Then le premier rend `auto_turn` à `None`, le second le démarre
+
+Scenario: le plafond horaire désarme et retire le watcher
+  Given un pilote à `auto_turns_per_hour` de 1, un tour déjà démarré et un watcher `LaunchTurn` qui se redéclenche
+  When `tick` est appelée
+  Then `disarmed` nomme ce watcher et `WatcherSet::watchers()` ne le contient plus
+
+Scenario: les valeurs persistées portent les trois collections
+  Given un watcher, un minuteur et un run en cours
+  When `values()` est appelée
+  Then les trois vecteurs ne sont pas vides, et un second appel rend des valeurs égales
+
+Scenario: une restauration valide remplace tout
+  Given un état portant un watcher, un minuteur échu depuis une minute et un run non terminé
+  When `restore` est appelée
+  Then les watchers et minuteurs sont ceux de l'état, le minuteur échu tire un événement (une fois), le run non terminé produit l'événement « interrompu » référençant sa session
+
+Scenario: un contenu invalide ne touche rien
+  Given un pilote armé d'un watcher `w1` et un état dont le minuteur est mal formé
+  When `restore` est appelée
+  Then `InvalidDefinition`, et `w1` est toujours là, les minuteurs et les runs inchangés
+
+Scenario: un watcher dont le prédicat ne compile pas ne touche rien non plus
+  Given un état dont le watcher a un prédicat invalide mais dont le minuteur est valide
+  When `restore` est appelée
+  Then `InvalidDefinition` et les minuteurs sont restés ce qu'ils étaient
+
+Scenario: des limites invalides sont refusées à la construction
+  Given `DelegationLimits` dont `max_pinned_sessions` vaut 0
+  When `new` est appelée
+  Then `InvalidDefinition` (`MRD-LYMAILLE-004`) nommant le champ

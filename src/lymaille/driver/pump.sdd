@@ -1,0 +1,71 @@
+Spec: pump — la pompe des notifications MCP vers le concentrateur d'événements
+
+Purpose:
+  Faire remonter les notifications que les serveurs MCP d'une session émettent (`notifications/resources/updated`, `…/list_changed`, journaux) jusqu'aux watchers de cette session, sans jamais attendre (DSD `miryad-core/delegation-sessions`, `FR-10`, `OI-4`, `DEC-7`). Depuis `lymaille` 0.6.0 la lecture est **synchrone et non bloquante** (`McpConnector::try_next_notification`) : la pompe n'est donc pas une tâche, c'est une fonction que l'avance périodique de ./delegation.sdd appelle. Les paramètres d'une notification sont du texte d'un serveur tiers : ils sont masqués par le `Redactor` de la session avant d'atteindre le concentrateur (règle de `lymaille` `modules/mcp.sdd`, l'appelant masque). Fichier neuf, conception.
+
+Owns:
+  ./pump.rs
+
+References:
+  /dsd/miryad-core/delegation-sessions.md — `FR-10`, `DEC-6`, `DEC-7`, `OI-4`, `AC-9`
+  ./delegation.sdd — l'appelant ; ./mod.sdd — enfant ; ../mcp_mount.sdd — les connecteurs montés (la livraison des connecteurs à la pompe est la tâche de cette spec au lot suivant)
+  `lymaille` 0.6.0 : `McpNotification` (`server()`, `method()`, `params()`), `EventHub::notify(source, name, data, at)`, `Redactor::redact_json`, `src/host.sdd` (`with_mcp_pump`, précédent de la façade)
+
+Exposes:
+  `NotificationSource` — `pub(crate) trait` (`Send + Sync`) : `fn try_next(&self) -> Option<McpNotification>` — rend une notification prête, `None` quand rien n'est prêt (jamais d'attente).
+  `MAX_PER_DRAIN` — `pub(crate) const usize = 256` : bornes de notifications lues **par source** et par appel (la file amont est elle-même bornée à 256).
+  `McpPump` — `pub(crate) struct`, `Clone`, `Debug` manuel (nombre de sources seulement) : `McpPump::new(sources: Vec<Arc<dyn NotificationSource>>, redactor: Arc<Redactor>) -> Self` ; `drain(&self, hub: &EventHub, now: Timestamp) -> usize`.
+
+Accepts:
+  `drain` : le concentrateur de la session et l'instant de l'avance en cours.
+
+Returns:
+  `drain` : le nombre de notifications livrées au concentrateur.
+
+Must:
+  `drain` parcourt les sources dans l'ordre fourni et lit chacune jusqu'à `None` ou `MAX_PER_DRAIN` notifications : une source bavarde ne prive pas les suivantes. Chaque notification devient `hub.notify("mcp", method, data, now)` avec `data = {"server": <serveur>, "params": <paramètres masqués>}` (`Redactor::redact_json`). Un échec de `notify` ne s'arrête pas : trace `tracing::warn!` à message fixe (sans serveur, méthode ni paramètres), la notification est perdue, la lecture continue.
+  Ne bloque jamais, n'attend aucun futur, n'ouvre aucune connexion : elle ne lit que ce que les connecteurs ont déjà reçu.
+  Une pompe sans source rend `0` sans toucher au concentrateur.
+
+Must not:
+  Journaliser le nom d'un serveur, une méthode, un paramètre ou une valeur d'une notification. Faire entrer le contenu d'une notification dans un prompt : un watcher n'injecte que son texte fixe (`lymaille` `delegation#FR-8`). Lancer une tâche ou posséder un état entre deux appels.
+
+Depends on:
+  `lymaille::{McpNotification, EventHub, Redactor, Timestamp}`, @serde_json, @tracing.
+
+Tasks:
+  [ ] Tests d'abord (un par `Scenario`, sources factices à file préprogrammée), puis ./pump.rs.
+  [ ] La livraison des connecteurs de ../mcp_mount.rs à la pompe (`NotificationSource` pour le connecteur monté, conservation d'un `Arc` par `mount_role`) est une case d'amendement de ../mcp_mount.sdd (lot d'intégration, DSD `DEC-6`) ; elle n'est pas écrite ici.
+
+Done when:
+  Les `Scenario` sont verts sous `lymaille` ; la spec est relue et approuvée avant ./pump.rs.
+
+Scenario: une notification prête atteint le concentrateur, masquée
+  Given une source qui porte une notification de paramètres `{"token": "s3cr3t-token"}` et un `Redactor` qui connaît `s3cr3t-token`
+  When `drain` est appelée
+  Then `drain` rend 1, le concentrateur a reçu un événement de source `mcp` et de nom la méthode, dont les données portent le serveur et des paramètres où `s3cr3t-token` n'apparaît pas
+
+Scenario: aucune attente, aucune notification
+  Given une source vide
+  When `drain` est appelée
+  Then `drain` rend 0 et rend la main aussitôt (le test n'a pas de runtime asynchrone)
+
+Scenario: une source bavarde est bornée
+  Given une source qui porte 300 notifications et une seconde qui en porte 1
+  When `drain` est appelée
+  Then 257 notifications sont livrées (256 de la première, 1 de la seconde) et la première en garde 44 pour l'appel suivant
+
+Scenario: l'ordre des sources est celui fourni
+  Given deux sources portant chacune une notification, de méthodes `a` puis `b`
+  When `drain` est appelée
+  Then le concentrateur reçoit `a` avant `b`
+
+Scenario: un échec de livraison ne perd que cette notification
+  Given un concentrateur qui refuse la première notification et accepte les suivantes
+  When `drain` est appelée sur trois notifications
+  Then `drain` rend 2 et une trace `warn` à message fixe est émise sans serveur, méthode ni paramètres
+
+Scenario: le Debug ne montre aucun contenu
+  Given une pompe à deux sources
+  When elle est formatée par `{:?}`
+  Then le texte contient le nombre de sources et aucun nom de serveur

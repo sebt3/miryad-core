@@ -1,0 +1,60 @@
+Spec: limits — les bornes de la délégation dans les sessions interactives
+
+Purpose:
+  Porter les bornes que l'hôte règle pour le pilotage de la délégation (DSD `miryad-core/delegation-sessions`, `DEC-2`, `DEC-5`, `OI-1`, `OI-2`) : intervalle minimal et plafond horaire des tours lancés par un watcher, plafond de sessions épinglées et durée d'un épinglage, cadence de l'avance périodique. Un seul type, des valeurs par défaut conservatrices arbitrées par le développeur principal le 2026-12-06, une validation qui refuse une borne nulle. Aucune lecture d'environnement : l'hôte construit la valeur. Fichier neuf, conception.
+
+Owns:
+  ./limits.rs
+
+References:
+  /dsd/miryad-core/delegation-sessions.md — `DEC-2` (20 sessions, 4 h), `DEC-5` (10 s, 60 tours par heure), `OI-1`, `OI-2`, `FR-6`, `FR-9`
+  ./mod.sdd — enfant ; ../error.sdd — @LymailleError (`InvalidDefinition`, `MRD-LYMAILLE-004`)
+
+Exposes:
+  `DelegationLimits` — `pub struct`, champs `pub`, `Clone`, `Copy`, `Debug`, `PartialEq`, `Eq` : `auto_turn_min_interval: std::time::Duration`, `auto_turns_per_hour: u32`, `max_pinned_sessions: usize`, `max_pin_duration: std::time::Duration`, `tick_interval: std::time::Duration`.
+  `impl Default for DelegationLimits` : `auto_turn_min_interval` = 10 s, `auto_turns_per_hour` = 60, `max_pinned_sessions` = 20, `max_pin_duration` = 4 h, `tick_interval` = 5 s (**ASSUMPTION** : la cadence de l'avance périodique n'a pas été arbitrée ; 5 s tient sous l'intervalle minimal de 10 s et reste négligeable en charge).
+  `DelegationLimits::validate(&self) -> Result<(), LymailleError>`.
+
+Accepts:
+  `validate` : toute valeur de `DelegationLimits`.
+
+Returns:
+  `validate` : `Ok(())` quand **chaque** borne est strictement positive et que `tick_interval` ne dépasse pas `auto_turn_min_interval`.
+
+Raises:
+  `LymailleError::InvalidDefinition` (`MRD-LYMAILLE-004`) à message fixe nommant la borne fautive (« delegation limit invalid: <champ> ») : une durée nulle, `auto_turns_per_hour` nul, `max_pinned_sessions` nul, ou `tick_interval` supérieur à `auto_turn_min_interval` (une avance plus lente que l'intervalle minimal rendrait celui-ci inobservable).
+
+Must:
+  `validate` examine les bornes dans l'ordre de la déclaration des champs et rend la **première** fautive. Compiler sous `#[cfg(feature = "lymaille")]`.
+
+Must not:
+  Lire l'environnement, un fichier ou la base. Accepter une borne nulle « pour désactiver » : désactiver la délégation, c'est ne pas la monter, pas la rendre infinie.
+
+Depends on:
+  ../error.rs, @std::time::Duration.
+
+Tasks:
+  [ ] Tests d'abord (un par `Scenario`), puis ./limits.rs. Les déclarations de ./mod.rs sont la tâche de ./mod.sdd (même lot).
+
+Done when:
+  Les `Scenario` sont verts sous `lymaille` ; la spec est relue et approuvée avant ./limits.rs.
+
+Scenario: les défauts sont ceux de l'arbitrage du 2026-12-06
+  Given `DelegationLimits::default()`
+  When ses champs sont lus
+  Then 10 s, 60 par heure, 20 sessions, 4 h et 5 s, et `validate` rend `Ok(())`
+
+Scenario: une borne nulle est refusée en nommant le champ
+  Given une valeur par défaut dont `auto_turns_per_hour` vaut 0
+  When `validate` est appelée
+  Then `InvalidDefinition` (`MRD-LYMAILLE-004`) dont le texte nomme `auto_turns_per_hour`
+
+Scenario: la première borne fautive est rendue
+  Given une valeur dont `auto_turn_min_interval` et `max_pinned_sessions` valent 0
+  When `validate` est appelée
+  Then l'erreur nomme `auto_turn_min_interval` (ordre de la déclaration)
+
+Scenario: une avance plus lente que l'intervalle minimal est refusée
+  Given `tick_interval` de 30 s et `auto_turn_min_interval` de 10 s
+  When `validate` est appelée
+  Then `InvalidDefinition` nommant `tick_interval`

@@ -1,0 +1,74 @@
+Spec: launcher — le lanceur de sous-agents d'une session interactive
+
+Purpose:
+  Brancher le module `delegate` de `lymaille` sur le moteur de sous-agents que miryad possède déjà (DSD `miryad-core/delegation-sessions`, `FR-1`, `FR-2`, `FR-7`, `DEC-5` (e)). `RunRegistry<L>` exige un `SubagentLauncher` : « l'hôte assemble le sous-agent de la requête (définition, profil, fournisseur, toolsets du sous-agent, modules natifs sans `delegate`, `TurnRunner`) et le mène à son terme ». Ce travail existe : c'est `SubagentStep::run` (../../workflow/subagent_step.sdd), qui assemble et mène un sous-agent batch **sous les droits** d'un principal. Ce fichier n'en recopie rien : il adapte une `LaunchRequest` à la nouvelle entrée `SubagentStep::run_delegated` de cette spec (amendement du 2026-12-06 de ../../workflow/subagent_step.sdd), sous le **principal de la session** (jamais plus de droits que l'utilisateur, `FR-2`), avec le contexte de toolsets de la session. Comme le registre est tenu par le pilote **entre** les tours alors que le contexte et l'éventuel jeton sont ceux du tour en cours, le lanceur lit une **portée de tour** que l'assemblage pose à chaque montage. Fichier neuf, conception.
+
+Owns:
+  ./launcher.rs
+
+References:
+  /dsd/miryad-core/delegation-sessions.md — `FR-1`, `FR-2`, `FR-7`, `DEC-5` (e), `CON-1`, `CON-2`, `CON-4`, `AC-1`, `AC-2`
+  ../../workflow/subagent_step.sdd — @SubagentStep, `run_delegated` (amendement 2026-12-06) ; ./mod.sdd — enfant ; ./delegation.sdd — le registre est tenu par le pilote
+  `lymaille` 0.6.0 : `SubagentLauncher`, `LaunchRequest` (`subagent()`, `task()`, `run()`, `session()`, `resumed()`, `cancel()`, `collector()`), `DelegationError::Launch`, `SubagentOutcome`
+
+Exposes:
+  `TurnScope` — `pub(crate) struct`, `Debug` manuel (jamais le jeton) : `context: ToolsetContext` (le contexte de toolsets de la session, lu seul), `token: Option<Zeroizing<String>>` (le jeton interactif du tour, `None` pour un tour automatique ou une session sans jeton).
+  `LauncherScope` — `pub(crate) struct`, `Clone`, `Default` (vide) : `set(&self, scope: TurnScope)`, `clear(&self)`, `is_set(&self) -> bool`.
+  `SessionSubagentLauncher` — `pub(crate) struct`, `Debug` manuel (jamais le sujet ni le jeton) : `SessionSubagentLauncher::new(step: Arc<SubagentStep>, subject: String, parent: SessionId, scope: LauncherScope) -> Self` ; implémente `lymaille::SubagentLauncher`.
+
+Accepts:
+  `launch(request)` : une `LaunchRequest` produite par `RunRegistry` après contrôle de la liste des sous-agents que la définition de l'agent principal autorise (`delegate` refuse avant tout lancement un nom hors liste).
+
+Returns:
+  `Ok(SubagentOutcome)` quand le run batch s'est déroulé (la valeur dit seulement comment le lancement s'est passé ; le registre lit l'issue dans le collecteur de la requête) ; `Err(DelegationError::Launch)` quand le sous-agent n'a pas pu être assemblé ou mené.
+
+Raises:
+  `DelegationError::Launch` — **sans** cause, sans nom de sous-agent, sans tâche, sans sujet ni jeton : la cause (`StepError` : définition introuvable, droit réservé refusé, serveur MCP refusé…) reste dans une trace `tracing::warn!` à message fixe.
+
+Must:
+  `launch` lit la **portée de tour** ; si elle n'est pas posée (aucun tour en cours : un run ne se lance que depuis un tour), `Err(Launch)` sans rien assembler.
+  `launch` passe à `SubagentStep::run_delegated` : le nom du sous-agent, la tâche, **le sujet de la session** (le principal est reconstruit depuis la table des utilisateurs à chaque lancement, droits relus, rien de mis en cache), l'identifiant de session de la requête (neuf, ou à reprendre quand `resumed()`), la session parente, le contexte de la portée de tour, le jeton de la portée (un **clone** : la portée pourra être effacée à la fin du tour sans toucher un run en cours), la `CancelHandle` de la requête (l'annulation du parent se propage, `lymaille` `delegation#FR-7`) et le collecteur de la requête.
+  Un run lancé pendant un tour continue après lui avec **sa** copie du jeton, bornée par la durée maximale d'un run de sous-agent du step (`DEFAULT_MAX_SECS` de ../../workflow/subagent_step.sdd) : le jeton ne survit jamais à son run, et aucun run ne s'en sert après sa fin (`DEC-5` (e)).
+  `LauncherScope::set` remplace la portée précédente ; `clear` l'efface ; deux clones partagent la même portée.
+
+Must not:
+  Assembler un sous-agent elle-même ou recopier du code de ../../workflow/subagent_step.rs. Accorder un droit que le principal de la session n'a pas. Mettre le jeton, le sujet, le nom du sous-agent, la tâche ou le texte d'une erreur dans une erreur, un `Debug`, une trace ou un événement. Lancer un sous-agent depuis un autre sous-agent (le module `delegate` n'existe pas dans leur moteur, `CON-1` ; le step ne le monte pas non plus).
+
+Depends on:
+  ../../workflow/subagent_step.rs (`SubagentStep::run_delegated`), `lymaille::{SubagentLauncher, LaunchRequest, DelegationError, SubagentOutcome, SessionId, ToolsetContext}`, @zeroize, @tracing.
+
+Tasks:
+  [ ] Après la tâche « `run_delegated` » de ../../workflow/subagent_step.sdd : tests d'abord (un `SubagentStep` à fournisseur scripté comme les tests de ce fichier, un hôte factice), puis ./launcher.rs.
+
+Done when:
+  Les `Scenario` sont verts sous `workflow` et `lymaille` ; la spec est relue et approuvée avant ./launcher.rs.
+
+Scenario: sans portée de tour, rien n'est lancé
+  Given un lanceur dont la portée n'a jamais été posée
+  When `launch` est appelée
+  Then `Err(DelegationError::Launch)` et aucune requête ne part vers le fournisseur
+
+Scenario: un run se mène sous les droits de la session
+  Given un lanceur, une portée posée, un sous-agent défini au catalogue et un fournisseur scripté qui soumet un résultat conforme
+  When `launch` est appelée
+  Then le collecteur de la requête est conclu `Valid` avec ce résultat
+
+Scenario: un module réservé est refusé à un non-admin
+  Given un sous-agent dont un toolset dépend d'un module réservé aux administrateurs et une session d'un non-admin
+  When `launch` est appelée
+  Then `Err(Launch)` sans exécution (aucune requête au fournisseur) et la trace `warn` ne contient ni le sujet ni le nom du module
+
+Scenario: l'annulation du parent propage
+  Given un run en cours et la `CancelHandle` de la requête annulée
+  When le run se termine
+  Then il se termine annulé, sans résultat accepté
+
+Scenario: le jeton est cloné, pas partagé
+  Given une portée posée avec un jeton puis effacée avant la fin du run
+  When le run lancé avant l'effacement continue
+  Then il garde sa copie jusqu'à sa fin et un nouveau lancement après l'effacement échoue (`Err(Launch)`)
+
+Scenario: les Debug ne révèlent rien
+  Given un lanceur et une portée portant le jeton `s3cr3t-token` pour le sujet `alice`
+  When ils sont formatés par `{:?}`
+  Then ni `s3cr3t-token` ni `alice` n'y figurent

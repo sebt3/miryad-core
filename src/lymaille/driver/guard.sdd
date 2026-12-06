@@ -1,0 +1,75 @@
+Spec: guard — la garde des tours lancés par un watcher
+
+Purpose:
+  Décider, pour **une** session, quand une demande de tour automatique (`WatcherAction::LaunchTurn` d'un watcher) devient un tour (DSD `miryad-core/delegation-sessions`, `FR-9`, `DEC-5`, `OI-1`) : un tour déjà actif n'est jamais interrompu, les demandes en attente fusionnent en un seul tour, un intervalle minimal sépare deux tours automatiques, un plafond horaire borne leur nombre et, une fois atteint, **désarme** les watchers demandeurs au lieu de retenter sans fin. Fonction pure de l'état de la garde et de l'instant donné : aucune horloge, aucune E/S, aucune tâche. Fichier neuf, conception.
+
+Owns:
+  ./guard.rs
+
+References:
+  /dsd/miryad-core/delegation-sessions.md — `FR-9`, `DEC-5`, `OI-1`, `AC-8`
+  ./limits.sdd — @DelegationLimits ; ./mod.sdd — enfant ; `lymaille::Timestamp`
+
+Exposes:
+  `AutoTurn` — `pub(crate) struct`, `Clone`, `Debug`, `PartialEq`, `Eq` : `text: String` (les textes fixes des demandes fusionnées, joints par un saut de ligne, dans l'ordre d'arrivée), `watchers: Vec<String>` (leurs identifiants, dans le même ordre, sans doublon).
+  `GuardOutcome` — `pub(crate) struct`, `Debug`, `PartialEq`, `Eq` : `start: Option<AutoTurn>`, `disarm: Vec<String>`.
+  `AutoTurnGuard` — `pub(crate) struct`, `Debug` : `AutoTurnGuard::new(limits: DelegationLimits) -> Self` ; `offer(&mut self, launches: &[(String, String)], now: Timestamp, turn_active: bool) -> GuardOutcome` ; `pending(&self) -> usize`.
+
+Accepts:
+  `offer` : une liste de demandes (identifiant du watcher, texte fixe), éventuellement vide, l'instant courant, et si un tour de la session est actif.
+
+Returns:
+  `GuardOutcome` : `start` à `Some` quand un tour automatique doit démarrer **maintenant** ; `disarm` : les identifiants de watchers à retirer parce que le plafond horaire est atteint. Les deux ne sont jamais renseignés en même temps. `pending` : le nombre de watchers dont la demande attend.
+
+Must:
+  `offer` ajoute d'abord les demandes à l'attente : un watcher déjà en attente garde sa **première** demande (pas de doublon), l'ordre d'arrivée est conservé. Puis, dans cet ordre : (1) attente vide → `GuardOutcome` vide ; (2) `turn_active` → rien ne démarre, l'attente reste ; (3) les démarrages de moins de 3 600 s sont seuls comptés ; s'ils sont déjà `auto_turns_per_hour`, **toute** l'attente est désarmée (`disarm` = ses identifiants, l'attente est vidée, rien ne démarre) ; (4) le dernier démarrage date de moins de `auto_turn_min_interval` → rien ne démarre, l'attente reste ; (5) sinon l'attente fusionne en un `AutoTurn`, le démarrage est enregistré à `now`, l'attente est vidée.
+  Appelée à **chaque** avance, même sans nouvelle demande : c'est ainsi qu'une attente différée finit par démarrer.
+  Un `now` antérieur au dernier démarrage (horloge qui recule) est traité comme égal : l'intervalle n'est pas franchi.
+  Arithmétique vérifiée (`arithmetic_side_effects` est `deny`) ; aucun `unwrap`, `expect` ni indexation non gardée.
+
+Must not:
+  Lire une horloge, une base ou le contenu d'un événement. Journaliser un texte de demande. Démarrer un tour quand `turn_active` est vrai. Retenter un watcher désarmé : le retirer du `WatcherSet` est le travail de l'appelant (./delegation.sdd).
+
+Depends on:
+  ./limits.rs, `lymaille::Timestamp`.
+
+Tasks:
+  [ ] Tests d'abord (un par `Scenario`, horloge simulée par des `Timestamp` construits), puis ./guard.rs.
+
+Done when:
+  Les `Scenario` sont verts sous `lymaille` ; la spec est relue et approuvée avant ./guard.rs.
+
+Scenario: une demande isolée démarre un tour
+  Given une garde neuve aux défauts et une demande (`w1`, « relance »)
+  When `offer` est appelée avec `turn_active` faux
+  Then `start` porte le texte « relance » et le watcher `w1`, `disarm` est vide, `pending()` vaut 0
+
+Scenario: un tour actif diffère sans rien perdre
+  Given la même demande et `turn_active` vrai
+  When `offer` est appelée, puis de nouveau, vide, avec `turn_active` faux
+  Then le premier appel ne démarre rien et `pending()` vaut 1 ; le second démarre le tour
+
+Scenario: les demandes en attente fusionnent en un seul tour
+  Given deux demandes (`w1`, « a ») et (`w2`, « b ») offertes pendant un tour actif, puis `w1` de nouveau avec un autre texte
+  When `offer` est appelée avec `turn_active` faux
+  Then un seul `AutoTurn` de texte « a\nb » pour les watchers `[w1, w2]` (la première demande de `w1` est gardée)
+
+Scenario: l'intervalle minimal sépare deux tours
+  Given un tour démarré à t0 et une nouvelle demande à t0 + 4 s (défauts : 10 s)
+  When `offer` est appelée à t0 + 4 s, puis à t0 + 10 s
+  Then rien à t0 + 4 s (`pending()` vaut 1), le tour démarre à t0 + 10 s
+
+Scenario: le plafond horaire désarme au lieu de retenter
+  Given soixante tours démarrés dans la dernière heure et une demande de `w9`
+  When `offer` est appelée
+  Then `disarm` vaut `[w9]`, rien ne démarre, `pending()` vaut 0
+
+Scenario: les démarrages de plus d'une heure ne comptent plus
+  Given soixante démarrages tous vieux de plus de 3 600 s
+  When une demande est offerte
+  Then un tour démarre
+
+Scenario: une horloge qui recule ne franchit pas l'intervalle
+  Given un tour démarré à t0 et une demande à t0 − 1 s
+  When `offer` est appelée
+  Then rien ne démarre et l'attente reste
