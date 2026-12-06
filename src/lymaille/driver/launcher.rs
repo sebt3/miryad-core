@@ -1,0 +1,756 @@
+//! Lanceur de sous-agents d'une session interactive (`./launcher.sdd`, DSD
+//! `miryad-core/delegation-sessions`, `FR-1`, `FR-2`, `FR-7`, `DEC-5` (e)) : il adapte une
+//! `LaunchRequest` de `lymaille` à `SubagentStep::run_delegated` (`./../../workflow/subagent_step.sdd`),
+//! sous le **principal de la session** (jamais plus de droits que l'utilisateur, `FR-2`), avec le
+//! contexte de toolsets de la session. Rien n'est assemblé ici : le registre est tenu entre les
+//! tours par le pilote (`./delegation.sdd`), alors que le contexte et l'éventuel jeton sont ceux du
+//! tour en cours — le lanceur lit une **portée de tour** que l'assemblage pose à chaque montage
+//! (`./../interactive/assemble.sdd`, lot d'intégration).
+//!
+//! `launch` ne connaît qu'une erreur : [`DelegationError::Launch`], sans cause — la cause
+//! ([`StepError`](crate::workflow::step::StepError) : définition introuvable, droit réservé refusé,
+//! serveur MCP refusé…) reste dans une trace `tracing::warn!` à **message fixe**, jamais dans
+//! l'erreur, un `Debug` ni une trace à contenu (sujet, jeton, nom de sous-agent, tâche).
+
+use std::fmt;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::MutexGuard;
+use std::sync::PoisonError;
+
+use zeroize::Zeroizing;
+
+use ::lymaille::{
+    DelegationError, DelegationResult, LaunchRequest, SessionId, SubagentLauncher, SubagentOutcome,
+    ToolsetContext,
+};
+
+use crate::workflow::subagent_step::{DelegatedRun, SubagentStep};
+
+/// Portée de tour (`./launcher.sdd`) : le contexte de toolsets de la session et le jeton
+/// interactif du tour, posés par l'assemblage à chaque montage. Le `Debug` est manuel — jamais le
+/// jeton, jamais le contexte.
+#[derive(Clone)]
+// Allow provisoire : consommateur ./../interactive/assemble.sdd (lot d'intégration) ; l'allow
+// disparaît avec lui. ./launcher.sdd.
+#[allow(dead_code)]
+pub(crate) struct TurnScope {
+    /// Le contexte de toolsets de la session, lu seul.
+    context: ToolsetContext,
+    /// Le jeton interactif du tour — `None` pour un tour automatique ou une session sans jeton.
+    token: Option<Zeroizing<String>>,
+}
+
+impl fmt::Debug for TurnScope {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TurnScope").finish_non_exhaustive()
+    }
+}
+
+/// Porteur de la portée de tour (`./launcher.sdd`) : partagé par clone (`Arc<Mutex<…>>`) — deux
+/// clones partagent la même portée. `set` remplace la portée précédente ; `clear` l'efface.
+#[derive(Clone, Default, Debug)]
+// Allow provisoire : consommateur ./../interactive/assemble.sdd (lot d'intégration) ; l'allow
+// disparaît avec lui. ./launcher.sdd.
+#[allow(dead_code)]
+pub(crate) struct LauncherScope {
+    inner: Arc<Mutex<Option<TurnScope>>>,
+}
+
+// Allow provisoire : consommateur ./../interactive/assemble.sdd (lot d'intégration) ; l'allow
+// disparaît avec lui. ./launcher.sdd.
+#[allow(dead_code)]
+impl LauncherScope {
+    /// Pose la portée, en remplace la précédente.
+    pub(crate) fn set(&self, scope: TurnScope) {
+        *lock(&self.inner) = Some(scope);
+    }
+
+    /// Efface la portée.
+    pub(crate) fn clear(&self) {
+        *lock(&self.inner) = None;
+    }
+
+    /// Whether a scope is set.
+    pub(crate) fn is_set(&self) -> bool {
+        lock(&self.inner).is_some()
+    }
+
+    /// Un **clone** de la portée courante : le run en garde sa propre copie — effacer la portée à
+    /// la fin du tour ne touche pas un run en cours (`DEC-5` (e)).
+    fn current(&self) -> Option<TurnScope> {
+        lock(&self.inner).clone()
+    }
+}
+
+/// Verrou de la portée, poison récupéré (même motif que `./../interactive/manager.rs`) : la portée
+/// ne porte aucun invariant qu'un poison puisse rompre.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Lanceur de sous-agents d'une session interactive (`./launcher.sdd`) : il implémente
+/// `lymaille::SubagentLauncher` en déléguant à [`SubagentStep::run_delegated`], sous le sujet de la
+/// session. Le `Debug` est manuel — jamais le sujet, jamais le jeton.
+// Allow provisoire : consommateur ./../interactive/assemble.sdd (lot d'intégration) ; l'allow
+// disparaît avec lui. ./launcher.sdd.
+#[allow(dead_code)]
+pub(crate) struct SessionSubagentLauncher {
+    step: Arc<SubagentStep>,
+    subject: String,
+    parent: SessionId,
+    scope: LauncherScope,
+}
+
+impl fmt::Debug for SessionSubagentLauncher {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SessionSubagentLauncher").finish_non_exhaustive()
+    }
+}
+
+// Allow provisoire : consommateur ./../interactive/assemble.sdd (lot d'intégration) ; l'allow
+// disparaît avec lui. ./launcher.sdd.
+#[allow(dead_code)]
+impl SessionSubagentLauncher {
+    /// Construit le lanceur sur le step, le sujet de la session, la session parente et la portée de
+    /// tour partagée avec l'assemblage.
+    pub(crate) fn new(
+        step: Arc<SubagentStep>,
+        subject: String,
+        parent: SessionId,
+        scope: LauncherScope,
+    ) -> Self {
+        Self {
+            step,
+            subject,
+            parent,
+            scope,
+        }
+    }
+}
+
+/// La trace d'un lancement échoué (`./launcher.sdd`, `Raises`) : un message **fixe**, sans champ —
+/// jamais le sujet, le jeton, le nom du sous-agent, la tâche ni le texte de l'erreur. La cause
+/// (`StepError` : définition introuvable, droit réservé refusé, serveur MCP refusé…) ne remonte
+/// nulle part. Fonction à part pour que les Scenario en prouvent le contenu sans capture de trace
+/// (un subscriber installerait un test global susceptible de bloquer la suite).
+// Allow provisoire : consommateur ./../interactive/assemble.sdd (lot d'intégration) ; l'allow
+// disparaît avec lui. ./launcher.sdd.
+#[allow(dead_code)]
+fn warn_launch_failed() {
+    tracing::warn!("delegated sub-agent launch failed");
+}
+
+impl SubagentLauncher for SessionSubagentLauncher {
+    async fn launch(&self, request: LaunchRequest) -> DelegationResult<SubagentOutcome> {
+        // La portée de tour (`./launcher.sdd`, Must) : le run en garde sa **copie** — effacer
+        // la portée à la fin du tour ne touche pas un run en cours (`DEC-5` (e)). Sans portée
+        // (aucun tour en cours), rien n'est assemblé, sans trace : l'absence de portée est un
+        // état de montage (`./../interactive/assemble.sdd`), pas une panne de l'hôte.
+        let Some(current) = self.scope.current() else {
+            return Err(DelegationError::Launch);
+        };
+        let run = DelegatedRun {
+            agent: request.subagent().to_owned(),
+            task: request.task().to_owned(),
+            // Le sujet de la session : le principal est reconstruit depuis la table des
+            // utilisateurs à chaque lancement, droits relus — jamais plus que l'utilisateur
+            // (`FR-2`).
+            subject: self.subject.clone(),
+            session_id: request.session().clone(),
+            parent: self.parent.clone(),
+            context: current.context,
+            token: current.token,
+            // L'annulation du parent se propage (`lymaille` `delegation#FR-7`) : la
+            // `CancelHandle` de la requête est un enfant de celle de l'appelant.
+            cancel: request.cancel().clone(),
+            collector: Arc::clone(request.collector()),
+        };
+        if let Ok(outcome) = self.step.run_delegated(run).await {
+            Ok(outcome)
+        } else {
+            warn_launch_failed();
+            Err(DelegationError::Launch)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::time::Duration;
+
+    use sea_orm::ConnectionTrait as _;
+    use sea_orm::DatabaseConnection;
+    use serde_json::json;
+    use vynil_core::Semver;
+
+    use ::lymaille::ProfileStore as _;
+    use ::lymaille::{
+        AgentDefinition, AgentKind, AgentStore as _, CancelHandle, ContextLevel, EventHub, InferenceError,
+        InferenceRequest, InferenceResponse, Message, ModelProfile, NullSink, Provider, ProviderLevel,
+        ProviderStore as _, RHAI_PAD_TOOL, RunRegistry, ScriptedProvider, SubagentStatus, SystemClock,
+        ToolCall, Toolset,
+    };
+
+    use super::*;
+
+    use crate::lymaille::error::LymailleError;
+    use crate::lymaille::resource_module::ResourceRegistry;
+    use crate::lymaille::secret::SecretResolver;
+    use crate::lymaille::store::LymailleStores;
+    use crate::lymaille::store::test_support::test_db;
+    use crate::users::membership::sync_group_memberships;
+    use crate::users::resolve_user;
+    use crate::workflow::subagent_step::{DynInference, InferenceFactory, SubagentDeps, SubagentStep};
+
+    // ── fixtures (même forme que les tests de ./../../workflow/subagent_step.rs) ───────────────
+
+    /// Résolveur de secrets de test : la référence `FIXED_KEY` rend la valeur fixe, toute autre
+    /// référence est `SecretUnresolved`.
+    struct FixedSecret(&'static str);
+
+    impl SecretResolver for FixedSecret {
+        fn resolve(&self, reference: &str) -> Result<Zeroizing<String>, LymailleError> {
+            if reference == "FIXED_KEY" {
+                Ok(Zeroizing::new(self.0.to_owned()))
+            } else {
+                Err(LymailleError::SecretUnresolved(reference.to_owned()))
+            }
+        }
+    }
+
+    /// Fabrique de la couture : le même provider scripté à chaque run du step ; le test en lit les
+    /// requêtes reçues.
+    struct ScriptFactory(Arc<ScriptedProvider>);
+
+    impl InferenceFactory for ScriptFactory {
+        fn make(&self, _address: String, _api_key: Option<String>) -> Arc<dyn DynInference> {
+            let provider: Arc<dyn DynInference> = self.0.clone();
+            provider
+        }
+    }
+
+    /// Inférence qui ne revient jamais : seul l'annulation peut interrompre le run (Scenario de
+    /// l'annulation du parent).
+    struct HangInference;
+
+    impl DynInference for HangInference {
+        fn complete_dyn(
+            &self,
+            _request: InferenceRequest,
+        ) -> Pin<Box<dyn Future<Output = Result<InferenceResponse, InferenceError>> + Send + '_>> {
+            Box::pin(std::future::pending::<Result<InferenceResponse, InferenceError>>())
+        }
+    }
+
+    /// Fabrique du Scenario de l'annulation : une inférence qui ne revient jamais.
+    struct HangFactory;
+
+    impl InferenceFactory for HangFactory {
+        fn make(&self, _address: String, _api_key: Option<String>) -> Arc<dyn DynInference> {
+            Arc::new(HangInference)
+        }
+    }
+
+    /// Inférence à portes déterministes (Scenario du jeton cloné) : au premier appel elle signale
+    /// `started` puis attend `release` avant de répondre par le provider scripté. Le test efface la
+    /// portée entre les deux : l'effacement tombe en plein run, sans sleep ni polling.
+    struct GatedInference {
+        provider: Arc<ScriptedProvider>,
+        started: Arc<tokio::sync::Notify>,
+        release: Arc<tokio::sync::Notify>,
+    }
+
+    impl DynInference for GatedInference {
+        fn complete_dyn(
+            &self,
+            request: InferenceRequest,
+        ) -> Pin<Box<dyn Future<Output = Result<InferenceResponse, InferenceError>> + Send + '_>> {
+            Box::pin(async move {
+                self.started.notify_one();
+                self.release.notified().await;
+                let inner: Arc<dyn DynInference> = self.provider.clone();
+                inner.complete_dyn(request).await
+            })
+        }
+    }
+
+    /// Fabrique du Scenario du jeton cloné : le même `GatedInference` à chaque run du step.
+    struct GatedFactory {
+        provider: Arc<ScriptedProvider>,
+        started: Arc<tokio::sync::Notify>,
+        release: Arc<tokio::sync::Notify>,
+    }
+
+    impl InferenceFactory for GatedFactory {
+        fn make(&self, _address: String, _api_key: Option<String>) -> Arc<dyn DynInference> {
+            Arc::new(GatedInference {
+                provider: Arc::clone(&self.provider),
+                started: Arc::clone(&self.started),
+                release: Arc::clone(&self.release),
+            })
+        }
+    }
+
+    /// Le step des Scenario : `config` des dépendances, inférence de rechange, registre de
+    /// ressources vide ; `admin_only` posé par la couture pour le Scenario du module réservé.
+    fn build_step(
+        db: DatabaseConnection,
+        factory: Arc<dyn InferenceFactory>,
+        admin_only: Option<&'static [&'static str]>,
+    ) -> SubagentStep {
+        let step = SubagentStep::with_inference(
+            SubagentDeps {
+                db,
+                secrets: Arc::new(FixedSecret("s3cret")),
+                registry: Arc::new(ResourceRegistry::new()),
+                host: None,
+                upstream: Arc::default(),
+                #[cfg(feature = "embedding")]
+                embedding: None,
+            },
+            factory,
+        );
+        match admin_only {
+            Some(list) => step.with_admin_only(list),
+            None => step,
+        }
+    }
+
+    /// Compte local de test, membre ou non du groupe `admin` (même patron que
+    /// `./../../workflow/subagent_step.rs`).
+    async fn user(db: &DatabaseConnection, subject: &str, admin: bool) {
+        let account = resolve_user(db, subject, None)
+            .await
+            .expect("compte local de test créé");
+        if admin {
+            sync_group_memberships(db, account.id, &["admin".to_owned()])
+                .await
+                .expect("appartenance au groupe admin posée");
+        }
+    }
+
+    /// Catalogue câblé : profil `qwen` (taille de contexte connue), provider `local` dont
+    /// l'authentification passe par la référence `FIXED_KEY`.
+    async fn wire_catalog(db: &DatabaseConnection) {
+        let root = LymailleStores::new(db.clone(), "root");
+        root.profiles()
+            .put_profile(
+                &ModelProfile::new("qwen".to_owned(), "local".to_owned(), "qwen-test".to_owned())
+                    .with_context_size(262_144),
+            )
+            .await
+            .expect("l'admin écrit le profil");
+        root.providers()
+            .put_provider(
+                &Provider::new(
+                    "local".to_owned(),
+                    "openai".to_owned(),
+                    "http://inference.invalid/v1".to_owned(),
+                    Some("FIXED_KEY".to_owned()),
+                    ProviderLevel::User,
+                )
+                .expect("des références simples font un provider"),
+            )
+            .await
+            .expect("l'admin écrit le provider");
+    }
+
+    /// Écrit un agent au catalogue par `root`.
+    async fn put_catalog_agent(db: &DatabaseConnection, definition: &AgentDefinition) {
+        LymailleStores::new(db.clone(), "root")
+            .agents()
+            .put_agent(definition)
+            .await
+            .expect("l'admin écrit l'agent du catalogue");
+    }
+
+    /// Schéma de sortie des sous-agents de test : un objet à un champ `verdict` requis.
+    fn verdict_schema() -> serde_json::Value {
+        json!({
+            "type": "object",
+            "properties": { "verdict": { "type": "string" } },
+            "required": ["verdict"],
+            "additionalProperties": false
+        })
+    }
+
+    /// Définition de sous-agent du catalogue, avec schéma de sortie.
+    fn sub_agent(id: &str, prompt: &str) -> AgentDefinition {
+        AgentDefinition::new(id.to_owned(), AgentKind::Sub, prompt.to_owned())
+            .with_profile("qwen".to_owned())
+            .with_output_schema(verdict_schema())
+    }
+
+    /// Toolset qui déclare `resources` en dépendance — module réservé posé par la couture dans le
+    /// Scenario du non-admin.
+    fn toolset_reserve() -> Toolset {
+        let toolset = Toolset::new(
+            "G_reserve".to_owned(),
+            "le toolset G_reserve".to_owned(),
+            Semver::parse("1.0.0").expect("la version de fixture se parse"),
+            "fn ping() { 1 }".to_owned(),
+        )
+        .expect("le toolset de fixture se construit");
+        toolset
+            .with_dependency("resources".to_owned())
+            .expect("une dépendance distincte est acceptée")
+    }
+
+    /// Écrit la version active d'un toolset au catalogue (même écriture que
+    /// `./../../workflow/subagent_step.rs`).
+    async fn write_toolset_actif(db: &DatabaseConnection, toolset: &Toolset) {
+        let active = serde_json::to_value(toolset).expect("l'actif se sérialise");
+        let mut insert = sea_orm::sea_query::Query::insert();
+        insert
+            .into_table(sea_orm::sea_query::Alias::new("miryad_lymaille_catalog_toolsets"))
+            .columns([
+                sea_orm::sea_query::Alias::new("toolset_id"),
+                sea_orm::sea_query::Alias::new("version"),
+                sea_orm::sea_query::Alias::new("active"),
+                sea_orm::sea_query::Alias::new("draft"),
+                sea_orm::sea_query::Alias::new("created_at"),
+            ])
+            .values(vec![
+                sea_orm::sea_query::Expr::val(toolset.name()),
+                sea_orm::sea_query::Expr::val(toolset.version().to_string()),
+                sea_orm::sea_query::Expr::val(active),
+                sea_orm::sea_query::Expr::val(serde_json::Value::Null),
+                sea_orm::sea_query::Expr::val(chrono::Utc::now()),
+            ])
+            .expect("les colonnes et valeurs de fixture correspondent");
+        db.execute(&insert)
+            .await
+            .expect("ligne active de toolset insérée");
+    }
+
+    /// Réponse appelant l'outil `rhai_pad` avec `script`.
+    fn pad_call(script: &str) -> InferenceResponse {
+        InferenceResponse::new(
+            Message::assistant(
+                String::new(),
+                None,
+                vec![ToolCall::new(
+                    "call-1",
+                    RHAI_PAD_TOOL,
+                    json!({ "script": script }),
+                )],
+            ),
+            None,
+        )
+    }
+
+    /// Script qui soumet `{"verdict": "ok"}` — l'issue attendue des Scenario de succès.
+    const SUBMIT_OK: &str = r#"result::submit(#{ verdict: "ok" })"#;
+
+    /// La session parente des runs délégués d'un test — **unique par test** : le registre dérive
+    /// l'identifiant de session du run (`<parent>-<run>`), et le tour de garde de `lymaille` est
+    /// un static propre au processus, tenu par identifiant de session (`lymaille`
+    /// `runtime/turn.rs`, `GATE` ; au plus un tour actif par session) : deux tests partageant un
+    /// identifiant de session se heurtent à `TurnActive` en parallèle.
+    fn parent(tag: &str) -> SessionId {
+        SessionId::new(format!("session-principale-{tag}")).expect("un identifiant non vide est valide")
+    }
+
+    /// Le registre des runs du lanceur : le sous-agent `G_sub` déclaré avec le schéma de test.
+    fn registry(
+        launcher: Arc<SessionSubagentLauncher>,
+        tag: &str,
+    ) -> Arc<RunRegistry<SessionSubagentLauncher>> {
+        let mut declared = BTreeMap::new();
+        declared.insert("G_sub".to_owned(), (verdict_schema(), 0));
+        Arc::new(
+            RunRegistry::new(
+                launcher,
+                declared,
+                Arc::new(NullSink::new()),
+                Arc::new(SystemClock::new()),
+                Arc::new(EventHub::new()),
+                parent(tag),
+            )
+            .expect("le registre se construit sur un schéma valide"),
+        )
+    }
+
+    /// La portée de tour des Scenario : le contexte de session donné, sans jeton.
+    fn tour_sans_jeton() -> TurnScope {
+        TurnScope {
+            context: ToolsetContext::new("session_deleguee".to_owned(), ContextLevel::Session)
+                .expect("le contexte de test se construit"),
+            token: None,
+        }
+    }
+
+    // Scenario: sans portée de tour, rien n'est lancé
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn sans_portee_de_tour_rien_est_lance() {
+        let db = test_db().await;
+        user(&db, "alice", false).await;
+        user(&db, "root", true).await;
+        wire_catalog(&db).await;
+        put_catalog_agent(&db, &sub_agent("G_sub", "tu rends un verdict")).await;
+        let provider = Arc::new(ScriptedProvider::new(vec![Ok(pad_call(SUBMIT_OK))]));
+        let step = build_step(db, Arc::new(ScriptFactory(Arc::clone(&provider))), None);
+        // La portée n'a jamais été posée.
+        let scope = LauncherScope::default();
+        let launcher = Arc::new(SessionSubagentLauncher::new(
+            Arc::new(step),
+            "alice".to_owned(),
+            parent("sans-portee"),
+            scope,
+        ));
+        let registry = registry(Arc::clone(&launcher), "sans-portee");
+        let handle = registry
+            .start("G_sub", "inspecter", &CancelHandle::new())
+            .expect("le run démarre");
+        let outcome = registry.wait(handle.run()).await.expect("le run se conclut");
+        assert!(
+            matches!(outcome.status(), SubagentStatus::Failed),
+            "sans portée de tour, le lancement échoue : {outcome:?}"
+        );
+        assert_eq!(
+            outcome.reason(),
+            Some("the host failed to launch the sub-agent"),
+            "le registre rapporte l'échec de lancement à sa raison fixe"
+        );
+        assert!(
+            provider.requests().is_empty(),
+            "aucune requête ne part vers le fournisseur"
+        );
+    }
+
+    // Scenario: un run se mène sous les droits de la session
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn un_run_se_mene_sous_les_droits_de_la_session() {
+        let db = test_db().await;
+        user(&db, "alice", false).await;
+        user(&db, "root", true).await;
+        wire_catalog(&db).await;
+        put_catalog_agent(&db, &sub_agent("G_sub", "tu rends un verdict")).await;
+        let provider = Arc::new(ScriptedProvider::new(vec![Ok(pad_call(SUBMIT_OK))]));
+        let step = build_step(db, Arc::new(ScriptFactory(Arc::clone(&provider))), None);
+        let scope = LauncherScope::default();
+        scope.set(tour_sans_jeton());
+        let launcher = Arc::new(SessionSubagentLauncher::new(
+            Arc::new(step),
+            "alice".to_owned(),
+            parent("droits"),
+            scope,
+        ));
+        let registry = registry(Arc::clone(&launcher), "droits");
+        let handle = registry
+            .start("G_sub", "inspecter", &CancelHandle::new())
+            .expect("le run démarre");
+        let outcome = registry.wait(handle.run()).await.expect("le run se conclut");
+        assert!(
+            matches!(outcome.status(), SubagentStatus::Valid),
+            "le run se mène à son terme sous le sujet de la session : {outcome:?}"
+        );
+        assert_eq!(
+            outcome.result(),
+            Some(&json!({ "verdict": "ok" })),
+            "le collecteur de la requête est conclu valide avec le résultat soumis"
+        );
+        assert_eq!(provider.requests().len(), 1, "une seule requête d'inférence");
+    }
+
+    // Scenario: un module réservé est refusé à un non-admin
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn un_module_reserve_est_refuse_a_un_non_admin() {
+        let db = test_db().await;
+        user(&db, "alice", false).await;
+        user(&db, "root", true).await;
+        wire_catalog(&db).await;
+        put_catalog_agent(&db, &sub_agent("G_sub", "tu rends un verdict")).await;
+        write_toolset_actif(&db, &toolset_reserve()).await;
+        let provider = Arc::new(ScriptedProvider::new(vec![Ok(pad_call(SUBMIT_OK))]));
+        // `resources` réservé à l'admin pour ce test (couture du step) ; alice n'est pas admin.
+        let step = build_step(
+            db,
+            Arc::new(ScriptFactory(Arc::clone(&provider))),
+            Some(&["resources"]),
+        );
+        let scope = LauncherScope::default();
+        let mut contexte = tour_sans_jeton().context;
+        contexte = contexte
+            .with_toolset("G_reserve".to_owned())
+            .expect("lister un toolset de test est accepté");
+        scope.set(TurnScope {
+            context: contexte,
+            token: None,
+        });
+        let launcher = Arc::new(SessionSubagentLauncher::new(
+            Arc::new(step),
+            "alice".to_owned(),
+            parent("reserve"),
+            scope,
+        ));
+        let registry = registry(Arc::clone(&launcher), "reserve");
+        let handle = registry
+            .start("G_sub", "inspecter", &CancelHandle::new())
+            .expect("le run démarre");
+        let outcome = registry.wait(handle.run()).await.expect("le run se conclut");
+        assert!(
+            matches!(outcome.status(), SubagentStatus::Failed),
+            "le module réservé est refusé à un non-admin : {outcome:?}"
+        );
+        assert!(
+            provider.requests().is_empty(),
+            "aucune exécution : aucune requête au fournisseur"
+        );
+        // La trace laissée est un message FIXE émis par `warn_launch_failed` — fonction sans
+        // argument, elle ne peut pas porter le sujet ni le nom du module (aucune capture de trace
+        // ici : un subscriber installerait un test global susceptible de bloquer la suite).
+    }
+
+    // Scenario: l'annulation du parent propage
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn l_annulation_du_parent_propage() {
+        let db = test_db().await;
+        user(&db, "alice", false).await;
+        user(&db, "root", true).await;
+        wire_catalog(&db).await;
+        put_catalog_agent(&db, &sub_agent("G_sub", "tu rends un verdict")).await;
+        // Une inférence qui ne revient jamais : seul l'annulation peut interrompre le run.
+        let step = build_step(db, Arc::new(HangFactory), None);
+        let scope = LauncherScope::default();
+        scope.set(tour_sans_jeton());
+        let launcher = Arc::new(SessionSubagentLauncher::new(
+            Arc::new(step),
+            "alice".to_owned(),
+            parent("annulation"),
+            scope,
+        ));
+        let registry = registry(Arc::clone(&launcher), "annulation");
+        let handle = registry
+            .start("G_sub", "inspecter", &CancelHandle::new())
+            .expect("le run démarre");
+        // L'annulation passe par le registre : la `CancelHandle` de la requête (enfant de celle de
+        // l'appelant) est celle que le lanceur passe au run — l'annulation du parent se propage
+        // (`delegation#FR-7`).
+        let run = handle.run().clone();
+        let reg = Arc::clone(&registry);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            reg.cancel(&run).expect("le run est connu du registre");
+        });
+        let outcome = registry.wait(handle.run()).await.expect("le run se conclut");
+        assert!(
+            matches!(outcome.status(), SubagentStatus::Cancelled),
+            "le run se termine annulé : {outcome:?}"
+        );
+        assert!(
+            outcome.result().is_none(),
+            "un run annulé n'a pas de résultat accepté"
+        );
+    }
+
+    // Scenario: le jeton est cloné, pas partagé
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn le_jeton_est_clone_pas_partage() {
+        let db = test_db().await;
+        user(&db, "alice", false).await;
+        user(&db, "root", true).await;
+        wire_catalog(&db).await;
+        put_catalog_agent(&db, &sub_agent("G_sub", "tu rends un verdict")).await;
+        let provider = Arc::new(ScriptedProvider::new(vec![Ok(pad_call(SUBMIT_OK))]));
+        let started = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let step = build_step(
+            db,
+            Arc::new(GatedFactory {
+                provider: Arc::clone(&provider),
+                started: Arc::clone(&started),
+                release: Arc::clone(&release),
+            }),
+            None,
+        );
+        let scope = LauncherScope::default();
+        scope.set(TurnScope {
+            context: ToolsetContext::new("session_deleguee".to_owned(), ContextLevel::Session)
+                .expect("le contexte de test se construit"),
+            token: Some(Zeroizing::new("JETON-TOUR".to_owned())),
+        });
+        let launcher = Arc::new(SessionSubagentLauncher::new(
+            Arc::new(step),
+            "alice".to_owned(),
+            parent("jeton"),
+            // Un clone de la portée : le test et le lanceur partagent la même portée.
+            scope.clone(),
+        ));
+        let registry = registry(Arc::clone(&launcher), "jeton");
+        // Run 1 : lancé portée posée — il garde sa copie du jeton.
+        let handle_un = registry
+            .start("G_sub", "inspecter", &CancelHandle::new())
+            .expect("le premier run démarre");
+        // Attendre, sans polling, que le run 1 soit EN PLEIN RUN (arrivé à l'inférence, qu'une
+        // porte retient) avant d'effacer : l'effacement tombe pendant le run, jamais avant son
+        // lancement ni après sa fin. Le run garde alors sa propre copie du jeton.
+        tokio::time::timeout(Duration::from_secs(60), started.notified())
+            .await
+            .expect("le run 1 atteint l'inférence");
+        scope.clear();
+        release.notify_one();
+        let outcome_un = registry
+            .wait(handle_un.run())
+            .await
+            .expect("le premier run se conclut");
+        assert!(
+            matches!(outcome_un.status(), SubagentStatus::Valid),
+            "le run lancé avant l'effacement continue avec sa copie : {outcome_un:?}"
+        );
+        // Un nouveau lancement après l'effacement échoue : le lanceur lit la portée vivante.
+        let handle_deux = registry
+            .start("G_sub", "inspecter", &CancelHandle::new())
+            .expect("le second run démarre");
+        let outcome_deux = registry
+            .wait(handle_deux.run())
+            .await
+            .expect("le second run se conclut");
+        assert!(
+            matches!(outcome_deux.status(), SubagentStatus::Failed),
+            "un lancement après l'effacement échoue : {outcome_deux:?}"
+        );
+        assert_eq!(
+            provider.requests().len(),
+            1,
+            "le second lancement n'envoie aucune requête"
+        );
+    }
+
+    // Scenario: les Debug ne révèlent rien
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn les_debug_ne_revelent_rien() {
+        let db = test_db().await;
+        let provider = Arc::new(ScriptedProvider::new(Vec::new()));
+        let step = build_step(db, Arc::new(ScriptFactory(Arc::clone(&provider))), None);
+        let tour = TurnScope {
+            context: ToolsetContext::new("ctx_test".to_owned(), ContextLevel::Session)
+                .expect("le contexte de test se construit"),
+            token: Some(Zeroizing::new("s3cr3t-token".to_owned())),
+        };
+        let rendu_tour = format!("{:?}", tour.clone());
+        let scope = LauncherScope::default();
+        scope.set(tour);
+        let lanceur =
+            SessionSubagentLauncher::new(Arc::new(step), "alice".to_owned(), parent("debug"), scope.clone());
+        let rendu = format!("{lanceur:?} {scope:?} {rendu_tour}");
+        assert!(
+            !rendu.contains("s3cr3t-token"),
+            "le jeton ne figure dans aucun Debug : {rendu}"
+        );
+        assert!(
+            !rendu.contains("alice"),
+            "le sujet ne figure dans aucun Debug : {rendu}"
+        );
+    }
+}

@@ -159,9 +159,11 @@ pub mod upstream;
 // chemin `event::export_typescript`, `mcp_access`) et amendement 2026-11-11 DSD `scripts-hote`
 // (`host_module`, `script_runner`) et amendement 2026-12-06 DSD `lymaille` `DEC-34`
 // (`upstream`) et amendement 2026-12-06 API mémoire d'un utilisateur DSD
-// `miryad-core/memoire-semantique` `OI-8` (`store`). `store` et `definitions` restent aussi
-// atteignables par leur chemin : leurs entités et stores se nomment par sous-module (collisions
-// de noms).
+// `miryad-core/memoire-semantique` `OI-8` (`store`) et amendement 2026-12-06 pilotage de la
+// délégation DSD `miryad-core/delegation-sessions` `DEC-7` (`driver`). `store` et `definitions`
+// restent aussi atteignables par leur chemin : leurs entités et stores se nomment par
+// sous-module (collisions de noms).
+pub use driver::DelegationLimits;
 pub use error::LymailleError;
 pub use host::{HostError, LymailleHost, McpDecision, McpGrant, McpRequest, SharedHost};
 pub use host_module::{
@@ -202,7 +204,9 @@ mod tests {
     /// 2026-12-06 (API mémoire d'un utilisateur, DSD `miryad-core/memoire-semantique` `OI-8`) :
     /// `store::{MemoryScopeCount, memory_scopes, purge_subject_memories}` — chaque item résout
     /// depuis `crate::lymaille::` sans nommer les sous-modules (sauf le chemin `event::export_typescript`
-    /// promis tel quel par l'amendement). Compilation seule — témoins de type en position de
+    /// promis tel quel par l'amendement). Amendement 2026-12-06 (pilotage de la délégation, DSD
+    /// `miryad-core/delegation-sessions` `DEC-7`) : `DelegationLimits` à plat. Compilation seule —
+    /// témoins de type en position de
     /// paramètre, rien n'est instancié ni appelé (forme des témoins `Option<>` de
     /// `../workflow/mod.rs`, qui évitent `no_effect_underscore_binding` et `type_complexity` sous
     /// harnais pedantic). Les fonctions sont référencées en valeur, `black_box`ées sans appel.
@@ -274,6 +278,9 @@ mod tests {
         // Amendement 2026-12-06 (API mémoire d'un utilisateur, DSD
         // `miryad-core/memoire-semantique` `OI-8`) : énumération des portées et purge d'un sujet.
         fn witness_memoire_utilisateur(_: Option<crate::lymaille::MemoryScopeCount>) {}
+        // Amendement 2026-12-06 (pilotage de la délégation, DSD
+        // `miryad-core/delegation-sessions` `DEC-7`) : ré-export à plat `driver::DelegationLimits`.
+        fn witness_delegation(_: Option<crate::lymaille::DelegationLimits>) {}
         witness(None, None, None, None, None, None);
         witness_lotte2(None, None, None, None, None, None);
         witness_hote(None, None, None, None, None, None);
@@ -283,6 +290,7 @@ mod tests {
         witness_turn_lock(None, None);
         witness_upstream(None);
         witness_memoire_utilisateur(None);
+        witness_delegation(None);
         std::hint::black_box(crate::lymaille::migrations);
         std::hint::black_box(crate::lymaille::install_crypto_provider);
         std::hint::black_box(crate::lymaille::server_for::<sea_orm::DatabaseConnection>);

@@ -127,6 +127,9 @@ Permettre à l'agent principal d'une session interactive `Work` de déléguer de
 - **AC-8:** Un watcher `LaunchTurn` lance un tour sous le `subject` de la session ; un tour déjà actif le diffère, des lancements en attente se fusionnent, et le plafond atteint désarme le watcher avec un événement.
 - **AC-9:** Une notification émise par un serveur MCP du contexte atteint les watchers de la session ; son contenu n'apparaît dans aucune trace.
 
+- **CON-5:** **Un tour actif au plus par identifiant de session et par processus** (`lymaille`, verrou de tour par défaut, `agent-sessions/session#FR-4`). Le registre de runs dérive l'identifiant de session d'un run de `<session parente>-<run>` : deux lancements concurrents sous le même parent et le même run se heurtent à `TurnActive` et le lancement échoue (fail closed, `Err(Launch)`). En production, une reprise d'un run dont la session aurait encore un tour actif échoue de même. Dans les tests, un identifiant de session **unique par test** est obligatoire (fixture `parent(tag)` de `src/lymaille/driver/launcher.rs`).
+- **CON-6:** **Aucun test ne doit installer un subscriber `tracing`** (global ou local) : le test global de `src/workflow/rhai_step.rs` rend le test voisin qui capte des traces par `set_default` bloquant dans la suite `workflow::` complète (cause non élucidée, reproduite le 2026-12-06 sur deux tests). Un message de trace fixe se prouve par une fonction pure à part (`warn_role_dropped` de `subagent_step.rs`).
+
 ## Open Issues
 
 - **OI-1:** **Soldé le 2026-12-06 (user instruction)** : garde-fous du tour automatique (`DEC-5`) par défaut à **10 s** d'intervalle minimal et **60 tours par heure** et par session, réglables par l'hôte. Risque connu : une boucle fait jusqu'à 60 appels d'inférence avant d'être coupée ; la valeur est celle du développeur principal, retenue contre la recommandation de 60 s et 10 tours par heure.

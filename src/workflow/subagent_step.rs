@@ -186,7 +186,8 @@ pub struct SubagentDeps {
 /// Couture d'inférence du step (test) : produit le client d'inférence d'un provider, là où la
 /// production construit un [`RigProvider`]. Aucun réseau dans les tests : un `ScriptedProvider`
 /// de `lymaille` tient lieu de client.
-trait InferenceFactory: Send + Sync {
+// Visibilité élargie en `pub(crate)` pour les fixtures de `../lymaille/driver/launcher.sdd`.
+pub(crate) trait InferenceFactory: Send + Sync {
     /// Client pour l'adresse et la clé du provider résolu. `api_key` est déjà sortie de son
     /// `Zeroizing` (le constructeur de `RigConfig` exige un `String`) ; nulle trace n'en porte
     /// la valeur.
@@ -195,7 +196,8 @@ trait InferenceFactory: Send + Sync {
 
 /// Client d'inférence sous forme objet (couture interne) : [`InferenceProvider`] de `lymaille`
 /// n'est pas object-safe (méthodes `impl Future`), le pas d'indirection est posé ici.
-trait DynInference: Send + Sync {
+// Visibilité élargie en `pub(crate)` pour les fixtures de `../lymaille/driver/launcher.sdd`.
+pub(crate) trait DynInference: Send + Sync {
     fn complete_dyn(
         &self,
         request: InferenceRequest,
@@ -310,8 +312,9 @@ impl SubagentStep {
 
     /// Construit le step avec une fabrique d'inférence de rechange (tests unitaires uniquement —
     /// un `ScriptedProvider` remplace `RigProvider`, aucun réseau).
+    // Visibilité élargie en `pub(crate)` pour les fixtures de `../lymaille/driver/launcher.sdd`.
     #[cfg(test)]
-    fn with_inference(deps: SubagentDeps, factory: Arc<dyn InferenceFactory>) -> Self {
+    pub(crate) fn with_inference(deps: SubagentDeps, factory: Arc<dyn InferenceFactory>) -> Self {
         Self::with_seams(deps, factory, Arc::new(RmcpConnectorFactory))
     }
 
@@ -336,8 +339,9 @@ impl SubagentStep {
     /// Remplace la liste des modules réservés à l'admin (couture de test seule — la production lit
     /// [`ADMIN_ONLY_MODULES`] augmentée des noms `AdminOnly` des modules amont) : le `Scenario`
     /// « un toolset à dépendance réservée admin échoue sans exécution » pose ainsi son `Given`.
+    // Visibilité élargie en `pub(crate)` pour les fixtures de `../lymaille/driver/launcher.sdd`.
     #[cfg(test)]
-    fn with_admin_only(mut self, admin_only: &'static [&'static str]) -> Self {
+    pub(crate) fn with_admin_only(mut self, admin_only: &'static [&'static str]) -> Self {
         self.admin_only = admin_only.to_vec();
         self
     }
@@ -689,9 +693,10 @@ impl SubagentStep {
     ///
     /// [`StepError`] quand le sous-agent n'a pas pu être assemblé ou mené — son message ne porte ni
     /// le jeton, ni le sujet, ni le nom du sous-agent, ni la tâche.
-    // Allow provisoire : aucun consommateur dans la crate tant que le lanceur de session
-    // (`./../lymaille/driver/launcher.sdd`) n'est pas écrit — amendement 2026-12-06 de
-    // `./subagent_step.sdd`, cases 2/4 à 4/4. À retirer quand le lanceur branche `run_delegated`.
+    // Allow provisoire : son seul consommateur, le lanceur de session
+    // (`./../lymaille/driver/launcher.sdd`), est lui-même sans consommateur tant que l'assemblage
+    // interactif (`./../lymaille/interactive/assemble.sdd`, lot d'intégration) ne le construit pas —
+    // amendement 2026-12-06 de `./subagent_step.sdd`. Il disparaît avec lui.
     #[allow(dead_code)]
     pub(crate) async fn run_delegated(&self, req: DelegatedRun) -> Result<SubagentOutcome, StepError> {
         let DelegatedRun {
@@ -889,7 +894,10 @@ fn is_forward_without_token(error: &LymailleError) -> bool {
 /// Fin de l'étape 7 (DSD `DEC-27`, `DEC-20`, amendement DEC-32, case 3/4) : chaque rôle MCP du
 /// contexte (lié `SUBAGENT_CONTEXT_TYPE` pour un step de workflow, **donné** par la requête pour un
 /// run délégué) est **monté** en client par `mount_role` (`./mcp_mount.sdd`), sous le principal du
-/// déclencheur, avec le jeton interactif de la requête (`token`, `None` pour un step de workflow).
+/// déclencheur, **sous le nom du contexte du run** (`context.name()` : le type du sous-agent pour
+/// un step de workflow, le nom du contexte donné pour un run délégué — cas 5/5,
+/// `subagent_step.sdd`), avec le jeton interactif de la requête (`token`, `None` pour un step de
+/// workflow).
 /// Les modules bruts obtenus rejoignent le registre `Capabilities` du run (ils ne sont jamais
 /// présentés au LLM : seuls les toolsets qui les déclarent les atteignent). Un rôle `forward` sans
 /// jeton donné ni fourni par l'hôte suit [`ForwardPolicy`] : retiré d'une trace sans contenu en run
@@ -927,7 +935,7 @@ async fn mount_context_roles(
         let module = match mount_role(
             &deps,
             &resolved.caller,
-            SUBAGENT_CONTEXT_TYPE,
+            context.name(),
             &role,
             Some(&server),
             interactive_token,
@@ -1409,9 +1417,10 @@ struct AgentRun {
 /// Requête d'un run délégué d'un sous-agent (amendement 2026-12-06, case 2/4, DSD
 /// `miryad-core/delegation-sessions` `FR-1`, `FR-2`) : ce que `./../lymaille/driver/launcher.sdd`
 /// adapte d'une `LaunchRequest` de `lymaille` pour appeler [`SubagentStep::run_delegated`].
-// Allow provisoire : aucun consommateur dans la crate tant que le lanceur de session
-// (`./../lymaille/driver/launcher.sdd`) n'est pas écrit — amendement 2026-12-06 de
-// `./subagent_step.sdd`, cases 2/4 à 4/4. À retirer quand le lanceur branche `run_delegated`.
+// Allow provisoire : son seul consommateur, le lanceur de session
+// (`./../lymaille/driver/launcher.sdd`), est lui-même sans consommateur tant que l'assemblage
+// interactif (`./../lymaille/interactive/assemble.sdd`, lot d'intégration) ne le construit pas —
+// amendement 2026-12-06 de `./subagent_step.sdd`. Il disparaît avec lui.
 #[allow(dead_code)]
 pub(crate) struct DelegatedRun {
     /// Nom du sous-agent, tel que la définition de l'agent principal le déclare.
@@ -5495,6 +5504,115 @@ mod tests {
         assert!(
             concluded.result().is_none(),
             "un run annulé n'a pas de résultat accepté"
+        );
+    }
+
+    // ── Amendement 2026-12-06, case 5/5 : nom du contexte des rôles MCP ────────────────────────
+
+    /// Hôte factice de la case 5/5 : consigne le `context` de chaque [`McpRequest`] reçu en
+    /// `resolve_mcp` et ne pourvoit rien (`Unprovided`) — la liaison retombe sur la table, le
+    /// montage réussit et le nom consigné est celui sous lequel le rôle a été monté.
+    #[derive(Default)]
+    struct HoteConsigneur {
+        contextes: Mutex<Vec<String>>,
+    }
+
+    impl HoteConsigneur {
+        fn contextes(&self) -> Vec<String> {
+            self.contextes
+                .lock()
+                .expect("verrou du consigneur non empoisonné")
+                .clone()
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl LymailleHost for HoteConsigneur {
+        async fn resolve_mcp(
+            &self,
+            request: &McpRequest<'_>,
+            _caller: &CallerPrincipal,
+        ) -> Result<McpDecision, HostError> {
+            self.contextes
+                .lock()
+                .expect("verrou du consigneur non empoisonné")
+                .push(request.context.to_owned());
+            Ok(McpDecision::Unprovided)
+        }
+    }
+
+    /// Case 5/5 : les rôles MCP se montent sous le **nom du `ToolsetContext` donné** pour un run
+    /// délégué (`ContextSource::Given`, comme l'assemblage interactif) et sous
+    /// [`SUBAGENT_CONTEXT_TYPE`] pour le pas de workflow (`ContextSource::SubagentType`,
+    /// comportement inchangé). L'hôte factice voit le nom sous lequel chaque rôle a été monté.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn les_roles_mcp_se_montent_sous_le_nom_du_contexte_donne() {
+        let db = test_db().await;
+        user(&db, "alice", false).await;
+        user(&db, "root", true).await;
+        wire_catalog(&db).await;
+        put_catalog_agent(&db, &sub_agent("G_sub", "tu rends un verdict")).await;
+        inserer_serveur_statique(&db, "srv_ctx").await;
+        let hote = Arc::new(HoteConsigneur::default());
+        let shared: SharedHost = hote.clone();
+        let spy = Arc::new(SpyMcp::default());
+        let mcp: Arc<dyn McpConnectorFactory> = spy.clone();
+        let provider = Arc::new(ScriptedProvider::new(vec![
+            Ok(pad_call(SUBMIT_OK)),
+            Ok(pad_call(SUBMIT_OK)),
+        ]));
+        let step = step_with_seams(
+            db.clone(),
+            Arc::new(ScriptFactory(Arc::clone(&provider))),
+            Some(shared),
+            mcp,
+        );
+
+        // Phase 1 — run délégué : le contexte donné par la requête porte le rôle.
+        let collector = Arc::new(
+            ResultCollector::new("G_sub", &verdict_schema(), DEFAULT_CORRECTIONS)
+                .expect("le schéma de test se compile"),
+        );
+        let mut contexte = ToolsetContext::new("ctx_delegue".to_owned(), ContextLevel::Session)
+            .expect("le contexte de test se construit");
+        contexte = contexte
+            .with_role("sandbox".to_owned(), "srv_ctx".to_owned())
+            .expect("liaison role-serveur de test");
+        let req = DelegatedRun {
+            agent: "G_sub".to_owned(),
+            task: "inspecter".to_owned(),
+            subject: "alice".to_owned(),
+            session_id: SessionId::new("delegue-ctx-nom").expect("un identifiant non vide est valide"),
+            parent: SessionId::new("session-parente").expect("un identifiant non vide est valide"),
+            context: contexte,
+            token: None,
+            cancel: CancelHandle::new(),
+            collector: Arc::clone(&collector),
+        };
+        let outcome = step
+            .run_delegated(req)
+            .await
+            .expect("le run délégué se mène à son terme");
+        assert!(
+            matches!(outcome.status(), SubagentStatus::Valid),
+            "le run conclut valide : {outcome:?}"
+        );
+
+        // Phase 2 — pas de workflow : le contexte lié est celui de SUBAGENT_CONTEXT_TYPE.
+        lier_contexte(&db, "alice", &[("sandbox", "srv_ctx")]).await;
+        let run = run_info("t-ctx-nom", "s1", Some("alice"));
+        let output = step
+            .run(&run, config("G_sub", "inspecter"), HashMap::new())
+            .await
+            .expect("le pas de workflow se mène à son terme");
+        assert_eq!(output, json!({ "verdict": "ok" }));
+
+        // L'hôte a vu le nom du contexte donné pour le run délégué, puis SUBAGENT_CONTEXT_TYPE
+        // pour le pas de workflow — jamais l'inverse.
+        assert_eq!(
+            hote.contextes(),
+            vec!["ctx_delegue".to_owned(), SUBAGENT_CONTEXT_TYPE.to_owned()],
+            "les rôles se montent sous le nom du contexte donné, puis sous le type du workflow"
         );
     }
 }
