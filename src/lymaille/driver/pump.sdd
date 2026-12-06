@@ -34,7 +34,8 @@ Depends on:
   `lymaille::{McpNotification, EventHub, Redactor, Timestamp}`, @serde_json, @tracing.
 
 Tasks:
-  [ ] Tests d'abord (un par `Scenario`, sources factices à file préprogrammée), puis ./pump.rs.
+  [x] Tests d'abord (un par `Scenario`, sources factices à file préprogrammée), puis ./pump.rs.
+    Validé 2026-12-06 (synthèse validator PASS, aucun écart bloquant : six `Scenario` verts. batterie du run A rejouée par le validator : fmt ; tests `lymaille::driver` (17 puis 18 avec le scénario ajouté) et clippy `--all-targets -D warnings` rc 0 sur `complet`, `vanyline`, `lymaille` seule ; `defaut` et `socle` (module non compilé) ; `cargo doc` sans erreur dans `driver/` ; `specdd lint` 0 erreur ; les `#[allow(dead_code)]` provisoires citent la spec et ./delegation.sdd (consommateur), ils disparaissent avec le pilote. Consigné : `EventHub::notify` ne peut échouer sur la source `mcp` que par un verrou empoisonné, inatteignable de l'extérieur de `lymaille` ; le scénario d'échec de livraison passe par `McpPump::deliver` (couture privée qui prend une closure) et n'exerce pas le câblage `drain` → `hub.notify` en échec — écart d'énoncé (« un concentrateur qui refuse »), moyen réel. La borne exacte 256 n'est pas testée.)
   [ ] La livraison des connecteurs de ../mcp_mount.rs à la pompe (`NotificationSource` pour le connecteur monté, conservation d'un `Arc` par `mount_role`) est une case d'amendement de ../mcp_mount.sdd (lot d'intégration, DSD `DEC-6`) ; elle n'est pas écrite ici.
 
 Done when:

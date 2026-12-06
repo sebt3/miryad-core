@@ -34,7 +34,8 @@ Depends on:
   ./limits.rs, `lymaille::Timestamp`.
 
 Tasks:
-  [ ] Tests d'abord (un par `Scenario`, horloge simulée par des `Timestamp` construits), puis ./guard.rs.
+  [x] Tests d'abord (un par `Scenario`, horloge simulée par des `Timestamp` construits), puis ./guard.rs.
+    Validé 2026-12-06 (synthèse validator PASS, aucun écart bloquant : sept `Scenario` verts, ordre des étapes du `Must`, fenêtre glissante de 3 600 s, horloge qui recule, arithmétique saturée. batterie du run A rejouée par le validator : fmt ; tests `lymaille::driver` (17 puis 18 avec le scénario ajouté) et clippy `--all-targets -D warnings` rc 0 sur `complet`, `vanyline`, `lymaille` seule ; `defaut` et `socle` (module non compilé) ; `cargo doc` sans erreur dans `driver/` ; `specdd lint` 0 erreur ; les `#[allow(dead_code)]` provisoires citent la spec et ./delegation.sdd (consommateur), ils disparaissent avec le pilote. Non bloquants consignés : la frontière exacte de 3 600 s n'est pas testée (correct par lecture) ; `starts` n'est jamais élagué (borné par le plafond horaire et la durée d'épinglage).)
 
 Done when:
   Les `Scenario` sont verts sous `lymaille` ; la spec est relue et approuvée avant ./guard.rs.

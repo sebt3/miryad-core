@@ -34,7 +34,8 @@ Depends on:
   ../error.rs, @std::time::Duration.
 
 Tasks:
-  [ ] Tests d'abord (un par `Scenario`), puis ./limits.rs. Les déclarations de ./mod.rs sont la tâche de ./mod.sdd (même lot).
+  [x] Tests d'abord (un par `Scenario`), puis ./limits.rs. Les déclarations de ./mod.rs sont la tâche de ./mod.sdd (même lot).
+    Validé 2026-12-06 (synthèse validator, un écart bloquant corrigé par le primary : `validate` acceptait un `tick_interval` nul ; `is_zero()` ajouté et `Scenario` « une cadence nulle est refusée » ajouté à la spec et testé. batterie du run A rejouée par le validator : fmt ; tests `lymaille::driver` (17 puis 18 avec le scénario ajouté) et clippy `--all-targets -D warnings` rc 0 sur `complet`, `vanyline`, `lymaille` seule ; `defaut` et `socle` (module non compilé) ; `cargo doc` sans erreur dans `driver/` ; `specdd lint` 0 erreur ; les `#[allow(dead_code)]` provisoires citent la spec et ./delegation.sdd (consommateur), ils disparaissent avec le pilote.)
 
 Done when:
   Les `Scenario` sont verts sous `lymaille` ; la spec est relue et approuvée avant ./limits.rs.
@@ -53,6 +54,11 @@ Scenario: la première borne fautive est rendue
   Given une valeur dont `auto_turn_min_interval` et `max_pinned_sessions` valent 0
   When `validate` est appelée
   Then l'erreur nomme `auto_turn_min_interval` (ordre de la déclaration)
+
+Scenario: une cadence nulle est refusée (ajouté le 2026-12-06 à la validation du run A)
+  Given `tick_interval` à 0
+  When `validate` est appelée
+  Then `InvalidDefinition` (`MRD-LYMAILLE-004`) nommant `tick_interval`
 
 Scenario: une avance plus lente que l'intervalle minimal est refusée
   Given `tick_interval` de 30 s et `auto_turn_min_interval` de 10 s

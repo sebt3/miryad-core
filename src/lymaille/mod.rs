@@ -55,6 +55,11 @@
 /// profils de modèle, providers (`src/lymaille/definitions/mod.sdd`).
 pub mod definitions;
 
+/// Pilotage de la délégation des sessions interactives (`src/lymaille/driver/mod.sdd`, DSD
+/// `miryad-core/delegation-sessions`, `DEC-7`) : bornes de la délégation, garde des tours lancés
+/// par un watcher et pompe des notifications MCP, tenus entre les tours par le pilote.
+pub mod driver;
+
 /// Erreurs de l'hôte `lymaille` : un code `MRD-LYMAILLE-NNN` par variante et la décision de
 /// retryabilité consommée par le step `subagent` (`src/lymaille/error.sdd`).
 pub mod error;
