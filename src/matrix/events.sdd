@@ -1,0 +1,143 @@
+Spec: events — le pont d'un message Matrix entrant vers le journal d'événements
+
+Platform: Rust/miryad-core/lib — SeaORM, async-trait ; features `matrix` **et** `events`
+
+Purpose:
+  Faire d'un message Matrix remis par `run_sync` un événement `matrix.message.received` du journal (DSD `miryad-core/matrix`, `FR-14`, `FR-15`, `FR-16`, `AC-11` à `AC-13` ; `miryad-core/events`, `FR-1`, `FR-4`, `FR-6`), pour qu'un hôte événementiel,
+    sans LLM qui répond, déclenche un workflow par une liaison de `triggers` et réponde par le kind `matrix_send`. Le pont est un `MatrixEventHandler` que l'application passe à `run_sync` : il écrit l'événement puis rend la main au
+    handler suivant s'il y en a un. **Aucune logique de conversation** : le pont ne lit pas le texte, ne résout aucun compte Matrix en utilisateur et ne décide de rien. Compilé seulement quand les deux features sont actives ; aucune feature
+    neuve. Fichier neuf, conception.
+
+Owns:
+  ./events.rs
+
+Can modify:
+  ./mod.rs
+
+References:
+  /dsd/miryad-core/matrix.md — `FR-7`, `FR-14`, `FR-15`, `FR-16`, `OI-4`, `OI-5`, `AC-11` à `AC-13`
+  /dsd/miryad-core/events.md — `FR-1`, `FR-4`, `FR-6`
+  ./sync.sdd — @MatrixEventHandler, @MatrixMessage (la remise `FR-7` : ni éditions, ni messages du bot, ni sync initial)
+  ../events/emit.sdd — `emit_once_avec` ; ../events/config.sdd — `EventKinds::register`, `register_with_audience`, `EventsConfig`, `current()` ; ../events/audience.sdd — `Audience` ;
+    ../events/model.sdd — `NewEvent`, `validate_scope` ; ../events/run_finished.sdd — précédent de la couture à configuration en paramètre et de l'absorption des rejets de validation
+  ../triggers/consumer.sdd — le consommateur qui filtre par `scope_covers` (segments séparés par `/`)
+
+Exposes:
+  `MATRIX_MESSAGE_KIND` — `pub const &str = "matrix.message.received"`.
+  `MATRIX_BODY_MAX_BYTES` — `pub const usize = 4096`.
+  `MatrixAudienceRule` — `pub trait` (`Send + Sync + 'static`, `#[async_trait]`) : `async fn members(&self, db: &DatabaseConnection, room_id: &str, sender: &str) -> Result<Vec<i32>, sea_orm::DbErr>` — identifiants `miryad_users.id` des
+    utilisateurs qui peuvent déclencher une liaison sur ce message, sous les droits **courants**. Fournie par l'hôte.
+  `register_matrix_kind(kinds: &mut EventKinds, rule: Option<Arc<dyn MatrixAudienceRule>>) -> Result<(), EventsError>` — déclare `MATRIX_MESSAGE_KIND` avec la description `matrix message received` ; avec une règle, par
+    `register_with_audience` (l'audience du type est celle de la règle, `MatrixAudience` privée) ; **sans règle**, par `register` : le type n'a pour audience personne (`events#FR-6`). `InvalidRegistration` (`007`) si le type est déjà déclaré.
+  `MatrixEventsBridge` — `pub struct`, `Clone`, `Debug` manuel (ne montre que `with_body` et la présence d'un handler suivant) : `MatrixEventsBridge::new(db: DatabaseConnection) -> Self` ;
+    `with_body(self) -> Self` (`#[must_use]`) : ajoute le corps à la charge utile (`Must`) ; `with_next(self, next: Arc<dyn MatrixEventHandler>) -> Self` (`#[must_use]`) : handler appelé ensuite avec le même message. Implémente
+    `MatrixEventHandler`.
+  `pub(crate) async fn publish_message(config: Option<&EventsConfig>, db: &DatabaseConnection, message: &MatrixMessage, with_body: bool) -> Result<(), EventsFailure>` — couture sans cellule globale (même protocole que
+    `emit_run_finished`) ; `on_message` est la lecture de `current()` suivie de cet appel.
+
+Accepts:
+  Tout `MatrixMessage` tel que `run_sync` le remet (`m.text` ou `m.emote`).
+
+Returns:
+  `on_message` ne rend rien (le trait n'a pas d'erreur) ; `publish_message` rend `Ok(())` quand l'événement est écrit, déjà écrit, rejeté par la validation ou l'émission désactivée.
+
+Raises:
+  `EventsFailure::Db` seulement, de `publish_message` ; `on_message` l'absorbe (`Must`).
+
+Must:
+  `publish_message` : sans configuration (`config` à `None`), ou si `MATRIX_MESSAGE_KIND` n'est pas déclaré (`UnknownKind` `001`), rien n'est écrit : `Ok(())` et trace `debug`. Sinon, une seule écriture par `emit_once_avec`, avec le type
+    `MATRIX_MESSAGE_KIND`, la portée `matrix/{room_id}`, la clé de déduplication `matrix:{event_id}` et la charge utile ci-dessous ; une clé déjà vue (`false`) est un succès (rejeu après bascule de bail ou reprise du sync,
+    `sync.sdd` contrainte 2).
+  La charge utile ne porte que des références, jamais le contenu d'un message par défaut (`events#FR-4`, `matrix#FR-15`) : `{"room_id", "event_id", "sender", "msgtype", "thread_root": <id|null>, "in_reply_to": <id|null>,
+    "encrypted": <bool>, "timestamp_ms": <u64>}`. Avec `with_body`, deux clés de plus : `"body"` — le corps **tronqué à `MATRIX_BODY_MAX_BYTES` octets, à la frontière d'un caractère** — et `"body_truncated": <bool>`. `formatted_body` n'y
+    figure jamais.
+  Un rejet de validation d'`emit_once_avec` (`003` charge utile trop grosse pour la borne de l'hôte, `004` portée ou clé de plus de 255 octets) est **déterministe** : `tracing::warn!` (identifiant d'événement et code seulement, jamais le
+    corps ni l'expéditeur) puis `Ok(())`, rien d'écrit, comme `run_finished.sdd`. Un `EventsFailure::Db` est rendu par `publish_message`.
+  `on_message` : appelle `publish_message` avec la configuration courante ; sur `Err`, `tracing::error!` (salle et `event_id`) **sans** arrêter le traitement — le message n'est pas rattrapé par le sync (limite assumée de `sync.sdd` : au plus une
+    remise, sans rattrapage) ; puis appelle le handler suivant **dans tous les cas**, y compris quand l'événement n'a pas été écrit.
+  `MatrixAudience` (privée, `impl Audience`) : lit `room_id` et `sender` de la charge utile de l'événement et rend ce que rend la règle ; une charge utile sans l'une des deux clés textuelles rend une liste **vide**, sans appeler la règle ;
+    le `DbErr` de la règle traverse nu.
+  Compiler sous `#[cfg(all(feature = "matrix", feature = "events"))]`, posé dans ./mod.rs : sans l'une des deux features, le module n'existe pas et la crate compile comme avant (`cargo hack --each-feature` n'en voit rien).
+
+Must not:
+  Lire, interpréter ou journaliser le texte d'un message. Créer un utilisateur ou associer un compte Matrix à un utilisateur miryad (`matrix#OI-5` : la règle de l'hôte seule décide). Écrire hors de `miryad_events`. Émettre pour un message que
+    `FR-7` ne remet pas. Ouvrir un état global ou une route. Retenter une écriture en échec.
+
+Depends on:
+  ./sync.rs (`MatrixEventHandler`, `MatrixMessage`), ../events/{config,emit,model,audience,error}.rs, @sea_orm, @async_trait, @serde_json, @tracing.
+
+Tasks:
+  [ ] Tests d'abord (un par `Scenario`, `MockDatabase` pour la charge utile, la portée, la clé et les rejets ; un scénario PostgreSQL réel `#[ignore]` pour la déduplication, `MIRYAD_TEST_PG_URL`), puis ./events.rs, puis l'amendement de ./mod.sdd (case
+    suivante). Après ../events/emit.sdd, ../events/config.sdd et ../events/audience.sdd (tous livrés).
+  [ ] La déclaration et les ré-exports de ./mod.rs sont la tâche d'amendement de ./mod.sdd (même lot, après ce fichier).
+  [ ] Batterie : ajouter le scénario PostgreSQL à la liste de `banc-pg` de `.github/workflows/ci.yml` (accord explicite requis pour ce fichier) ; `CHANGELOG.md`, Ajouts (le pont) et Limites connues (messages reçus pendant une coupure jamais
+    événementialisés, `matrix#OI-4`).
+
+Done when:
+  Les `Scenario` sont verts sur `matrix,events`, sur `vanyline` et sur `--all-features` ; `cargo clippy --no-default-features --features matrix` et `--features events` seuls restent verts (module absent) ; la spec est relue et approuvée avant
+  ./events.rs.
+
+Scenario: un message écrit un événement de références avec sa portée et sa clé
+  Given une configuration qui déclare `MATRIX_MESSAGE_KIND`, un message `$e1` de la salle `!r:hs` de `@ana:hs`, `m.text`, sans fil
+  When `publish_message` est appelée sans `with_body`
+  Then une ligne de type `matrix.message.received`, de portée `matrix/!r:hs`, de clé `matrix:$e1`, dont la charge utile a exactement les huit clés du `Must` (`thread_root` et `in_reply_to` à `null`) et aucune clé `body`
+
+Scenario: le corps n'entre que sur option, tronqué à la frontière d'un caractère
+  Given un message dont le corps fait 5 000 octets, et dont le 4 096ᵉ octet coupe un caractère de plusieurs octets
+  When `publish_message` est appelée avec `with_body`
+  Then `body` fait au plus 4 096 octets, finit sur une frontière de caractère valide, `body_truncated` vaut `true`, et `formatted_body` n'apparaît pas
+
+Scenario: un corps court n'est pas marqué tronqué
+  Given un message de 20 octets et `with_body`
+  When `publish_message` est appelée
+  Then `body` est le corps entier et `body_truncated` vaut `false`
+
+Scenario: un message de fil porte sa racine et sa cible
+  Given un message avec `thread_root = "$root"` et `in_reply_to = "$prev"`
+  When `publish_message` est appelée
+  Then la charge utile porte ces deux identifiants
+
+Scenario: un message rejoué n'écrit pas deux événements
+  Given une base PostgreSQL réelle et un même message remis deux fois (bascule de bail)
+  When `publish_message` est appelée deux fois
+  Then une seule ligne existe pour la clé `matrix:$e1` et les deux appels rendent `Ok(())`
+
+Scenario: sans configuration ou sans type déclaré, rien n'est écrit
+  Given aucune configuration (`None`), puis une configuration qui ne déclare pas `MATRIX_MESSAGE_KIND`
+  When `publish_message` est appelée
+  Then `Ok(())` dans les deux cas et aucune écriture
+
+Scenario: une portée trop longue est absorbée
+  Given un `room_id` de 255 octets (la portée `matrix/{room_id}` dépasse 255)
+  When `publish_message` est appelée
+  Then `Ok(())`, rien d'écrit, une trace `warn` qui ne contient ni le corps ni l'expéditeur
+
+Scenario: une panne de base ne perd pas le handler suivant
+  Given un pont avec un handler suivant et une base dont l'écriture échoue
+  When `on_message` est appelé
+  Then une trace `error` (salle et `event_id`) est émise et le handler suivant reçoit quand même le message
+
+Scenario: le handler suivant reçoit le message même quand l'événement est écrit
+  Given un pont avec un handler suivant
+  When `on_message` est appelé
+  Then l'événement est écrit puis le handler suivant reçoit le même `MatrixMessage`
+
+Scenario: sans règle d'audience, personne ne reçoit
+  Given `register_matrix_kind(&mut kinds, None)` et un événement écrit
+  When l'audience du type est lue (`audience_of`)
+  Then la liste est vide
+
+Scenario: avec une règle, l'audience est celle de la règle
+  Given `register_matrix_kind(&mut kinds, Some(règle))` où la règle rend `[7]` pour (`!r:hs`, `@ana:hs`) et `[]` sinon
+  When l'audience d'un événement de cette salle et de cet expéditeur est lue, puis celle d'un autre expéditeur
+  Then `[7]`, puis `[]`
+
+Scenario: une charge utile sans salle ou sans expéditeur n'a pour audience personne
+  Given un événement de type `MATRIX_MESSAGE_KIND` dont la charge utile n'a pas `room_id`
+  When l'audience est lue
+  Then la liste est vide et la règle n'est pas appelée
+
+Scenario: le type ne se déclare qu'une fois
+  Given `MATRIX_MESSAGE_KIND` déjà déclaré dans `kinds`
+  When `register_matrix_kind` est appelée
+  Then `EventsError::InvalidRegistration` (`007`)

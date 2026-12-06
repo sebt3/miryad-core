@@ -56,6 +56,9 @@ Must:
   **Amendement 2026-10-19 (feature `db`)** — la feature `matrix` implique `db` dans `[features]` de /Cargo.toml (`matrix = ["db", …]`) : tout build
     qui compile ce module compile aussi `sea-orm`, @resource, @rbac, @users et @migration. Aucun `cfg(feature = "db")` n'est posé dans ce
     module (l'implication suffit).
+  **Amendement 2026-12-06 (pont vers le journal d'événements, DSD `matrix` `FR-14` à `FR-16`)** : sous `#[cfg(all(feature = "matrix", feature = "events"))]`, déclarer `pub mod events;` (./events.sdd) et
+    ré-exporter à plat `events::{MatrixEventsBridge, MatrixAudienceRule, register_matrix_kind, MATRIX_MESSAGE_KIND, MATRIX_BODY_MAX_BYTES}`. Aucune feature neuve, aucun changement de `Cargo.toml` : sans l'une des deux features
+    le module n'existe pas. Le rustdoc du module ajoute au paragraphe « pas de rattrapage » que les messages reçus pendant une coupure ne deviennent jamais des événements.
 
 Must not:
   Monter une route `axum` ou ouvrir un état global (`static`, `OnceLock`) : le client est une valeur
@@ -68,9 +71,10 @@ Depends on:
 
 Exposes:
   `MatrixConfig`, `MatrixClient`, `MessageKind`, `MessageRelation`, `SessionImport`, `DeviceCodePrompt`, `MatrixError`,
-    `MatrixEventHandler`, `MatrixMessage`, module `store`.
+    `MatrixEventHandler`, `MatrixMessage`, module `store` ; sous `matrix` et `events` : `MatrixEventsBridge`, `MatrixAudienceRule`, `register_matrix_kind`, `MATRIX_MESSAGE_KIND`, `MATRIX_BODY_MAX_BYTES`.
 
 Tasks:
+  [ ] Amendement 2026-12-06 (pont d'événements) : déclarer `events` et ré-exporter à plat sous `all(matrix, events)` ; étendre le test de chemins plats sous les deux features ; rustdoc du module. Après ./events.sdd (même lot) ; périmètre : ./mod.rs seul.
   [x] Amendement 2026-11-16 (issue #87) : ré-exporter à plat `MessageRelation` (`client::{…, MessageRelation, …}`) ; étendre le test de
     chemins plats. Dernière tâche du lot #87 côté matrix, après ./client.sdd (tâche F).
     Validé 2026-11-17 (validator GO, cycle 9, batterie 17+17 verte) : `pub use client::{MatrixClient, MessageKind, MessageRelation,
