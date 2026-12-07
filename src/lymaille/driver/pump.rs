@@ -2,7 +2,7 @@
 //! synchrone et non bloquante, jamais d'attente.
 
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use ::lymaille::{DelegationResult, EventHub, McpNotification, Redactor, Timestamp};
 
@@ -22,10 +22,12 @@ pub(crate) const MAX_PER_DRAIN: usize = 256;
 /// La pompe des notifications MCP d'une session : elle parcourt les sources dans l'ordre fourni,
 /// masque les paramètres au `Redactor` de la session et livre chaque notification au concentrateur
 /// sous la source intégrée `mcp`. Aucun état entre deux appels, aucune tâche, aucune attente.
+/// La liste des sources vit derrière un verrou interne (amendement du 2026-12-07, DSD
+/// `DEC-8` (d)) : les clones de la pompe la partagent et `set_sources` la remplace atomiquement.
 #[allow(dead_code)] // ./pump.sdd : consommateur ./delegation.sdd (pilote) ; l'allow disparaît avec lui.
 #[derive(Clone)]
 pub(crate) struct McpPump {
-    sources: Vec<Arc<dyn NotificationSource>>,
+    sources: Arc<Mutex<Vec<Arc<dyn NotificationSource>>>>,
     redactor: Arc<Redactor>,
 }
 
@@ -35,7 +37,23 @@ impl McpPump {
     /// `redactor` de la session.
     #[must_use]
     pub(crate) fn new(sources: Vec<Arc<dyn NotificationSource>>, redactor: Arc<Redactor>) -> Self {
-        Self { sources, redactor }
+        Self {
+            sources: Arc::new(Mutex::new(sources)),
+            redactor,
+        }
+    }
+
+    /// Remplace **atomiquement** la liste des sources (amendement du 2026-12-07, DSD
+    /// `DEC-8` (d)) : les clones de la pompe partagent la liste, donc la pompe du pilote voit
+    /// les connecteurs que chaque tour monte. Un verrou empoisonné ne fait rien (même trace à
+    /// message fixe que `drain`, jamais de panic ni d'`unwrap`).
+    pub(crate) fn set_sources(&self, sources: Vec<Arc<dyn NotificationSource>>) {
+        match self.sources.lock() {
+            Ok(mut guard) => *guard = sources,
+            Err(_) => {
+                tracing::warn!("lymaille driver: MCP notification sources lock poisoned, operation skipped");
+            }
+        }
     }
 
     /// Livre aux watchers de la session les notifications que les sources portent : le nombre de
@@ -52,7 +70,7 @@ impl McpPump {
         F: FnMut(&str, serde_json::Value) -> DelegationResult<()>,
     {
         let mut delivered = 0usize;
-        for source in &self.sources {
+        for source in self.sources_snapshot() {
             for _ in 0..MAX_PER_DRAIN {
                 let Some(notification) = source.try_next() else {
                     break;
@@ -73,12 +91,29 @@ impl McpPump {
         }
         delivered
     }
+
+    /// Instantané de la liste des sources : les `Arc` sont clonés et le verrou est relâché
+    /// **avant** d'appeler les sources. Un verrou empoisonné rend aucune source (même trace à
+    /// message fixe que `set_sources`, `drain` rend alors 0), jamais de panic ni d'`unwrap`.
+    fn sources_snapshot(&self) -> Vec<Arc<dyn NotificationSource>> {
+        if let Ok(guard) = self.sources.lock() {
+            guard.clone()
+        } else {
+            tracing::warn!("lymaille driver: MCP notification sources lock poisoned, operation skipped");
+            Vec::new()
+        }
+    }
 }
 
 impl fmt::Debug for McpPump {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Le compteur passe par le verrou : illisible (empoisonné), la pompe compte 0 source.
+        let source_count = match self.sources.lock() {
+            Ok(guard) => guard.len(),
+            Err(_) => 0,
+        };
         f.debug_struct("McpPump")
-            .field("source_count", &self.sources.len())
+            .field("source_count", &source_count)
             .finish_non_exhaustive()
     }
 }
@@ -389,6 +424,112 @@ mod tests {
         assert!(
             !debug.contains("srv-alpha") && !debug.contains("srv-beta"),
             "the Debug shows no server name: {debug}"
+        );
+    }
+
+    // Scenario: set_sources remplace la liste, vue par les clones
+    #[test]
+    fn set_sources_remplace_la_liste_vue_par_les_clones() {
+        let hub = EventHub::new();
+        let source_a = Arc::new(FakeSource::new(vec![McpNotification::new(
+            "srv-a",
+            "a",
+            json!({}),
+        )]));
+        let source_b = Arc::new(FakeSource::new(vec![McpNotification::new(
+            "srv-b",
+            "b",
+            json!({}),
+        )]));
+        let pump_source: Arc<dyn NotificationSource> = source_a.clone();
+        let pump = McpPump::new(vec![pump_source], redactor_with("s3cr3t-token"));
+        let clone = pump.clone();
+
+        pump.set_sources(vec![source_b]);
+
+        let delivered = clone.drain(&hub, Timestamp::from_millis(10));
+        assert_eq!(delivered, 1, "la notification de b est livrée");
+        let events = hub.poll().expect("le concentrateur sonde");
+        assert_eq!(
+            events.len(),
+            1,
+            "seule la notification de b atteint le concentrateur"
+        );
+        assert_eq!(
+            events.first().map_or("", WatchEvent::name),
+            "b",
+            "c'est la notification de b qui est livrée"
+        );
+        assert_eq!(
+            source_a.remaining(),
+            1,
+            "la source a n'est plus lue : sa notification reste en place"
+        );
+        let debug = format!("{clone:?}");
+        assert!(
+            debug.contains("source_count: 1"),
+            "le Debug du clone compte 1 source : {debug}"
+        );
+    }
+
+    // Scenario: remplacer par une liste vide arrête la lecture
+    #[test]
+    fn remplacer_par_une_liste_vide_arrete_la_lecture() {
+        let hub = EventHub::new();
+        let source = Arc::new(FakeSource::new(vec![McpNotification::new(
+            "srv-x",
+            "x",
+            json!({}),
+        )]));
+        let pump = McpPump::new(vec![source], redactor_with("s3cr3t-token"));
+
+        pump.set_sources(vec![]);
+
+        let delivered = pump.drain(&hub, Timestamp::from_millis(11));
+        assert_eq!(delivered, 0, "drain rend 0 sans source");
+        assert!(
+            hub.poll().expect("le concentrateur sonde").is_empty(),
+            "le concentrateur n'est pas touché"
+        );
+    }
+
+    // `Must` de l'amendement 2026-12-07 : un verrou empoisonné rend `drain` = 0 (trace à message
+    // fixe, non capturée ici — CON-6 interdit un subscriber de test) et `set_sources` ne fait
+    // alors rien.
+    #[test]
+    fn un_verrou_empoisonne_rend_drain_a_zero_sans_paniquer() {
+        let hub = EventHub::new();
+        let source = Arc::new(FakeSource::new(vec![McpNotification::new(
+            "srv-y",
+            "y",
+            json!({}),
+        )]));
+        let pump_source: Arc<dyn NotificationSource> = source.clone();
+        let pump = McpPump::new(vec![pump_source], redactor_with("s3cr3t-token"));
+
+        let poisonnee = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _garde = pump
+                .sources
+                .lock()
+                .expect("le verrou des sources est sain avant l'empoisonnement");
+            panic!("empoisonnement volontaire du verrou des sources");
+        }));
+        assert!(poisonnee.is_err(), "le verrou est empoisonné");
+
+        let delivered = pump.drain(&hub, Timestamp::from_millis(12));
+        assert_eq!(delivered, 0, "un verrou empoisonné rend drain = 0");
+
+        let remplacement: Arc<dyn NotificationSource> = source.clone();
+        pump.set_sources(vec![remplacement]);
+        let delivered = pump.drain(&hub, Timestamp::from_millis(13));
+        assert_eq!(
+            delivered, 0,
+            "set_sources ne fait rien sur un verrou empoisonné : la liste n'est pas remplacée"
+        );
+        assert_eq!(source.remaining(), 1, "la source n'est jamais lue");
+        assert!(
+            hub.poll().expect("le concentrateur sonde").is_empty(),
+            "le concentrateur n'est pas touché"
         );
     }
 }

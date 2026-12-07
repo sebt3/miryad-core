@@ -19,6 +19,7 @@ use ::lymaille::McpEnv;
 use ::lymaille::McpError;
 use ::lymaille::McpHeaders;
 use ::lymaille::McpLister;
+use ::lymaille::McpNotification;
 use ::lymaille::McpTool;
 use ::lymaille::RmcpConnector;
 use ::lymaille::mcp_module;
@@ -30,6 +31,7 @@ use super::mcp_access::{
     McpAuthMode, RoleBinding, SeaHostMcpAuth, auth_mode, build_auth, forward_token, resolve_role,
 };
 use super::secret::SecretResolver;
+use crate::lymaille::driver::NotificationSource;
 
 /// Auth MCP sous forme objet : [`McpAuth`] de `lymaille` n'est pas object-safe (méthode
 /// `impl Future`), le pas d'indirection est posé ici.
@@ -82,6 +84,15 @@ pub(crate) trait DynMcpConnector: Send + Sync {
         arguments: &serde_json::Value,
     ) -> Pin<Box<dyn Future<Output = Result<serde_json::Value, McpError>> + Send + '_>>;
     fn reconnect_dyn(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>>;
+    /// Lecture **synchrone et non bloquante** de la prochaine notification que le serveur a émise
+    /// (amendement du 2026-12-07, DSD `FR-10`, `DEC-8` (d)) : `None` quand aucune n'est prête.
+    /// Délègue à `McpConnector::try_next_notification` de `lymaille` 0.6.0. Le corps par défaut
+    /// (`None`) calque celui d'amont : un connecteur qui ne porte pas de notifications — y compris
+    /// les espions qui n'implémentent pas `McpConnector` et donc passent par cet impl manuel — le
+    /// rend sans attente ; l'impl blanket le surclasse pour déléger au connecteur réel.
+    fn try_next_notification_dyn(&self) -> Option<McpNotification> {
+        None
+    }
 }
 
 impl<C> DynMcpConnector for C
@@ -108,6 +119,10 @@ where
     fn reconnect_dyn(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
         Box::pin(self.reconnect())
     }
+
+    fn try_next_notification_dyn(&self) -> Option<McpNotification> {
+        self.try_next_notification()
+    }
 }
 
 /// Connecteur objet rendu compatible avec le générique [`McpConnector`] de `lymaille` — la voie
@@ -133,6 +148,25 @@ impl McpConnector for DynConnector {
 
     fn reconnect(&self) -> impl Future<Output = ()> + Send {
         self.0.reconnect_dyn()
+    }
+}
+
+/// Source de notifications d'un connecteur monté (amendement du 2026-12-07, DSD `FR-10`,
+/// `DEC-6`, `DEC-8` (d)) : elle lit les notifications du connecteur par [`DynMcpConnector::try_next_notification_dyn`],
+/// une méthode synchrone qui n'attend jamais. Elle ne porte **ni** le jeton, **ni** l'URL, **ni**
+/// le sujet ; son `Debug` est donc opaque (rien de ces trois-là n'y figure).
+pub(crate) struct ConnectorSource(pub(crate) Arc<dyn DynMcpConnector>);
+
+impl std::fmt::Debug for ConnectorSource {
+    /// Opaque : le connecteur sous-jacent peut porter un jeton, une URL ou un sujet.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConnectorSource").finish_non_exhaustive()
+    }
+}
+
+impl NotificationSource for ConnectorSource {
+    fn try_next(&self) -> Option<McpNotification> {
+        self.0.try_next_notification_dyn()
     }
 }
 
@@ -253,12 +287,28 @@ async fn connector_for(
     }
 }
 
-/// Monte le rôle `role` du contexte `context` : résolution de la liaison, connecteur, module
-/// Rhai accordé. Un refus, une panne ou une liaison incohérente remonte en erreur ; la politique
-/// (fatal ou avis) reste chez l'appelant. `taken` : noms déjà pris (modules accordés et modules
-/// d'office) ; un rôle qui en porte un est refusé en `Config` avant toute résolution.
+/// Rôle monté avec sa source de notifications (amendement du 2026-12-07, DSD `FR-10`, `DEC-6`,
+/// `DEC-8` (d)) : le module et la source partagent le **même** connecteur — un seul connecteur par
+/// rôle, jamais un second client. La source ne porte ni le jeton, ni l'URL, ni le sujet.
+#[allow(dead_code)] // provisoire : consommateur ../interactive/assemble.sdd, run G-b.
+pub(crate) struct MountedRole {
+    pub(crate) module: rhai::Module,
+    #[allow(dead_code)] // provisoire : consommateur ../interactive/assemble.sdd, run G-b.
+    pub(crate) source: Arc<dyn NotificationSource>,
+}
+
+/// Monte le rôle `role` du contexte `context` : résolution de la liaison, connecteur, module Rhai
+/// accordé **et** source de notifications sur le même connecteur (amendement du 2026-12-07, DSD
+/// `FR-10`, `DEC-6`, `DEC-8` (d)). Mêmes paramètres, mêmes règles, mêmes erreurs que [`mount_role`]
+/// (garde de collision d'abord, `resolve_role`, `connector_for`, `mcp_module`) ; un refus, une
+/// panne ou une liaison incohérente remontent en erreur, la politique reste chez l'appelant.
+///
+/// Quand cette fonction rend `Ok`, le connecteur est **déjà ouvert** : la liste d'outils a été lue
+/// par `mcp_module`, une notification émise ensuite est reçue sans autre appel. Aucune connexion
+/// n'est ouverte pour un rôle refusé.
 #[allow(clippy::too_many_arguments)] // Signature fixée par ./mcp_mount.sdd (amendement 2026-11-07, paramètre `taken`).
-pub(crate) async fn mount_role(
+#[allow(dead_code)] // provisoire : consommateur ../interactive/assemble.sdd, run G-b.
+pub(crate) async fn mount_role_watched(
     deps: &MountDeps<'_>,
     caller: &CallerPrincipal,
     context: &str,
@@ -267,7 +317,7 @@ pub(crate) async fn mount_role(
     interactive_token: Option<&Zeroizing<String>>,
     taken: &[&str],
     env: McpEnv,
-) -> Result<rhai::Module, LymailleError> {
+) -> Result<MountedRole, LymailleError> {
     // Étape 0 (`./mcp_mount.sdd`) : `lymaille::assemble` ignore en silence un module au nom déjà
     // pris ; la collision est refusée ici, avant toute résolution. `Config`, jamais `Forbidden`.
     if taken.contains(&role) {
@@ -285,13 +335,49 @@ pub(crate) async fn mount_role(
     )
     .await?;
     let connector = connector_for(deps, caller, context, role, binding, interactive_token).await?;
-    // `lymaille` 0.4.0 (`DEC-32`) : `mcp_module` rend le `rhai::Module` du rôle, plus de
-    // `GrantedModule` ; un nom de rôle invalide le fait échouer ici même — l'erreur `Store` est
-    // celle d'avant la migration, conservée telle quelle. L'appelant enregistre le module
+    // Un seul connecteur par rôle : une copie va au module (`DynConnector`), l'autre à la source
+    // (`ConnectorSource`). `lymaille` 0.4.0 (`DEC-32`) : `mcp_module` rend le `rhai::Module` du
+    // rôle ; un nom de rôle invalide le fait échouer ici même — l'erreur `Store` est celle d'avant
+    // la migration, conservée telle quelle. L'appelant enregistre le module
     // (`Capabilities::with_module`) ; un nom déjà pris est sa garde, la même `Config`.
-    mcp_module(role, Arc::new(DynConnector(connector)), env)
+    let module = mcp_module(role, Arc::new(DynConnector(Arc::clone(&connector))), env)
         .await
-        .map_err(|error| LymailleError::Store(error.to_string()))
+        .map_err(|error| LymailleError::Store(error.to_string()))?;
+    Ok(MountedRole {
+        module,
+        source: Arc::new(ConnectorSource(connector)),
+    })
+}
+
+/// Monte le rôle `role` du contexte `context` : résolution de la liaison, connecteur, module
+/// Rhai accordé. Délégué à [`mount_role_watched`], dont il ne rend que le module — signature et
+/// comportement inchangés, aucun appelant n'a bougé. Un refus, une panne ou une liaison
+/// incohérente remontent en erreur ; la politique (fatal ou avis) reste chez l'appelant. `taken` :
+/// noms déjà pris (modules accordés et modules d'office) ; un rôle qui en porte un est refusé en
+/// `Config` avant toute résolution.
+#[allow(clippy::too_many_arguments)] // Signature fixée par ./mcp_mount.sdd (amendement 2026-11-07, paramètre `taken`).
+pub(crate) async fn mount_role(
+    deps: &MountDeps<'_>,
+    caller: &CallerPrincipal,
+    context: &str,
+    role: &str,
+    bound_server: Option<&str>,
+    interactive_token: Option<&Zeroizing<String>>,
+    taken: &[&str],
+    env: McpEnv,
+) -> Result<rhai::Module, LymailleError> {
+    mount_role_watched(
+        deps,
+        caller,
+        context,
+        role,
+        bound_server,
+        interactive_token,
+        taken,
+        env,
+    )
+    .await
+    .map(|mounted| mounted.module)
 }
 
 #[cfg(test)]
@@ -302,10 +388,11 @@ mod tests {
     use crate::lymaille::host::{HostError, LymailleHost, McpDecision, McpGrant, McpRequest};
     use crate::lymaille::store::test_support::test_db;
     use crate::users::resolve_user;
-    use ::lymaille::{EventSink, McpRetryPolicy, Redactor, SessionId, SystemClock};
+    use ::lymaille::{EventSink, McpNotification, McpRetryPolicy, Redactor, SessionId, SystemClock};
     use sea_orm::ActiveModelTrait;
     use sea_orm::ActiveValue::{NotSet, Set};
     use serde_json::json;
+    use std::collections::VecDeque;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -414,10 +501,17 @@ mod tests {
     /// Fabrique espionne : chaque connecteur rendu est noté (URL) ; à chaque relevé d'en-têtes
     /// fait par le connecteur (listage au montage, appel d'outil), la présence d'un porteur est
     /// notée. `McpHeaders` ne montre que la présence du jeton, pas sa valeur.
+    ///
+    /// Amendement du 2026-12-07 (scénarios `mount_role_watched`) : la fabrique partage en plus
+    /// une **file de notifications** — le test y pousse (« le serveur émet »), chaque connecteur
+    /// rendu la draine par `try_next_notification` — et compte les **listages d'outils** de
+    /// chaque connecteur. Les tests antérieurs ne lisent ni l'une ni l'autre : vides par défaut.
     #[derive(Default)]
     struct SpyFactory {
         montes: Mutex<Vec<String>>,
         releves: Arc<Mutex<Vec<(String, bool)>>>,
+        file: Arc<Mutex<VecDeque<McpNotification>>>,
+        listages: Arc<AtomicUsize>,
     }
 
     impl SpyFactory {
@@ -427,6 +521,19 @@ mod tests {
 
         fn releves(&self) -> Vec<(String, bool)> {
             self.releves.lock().expect("verrou de lespion").clone()
+        }
+
+        /// Pousse une notification dans la file que les connecteurs rendus drainent.
+        fn push(&self, notification: McpNotification) {
+            self.file
+                .lock()
+                .expect("verrou de la file espion")
+                .push_back(notification);
+        }
+
+        /// Nombre de listages d'outils faits par les connecteurs rendus.
+        fn listages(&self) -> usize {
+            self.listages.load(Ordering::SeqCst)
         }
     }
 
@@ -446,6 +553,8 @@ mod tests {
                 url: url.to_owned(),
                 auth,
                 releves: Arc::clone(&self.releves),
+                file: Arc::clone(&self.file),
+                listages: Arc::clone(&self.listages),
             })
         }
     }
@@ -455,6 +564,8 @@ mod tests {
         url: String,
         auth: Option<Arc<dyn DynMcpAuth>>,
         releves: Arc<Mutex<Vec<(String, bool)>>>,
+        file: Arc<Mutex<VecDeque<McpNotification>>>,
+        listages: Arc<AtomicUsize>,
     }
 
     impl SpyConnector {
@@ -473,6 +584,7 @@ mod tests {
 
     impl McpLister for SpyConnector {
         async fn list_tools(&self) -> Result<Vec<McpTool>, McpError> {
+            self.listages.fetch_add(1, Ordering::SeqCst);
             self.relever().await?;
             Ok(vec![McpTool::new("ping", "le ping", json!({"type": "object"}))])
         }
@@ -490,6 +602,12 @@ mod tests {
 
         fn reconnect(&self) -> impl Future<Output = ()> + Send {
             std::future::ready(())
+        }
+
+        /// Drainage synchrone de la file partagée avec la fabrique : `None` quand elle est vide
+        /// (les tests antérieurs ne poussent jamais de notification).
+        fn try_next_notification(&self) -> Option<McpNotification> {
+            self.file.lock().expect("verrou de la file espion").pop_front()
         }
     }
 
@@ -832,5 +950,227 @@ mod tests {
         }
         assert_eq!(host.appels(), 0, "l'hôte ne doit jamais être consulté");
         assert!(spy.montes().is_empty(), "aucun connecteur ne doit être créé");
+    }
+
+    /// Scenario « la source de notifications partage le connecteur du module » (2026-12-07) :
+    /// l'espion n'est créé qu'**une** fois (le module et la source partagent le connecteur),
+    /// `source.try_next()` rend la notification puis `None`, sans appel intermédiaire d'outil.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn la_source_de_notifications_partage_le_connecteur_du_module() {
+        let db = db_migre().await;
+        let alice = compte(&db, "alice").await;
+        let shared: SharedHost = ScriptedHost::new(|_| {
+            Ok(McpDecision::Granted(grant(
+                "https://sbx/mcp",
+                "jeton-partage",
+                None,
+            )))
+        });
+        let spy = SpyFactory::default();
+        spy.push(McpNotification::new(
+            "srv-sandbox",
+            "notifications/resources/updated",
+            json!({"uri": "file:///sandbox"}),
+        ));
+        let secrets: Arc<dyn SecretResolver> = Arc::new(FixedSecret);
+        let deps = MountDeps {
+            db: &db,
+            secrets: &secrets,
+            host: Some(&shared),
+            mcp: &spy,
+        };
+
+        let monte = mount_role_watched(&deps, &alice, "G_prod", "sandbox", None, None, &[], env())
+            .await
+            .expect("le rôle pourvu par l'hôte est monté");
+
+        assert_eq!(
+            spy.montes(),
+            vec!["https://sbx/mcp".to_string()],
+            "l'espion n'est créé qu'une fois : module et source partagent le connecteur"
+        );
+        let notification = monte
+            .source
+            .try_next()
+            .expect("la source rend la notification du connecteur");
+        assert_eq!(
+            notification.method(),
+            "notifications/resources/updated",
+            "c'est la notification poussée sur la file du connecteur"
+        );
+        assert!(
+            monte.source.try_next().is_none(),
+            "puis la source rend None, sans appel intermédiaire d'outil"
+        );
+        // Le module rendu est bien le module accordé : enregistré sous le nom du rôle, son outil
+        // s'appelle à travers le même connecteur.
+        let mut moteur = rhai::Engine::new();
+        let _enregistre = moteur.register_static_module("sandbox", Arc::new(monte.module));
+        let _pong = moteur
+            .eval::<rhai::Dynamic>("sandbox::ping(#{})")
+            .expect("le module accordé appelle son outil");
+    }
+
+    /// Scenario « `mount_role_watched` refuse comme `mount_role` » (2026-12-07) : un rôle refusé
+    /// par l'hôte rend `Forbidden("mcp server unavailable")` sans créer de connecteur ; une
+    /// collision de nom rend `Config` sans consulter l'hôte. La collision est vérifiée la première :
+    /// le compteur de l'hôte doit rester à zéro (la garde répond avant toute résolution).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn mount_role_watched_refuse_comme_mount_role() {
+        let db = db_migre().await;
+        let alice = compte(&db, "alice").await;
+        let bob = compte(&db, "bob").await;
+        inserer_serveur(&db, "res", "none", None).await;
+        let host = ScriptedHost::new(|_| Ok(McpDecision::Denied));
+        let shared: SharedHost = host.clone();
+        let spy = SpyFactory::default();
+        let secrets: Arc<dyn SecretResolver> = Arc::new(FixedSecret);
+        let deps = MountDeps {
+            db: &db,
+            secrets: &secrets,
+            host: Some(&shared),
+            mcp: &spy,
+        };
+
+        // Collision de nom : la garde répond avant toute résolution — l'hôte n'est pas consulté
+        // et aucun connecteur n'est créé.
+        let erreur = echec_de(
+            mount_role_watched(
+                &deps,
+                &alice,
+                "G_prod",
+                "resources",
+                Some("res"),
+                None,
+                &["resources"],
+                env(),
+            )
+            .await,
+        );
+        assert!(
+            matches!(&erreur, LymailleError::Config(message)
+                if *message == "mcp role name collides with a module: resources"),
+            "collision attendue : {erreur:?}"
+        );
+        assert_eq!(host.appels(), 0, "l'hôte ne doit jamais être consulté");
+        assert!(spy.montes().is_empty(), "aucun connecteur pour une collision");
+
+        // Rôle refusé par l'hôte : le refus de mount_role, sans connecteur.
+        let erreur =
+            echec_de(mount_role_watched(&deps, &bob, "G_prod", "sandbox", None, None, &[], env()).await);
+        assert!(
+            matches!(&erreur, LymailleError::Forbidden(message) if message == "mcp server unavailable"),
+            "refus attendu : {erreur:?}"
+        );
+        assert!(spy.montes().is_empty(), "aucun connecteur pour un rôle refusé");
+    }
+
+    /// Scenario « la source ne révèle rien dans son Debug » (2026-12-07) : construite sur un rôle
+    /// servi par l'hôte pour le sujet `alice` et le jeton `s3cr3t-token`, son `Debug` ne montre ni
+    /// `alice`, ni le jeton, ni l'URL du serveur. La source est celle que `mount_role_watched`
+    /// construit — un `ConnectorSource` sur le connecteur du rôle — assemblée ici par la même voie
+    /// (résolution de la liaison, connecteur), le `Debug` de la source stockée étant celui de
+    /// `ConnectorSource`.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn la_source_ne_revele_rien_dans_son_debug() {
+        let db = db_migre().await;
+        let alice = compte(&db, "alice").await;
+        let shared: SharedHost = ScriptedHost::new(|_| {
+            Ok(McpDecision::Granted(grant(
+                "https://confidentiel.example/mcp",
+                "s3cr3t-token",
+                None,
+            )))
+        });
+        let spy = SpyFactory::default();
+        let secrets: Arc<dyn SecretResolver> = Arc::new(FixedSecret);
+        let deps = MountDeps {
+            db: &db,
+            secrets: &secrets,
+            host: Some(&shared),
+            mcp: &spy,
+        };
+
+        let binding = resolve_role(
+            deps.host.map(|host| &**host),
+            deps.db,
+            &alice,
+            "G_prod",
+            "sandbox",
+            None,
+        )
+        .await
+        .expect("la liaison du rôle servi par l'hôte est résolue");
+        let connecteur = connector_for(&deps, &alice, "G_prod", "sandbox", binding, None)
+            .await
+            .expect("le connecteur du rôle est construit");
+        let source = ConnectorSource(connecteur);
+
+        let debug = format!("{source:?}");
+        assert!(
+            !debug.contains("alice"),
+            "le sujet ne figure pas dans le Debug : {debug}"
+        );
+        assert!(
+            !debug.contains("s3cr3t-token"),
+            "le jeton ne figure pas dans le Debug : {debug}"
+        );
+        assert!(
+            !debug.contains("confidentiel.example") && !debug.contains("https://"),
+            "l'URL du serveur ne figure pas dans le Debug : {debug}"
+        );
+    }
+
+    /// Scenario « un connecteur monté est déjà ouvert » (2026-12-07) : quand `mount_role_watched`
+    /// rend `Ok`, le connecteur a déjà listé ses outils (`mcp_module`) ; une notification émise
+    /// **ensuite** par le serveur est lue par `source.try_next()` sans autre appel (pas de nouveau
+    /// listage). Verrou : `mcp_module` liste déjà au montage, aucun code de production supplémentaire
+    /// ne est nécessaire.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn un_connecteur_monte_est_deja_ouvert() {
+        let db = db_migre().await;
+        let alice = compte(&db, "alice").await;
+        let shared: SharedHost =
+            ScriptedHost::new(|_| Ok(McpDecision::Granted(grant("https://sbx/mcp", "jeton", None))));
+        let spy = SpyFactory::default();
+        let secrets: Arc<dyn SecretResolver> = Arc::new(FixedSecret);
+        let deps = MountDeps {
+            db: &db,
+            secrets: &secrets,
+            host: Some(&shared),
+            mcp: &spy,
+        };
+
+        let monte = mount_role_watched(&deps, &alice, "G_prod", "sandbox", None, None, &[], env())
+            .await
+            .expect("le rôle est monté");
+
+        assert!(
+            spy.listages() >= 1,
+            "le connecteur a listé ses outils au montage : {}",
+            spy.listages()
+        );
+        let listages_avant = spy.listages();
+
+        // Le serveur émet une notification après le montage.
+        spy.push(McpNotification::new(
+            "srv-sbx",
+            "notifications/resources/updated",
+            json!({}),
+        ));
+        let notification = monte
+            .source
+            .try_next()
+            .expect("la notification émise ensuite est lue");
+        assert_eq!(
+            notification.method(),
+            "notifications/resources/updated",
+            "c'est la notification émise après le montage"
+        );
+        assert_eq!(
+            spy.listages(),
+            listages_avant,
+            "lire la notification ne déclenche aucun autre appel"
+        );
     }
 }
