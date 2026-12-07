@@ -192,8 +192,33 @@ pub enum SessionEventKind {
         #[ts(type = "number")]
         turn: u64,
     },
-    /// Événement amont non reflété (`MemoryChanged`, `TargetOpened`, `RunInterrupted` et toute
-    /// variante future) : le nom de variante tel que `lymaille` le sérialise, aucun contenu.
+    /// Un run de sous-agent a été interrompu à la restauration (`EventKind::RunInterrupted`,
+    /// `lymaille` 0.6.0, `agent-sessions/delegation#FR-14`) : un run non terminé relu à la
+    /// restauration est interrompu, pas repris. `run` et `session` sont des **identifiants** —
+    /// jamais la tâche confiée ni son résultat (`CON-4`).
+    RunInterrupted {
+        /// Identifiant du run interrompu.
+        run: String,
+        /// Identifiant de la session du sous-agent qui portait le run.
+        session: String,
+    },
+    /// Un tour automatique va être lancé par des watchers (`DEC-5` (c)) : **propre à miryad**,
+    /// aucune conversion `From<&Event>` ne la produit, seul le gestionnaire la publie
+    /// (./hub.sdd, `publish_delegation`). Les identifiants des watchers demandeurs, jamais leur
+    /// texte.
+    AutoTurnStarted {
+        /// Identifiants des watchers qui ont demandé le tour automatique.
+        watchers: Vec<String>,
+    },
+    /// Le plafond horaire a désarmé ce watcher (`DEC-5` (d)) : **propre à miryad**, publié par le
+    /// gestionnaire (./hub.sdd, `publish_delegation`), sans retentative muette. L'identifiant du
+    /// watcher, jamais son texte.
+    WatcherDisarmed {
+        /// Identifiant du watcher désarmé par le plafond horaire.
+        watcher: String,
+    },
+    /// Événement amont non reflété (`MemoryChanged`, `TargetOpened` et toute variante future) :
+    /// le nom de variante tel que `lymaille` le sérialise, aucun contenu.
     Other {
         /// Nom de la variante amont.
         name: String,
@@ -339,7 +364,7 @@ where
     Ok(path)
 }
 
-/// Variante amont vers sa variante typée : les 16 variantes reflétées champ à champ, toute autre
+/// Variante amont vers sa variante typée : les 17 variantes reflétées champ à champ, toute autre
 /// variante (connue ou future) en `Other { name }` — conversion infaillible, `Must` de ./event.sdd.
 fn kind_of(kind: &EventKind) -> SessionEventKind {
     match kind {
@@ -418,6 +443,12 @@ fn kind_of(kind: &EventKind) -> SessionEventKind {
             will_retry: *will_retry,
         },
         EventKind::TurnLeaseLost { turn } => SessionEventKind::TurnLeaseLost { turn: turn.get() },
+        // Run interrompu à la restauration : les identifiants du run et de la session du
+        // sous-agent, jamais la tâche confiée ni son résultat (`CON-4`).
+        EventKind::RunInterrupted { run, session } => SessionEventKind::RunInterrupted {
+            run: run.as_str().to_owned(),
+            session: session.as_str().to_owned(),
+        },
         other => SessionEventKind::Other {
             name: other_name(other),
         },
@@ -650,6 +681,121 @@ pub(crate) mod tests {
             "`turn` de la variante turn_lease_lost est typé number : {variante}"
         );
         std::fs::remove_dir_all(&dir).expect("le répertoire de test se nettoie");
+    }
+
+    /// Scenario « un run interrompu est typé » (2026-12-07, lot 9, DSD `FR-7`, `OI-5`) : la
+    /// variante amont `RunInterrupted` de `lymaille` 0.6.0 se miroite en variante **typée**
+    /// portée par ses identifiants, jamais en `Other` ; le JSON porte `"type":
+    /// "run_interrupted"` et seulement les clés `run` et `session` (jamais la tâche ni le
+    /// résultat, `CON-4`) ; l'aller-retour serde est identique.
+    #[test]
+    fn un_run_interrompu_est_miroite_en_run_interrupted() {
+        let upstream = event(
+            "s1",
+            EventKind::RunInterrupted {
+                run: RunId::new("r1").expect("un texte non vide fait un identifiant de run"),
+                session: session("s1-r1"),
+            },
+        );
+        let mirrored = SessionEvent::from(&upstream);
+        assert_eq!(
+            mirrored.kind,
+            SessionEventKind::RunInterrupted {
+                run: "r1".to_owned(),
+                session: "s1-r1".to_owned(),
+            },
+            "un run interrompu se miroite en variante typée, pas en `Other`"
+        );
+        let value = serde_json::to_value(&mirrored).expect("un miroir sérialise");
+        assert_eq!(
+            value["kind"],
+            json!({"type": "run_interrupted", "run": "r1", "session": "s1-r1"})
+        );
+        let kind = value["kind"].as_object().expect("kind est un objet");
+        let mut keys: Vec<&str> = kind.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            vec!["run", "session", "type"],
+            "seulement les identifiants du run et de sa session : {value}"
+        );
+        let text = serde_json::to_string(&mirrored).expect("un miroir sérialise");
+        let back: SessionEvent = serde_json::from_str(&text).expect("un miroir sérialisé se désérialise");
+        assert_eq!(back, mirrored, "l'aller-retour serde est identique");
+    }
+
+    /// Scenario « les variantes propres à miryad se sérialisent sous leur nom » (2026-12-07,
+    /// lot 9, DSD `DEC-5` (c), (d), `OI-5`) : `AutoTurnStarted` et `WatcherDisarmed` se
+    /// sérialisent sous `type` = `auto_turn_started` / `watcher_disarmed`, l'aller-retour serde
+    /// est identique, aucune clé de texte (`text`, `message`, `task`) n'existe, et **aucune
+    /// conversion `From<&Event>` ne les produit** : le gestionnaire les publie seul
+    /// (./hub.sdd, `publish_delegation`).
+    #[test]
+    fn les_variantes_propres_a_miryad_se_serialisent_sous_leur_nom() {
+        let auto = SessionEvent {
+            session: "s1".to_owned(),
+            at: "2026-12-07T00:00:00.000Z".to_owned(),
+            kind: SessionEventKind::AutoTurnStarted {
+                watchers: vec!["w1".to_owned(), "w2".to_owned()],
+            },
+        };
+        let value = serde_json::to_value(&auto).expect("un miroir sérialise");
+        assert_eq!(
+            value["kind"],
+            json!({"type": "auto_turn_started", "watchers": ["w1", "w2"]})
+        );
+        let disarmed = SessionEvent {
+            session: "s1".to_owned(),
+            at: "2026-12-07T00:00:00.000Z".to_owned(),
+            kind: SessionEventKind::WatcherDisarmed {
+                watcher: "w1".to_owned(),
+            },
+        };
+        let value_disarmed = serde_json::to_value(&disarmed).expect("un miroir sérialise");
+        assert_eq!(
+            value_disarmed["kind"],
+            json!({"type": "watcher_disarmed", "watcher": "w1"})
+        );
+        for forbidden in ["text", "message", "task"] {
+            for value in [&value, &value_disarmed] {
+                let kind = value["kind"].as_object().expect("kind est un objet");
+                assert!(
+                    !kind.contains_key(forbidden),
+                    "aucune clé `{forbidden}` dans un événement de délégation : {value}"
+                );
+            }
+        }
+        for mirrored in [auto, disarmed] {
+            let text = serde_json::to_string(&mirrored).expect("un miroir sérialise");
+            let back: SessionEvent = serde_json::from_str(&text).expect("un miroir sérialisé se désérialise");
+            assert_eq!(back, mirrored, "l'aller-retour serde est identique");
+        }
+        let upstream_kinds = vec![
+            EventKind::RunInterrupted {
+                run: RunId::new("r1").expect("un texte non vide fait un identifiant de run"),
+                session: session("s1-r1"),
+            },
+            EventKind::MemoryChanged {
+                level: "user".to_owned(),
+                id: "m1".to_owned(),
+            },
+            EventKind::TargetOpened {
+                kind: "definition".to_owned(),
+                name: "agent/ctx".to_owned(),
+            },
+            EventKind::TurnStarted { turn: TurnId::new(1) },
+        ];
+        for upstream in upstream_kinds {
+            let converted = SessionEvent::from(&event("s1", upstream));
+            assert!(
+                !matches!(
+                    converted.kind,
+                    SessionEventKind::AutoTurnStarted { .. } | SessionEventKind::WatcherDisarmed { .. }
+                ),
+                "aucune conversion `From<&Event>` ne produit une variante du gestionnaire : {:?}",
+                converted.kind
+            );
+        }
     }
 
     /// Scenario « un message utilisateur et un appel d'outil se sérialisent sous des noms
@@ -1059,6 +1205,34 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(&dir).expect("le répertoire de test se nettoie");
     }
 
+    /// Scenario « l'export TypeScript couvre les variantes de délégation » (2026-12-07, lot 9,
+    /// DSD `FR-7`, `OI-5`) : `SessionEventKind.ts` porte les trois variantes de délégation,
+    /// `watchers` y est typé `Array<string>`, et la liste rendue ne compte **aucun fichier de
+    /// plus** que la liste attendue (`EXPECTED_EXPORTS` inchangée).
+    #[test]
+    fn lexport_type_couvre_les_variantes_de_delegation() {
+        let dir = scratch_dir("export-delegation");
+        let written = export_typescript(&dir).expect("l'export réussit dans un répertoire créé");
+        let expected: Vec<std::path::PathBuf> = EXPECTED_EXPORTS.iter().map(|name| dir.join(name)).collect();
+        assert_eq!(
+            written, expected,
+            "la liste rendue n'a aucun fichier de plus que la liste attendue"
+        );
+        let kinds =
+            std::fs::read_to_string(dir.join("SessionEventKind.ts")).expect("SessionEventKind.ts est écrit");
+        for name in ["run_interrupted", "auto_turn_started", "watcher_disarmed"] {
+            assert!(
+                kinds.contains(name),
+                "la variante de délégation `{name}` figure dans l'export : {kinds}"
+            );
+        }
+        assert!(
+            kinds.contains("watchers: Array<string>"),
+            "`watchers` est typé `Array<string>` : {kinds}"
+        );
+        std::fs::remove_dir_all(&dir).expect("le répertoire de test se nettoie");
+    }
+
     /// Scenario « chaque déclaration exportée correspond à la sérialisation serde »
     /// (amendement du 2026-11-13, issue #72) : pour chaque type de définition de `lymaille`, une
     /// valeur construite par la bibliothèque est sérialisée en JSON ; toutes les clés du JSON
@@ -1254,12 +1428,21 @@ pub(crate) mod tests {
 
     /// Contrôle de cohérence des miroirs : `TurnEnded` et `RunEnded` portent le résultat amont
     /// en `snake_case`, `TokenUsage`/`Overrun`/`ResponseTruncated`/`McpReconnect`/
-    /// `InferenceRetry`/`TitleChanged`/`ReviewRequested`/`TodoChanged`/`TurnStarted`/`RunEnded`
-    /// se miroitent champ à champ (le Scenario « un événement de tour est typé » ne couvre pas
-    /// la moitié des variantes typées).
+    /// `InferenceRetry`/`TitleChanged`/`ReviewRequested`/`TodoChanged`/`TurnStarted`/`RunEnded`/
+    /// `RunInterrupted` se miroitent champ à champ (le Scenario « un événement de tour est typé »
+    /// ne couvre pas la moitié des variantes typées). La table est séparée en deux fonctions pour
+    /// la limite `too_many_lines` du harnais, comportement inchangé.
     #[test]
     fn chaque_variante_refletee_se_miroite_champ_a_champ() {
-        let cases: Vec<(EventKind, SessionEventKind)> = vec![
+        let mut cases = cas_miroites_tour();
+        cases.extend(cas_miroites_delegation());
+        miroite_chacun(cases);
+    }
+
+    /// Première moitié de la table du contrôle de cohérence des miroirs : les variantes de tour
+    /// et de run.
+    fn cas_miroites_tour() -> Vec<(EventKind, SessionEventKind)> {
+        vec![
             (
                 EventKind::TurnStarted { turn: TurnId::new(1) },
                 SessionEventKind::TurnStarted { turn: 1 },
@@ -1313,6 +1496,13 @@ pub(crate) mod tests {
                     reason: "wrong answer".to_owned(),
                 },
             ),
+        ]
+    }
+
+    /// Seconde moitié de la table du contrôle de cohérence des miroirs : MCP, inférence, dépassement,
+    /// réponse vide et run interrompu (miroir typé, amendement du 2026-12-07, lot 9).
+    fn cas_miroites_delegation() -> Vec<(EventKind, SessionEventKind)> {
+        vec![
             (
                 EventKind::McpReconnect {
                     role: "monitoring".to_owned(),
@@ -1355,35 +1545,34 @@ pub(crate) mod tests {
                 EventKind::EmptyResponse { will_retry: true },
                 SessionEventKind::EmptyResponse { will_retry: true },
             ),
-        ];
-        miroite_chacun(cases);
-    }
-
-    /// Contrôle de cohérence des miroirs (2/2) : les deux variantes amont connues non reflétées
-    /// outre `MemoryChanged` (`TargetOpened`, `RunInterrupted`) tombent en `Other` avec leur
-    /// nom de variante, contenu laissé derrière.
-    #[test]
-    fn les_autres_variants_connues_tombent_en_other() {
-        let cases: Vec<(EventKind, SessionEventKind)> = vec![
-            (
-                EventKind::TargetOpened {
-                    kind: "definition".to_owned(),
-                    name: "agent/ctx".to_owned(),
-                },
-                SessionEventKind::Other {
-                    name: "TargetOpened".to_owned(),
-                },
-            ),
             (
                 EventKind::RunInterrupted {
-                    run: RunId::new("run-7").expect("un texte non vide fait un identifiant de run"),
-                    session: session("sub-7"),
+                    run: RunId::new("r1").expect("un texte non vide fait un identifiant de run"),
+                    session: session("s1-r1"),
                 },
-                SessionEventKind::Other {
-                    name: "RunInterrupted".to_owned(),
+                SessionEventKind::RunInterrupted {
+                    run: "r1".to_owned(),
+                    session: "s1-r1".to_owned(),
                 },
             ),
-        ];
+        ]
+    }
+
+    /// Contrôle de cohérence des miroirs (2/2) : la variante amont connue non reflétée restante
+    /// (`TargetOpened`) tombe en `Other` avec son nom de variante, contenu laissé derrière ;
+    /// `RunInterrupted` est désormais typée (amendement du 2026-12-07, lot 9) et n'entre plus
+    /// ici.
+    #[test]
+    fn les_autres_variants_connues_tombent_en_other() {
+        let cases: Vec<(EventKind, SessionEventKind)> = vec![(
+            EventKind::TargetOpened {
+                kind: "definition".to_owned(),
+                name: "agent/ctx".to_owned(),
+            },
+            SessionEventKind::Other {
+                name: "TargetOpened".to_owned(),
+            },
+        )];
         miroite_chacun(cases);
     }
 
