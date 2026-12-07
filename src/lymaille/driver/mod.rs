@@ -2,7 +2,8 @@
 //! `miryad-core/delegation-sessions`, `DEC-7`) : bornes de la délégation (`limits`), garde des
 //! tours lancés par un watcher (`guard`), pompe des notifications MCP (`pump`), pilote qui tient
 //! les objets de la session entre les tours (`delegation`), décorateur du store de session
-//! (`store`) et lanceur des sous-agents de la session (`launcher`, sous `workflow` et `lymaille`).
+//! (`store`), lanceur des sous-agents de la session (`launcher`, sous `workflow` et `lymaille`)
+//! et table des pilotes de session (`sessions`, sous `workflow` et `lymaille`).
 //! La façade `SessionHost` de `lymaille` n'est pas utilisée : miryad assemble à chaque tour
 //! (renvoi à `DEC-7`) ; `replicas = 1`, le limiteur est local au processus (`DEC-3`).
 
@@ -12,10 +13,18 @@ mod guard;
 mod launcher;
 mod limits;
 mod pump;
+#[cfg(all(feature = "workflow", feature = "lymaille"))]
+mod sessions;
 mod store;
 
 /// Les bornes de la délégation, ré-exportées à plat (`./mod.sdd`) : l'hôte règle les bornes.
 pub use limits::DelegationLimits;
+
+/// La table des pilotes de délégation des sessions, ré-exportée à plat (`./mod.sdd`,
+/// amendement du 2026-12-07) : le champ `AssembleDeps::delegation` est public, l'hôte la
+/// construit.
+#[cfg(all(feature = "workflow", feature = "lymaille"))]
+pub use sessions::DelegationSessions;
 
 // Allow provisoire : consommateur ./../interactive/assemble.sdd (lot d'intégration) ; l'allow
 // disparaît avec lui. ./mod.sdd.
@@ -38,6 +47,12 @@ pub(crate) use pump::{McpPump, NotificationSource};
 // disparaît avec lui. ./mod.sdd.
 #[allow(unused_imports)]
 pub(crate) use store::{ExtrasSessionStore, StateExtras};
+// Allow provisoire : consommateur ./../interactive/assemble.sdd (G2) et
+// ./../interactive/manager.sdd (run H-a) ; l'allow disparaît avec eux. ./mod.sdd, amendement du
+// 2026-12-07 (lot 9).
+#[cfg(all(feature = "workflow", feature = "lymaille"))]
+#[allow(unused_imports)]
+pub(crate) use sessions::SessionDelegation;
 
 #[cfg(test)]
 mod tests {
@@ -102,5 +117,20 @@ mod tests {
         ) {
         }
         witness_lanceur(None, None, None);
+    }
+
+    // Amendement du 2026-12-07 (lot 9, ./sessions.sdd) : `DelegationSessions` résout à plat
+    // depuis `crate::lymaille` et `SessionDelegation` se nomme par
+    // `crate::lymaille::driver::SessionDelegation`. `PinOutcome` (épinglage) n'existe pas encore :
+    // c'est du run H-a — il ne se temoigne pas ici.
+    #[cfg(all(feature = "workflow", feature = "lymaille"))]
+    #[test]
+    fn la_table_des_pilotes_se_nomme_sous_workflow_et_lymaille() {
+        fn witness_sessions(
+            _: Option<crate::lymaille::DelegationSessions>,
+            _: Option<crate::lymaille::driver::SessionDelegation>,
+        ) {
+        }
+        witness_sessions(None, None);
     }
 }

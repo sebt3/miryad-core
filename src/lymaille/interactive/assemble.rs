@@ -89,6 +89,11 @@ use ::lymaille::rhai_pad_definition;
 use ::lymaille::session_context_registration;
 use ::lymaille::skill_definition;
 
+#[cfg(feature = "workflow")]
+use crate::lymaille::driver::{
+    DelegationDriver, DelegationSessions, DriverDeps, LauncherScope, McpPump, SessionDelegation,
+    SessionSubagentLauncher,
+};
 use crate::lymaille::error::LymailleError;
 use crate::lymaille::host::SharedHost;
 use crate::lymaille::host_module::{HostCall, HostModules, HostSelect, mount_host_modules};
@@ -103,6 +108,8 @@ use crate::lymaille::secret::SecretResolver;
 use crate::lymaille::store::LymailleStores;
 use crate::lymaille::store::SeaSessionStore;
 use crate::lymaille::upstream::UpstreamModules;
+#[cfg(feature = "workflow")]
+use ::lymaille::{InferenceLimiter, LocalCounter, RunRegistry, TimerSource, UserInbox, WatcherSet};
 
 use super::hub::EventHub;
 
@@ -194,6 +201,14 @@ pub struct AssembleDeps {
     /// `skill` de la session. `None` par défaut ; rupture du littéral, notée au CHANGELOG.
     #[cfg(feature = "embedding")]
     pub embedding: Option<crate::embedding::config::EmbeddingService>,
+    /// Table des pilotes de délégation des sessions (lot 9, `Must` (a), DSD
+    /// `miryad-core/delegation-sessions` `DEC-1`, `DEC-8` (a)) : l'assemblage y crée le pilote de
+    /// la session au premier tour et le retrouve ensuite ; c'est l'**unique** champ que le lot 9
+    /// ajoute à `AssembleDeps`, pour que la suite n'en casse plus. `None` laisse le comportement
+    /// antérieur à l'identique : ni module `delegate`, ni `todo`, store non décoré en effet.
+    /// Rupture du littéral, notée au CHANGELOG ; c'est la dernière de la 0.5.0 (`DEC-1`).
+    #[cfg(feature = "workflow")]
+    pub delegation: Option<Arc<DelegationSessions>>,
     /// Couture d'inférence : [`RigInferenceFactory`] en production. Traité `pub(crate)` : la
     /// couture n'est pas une surface publique — `AssembleDeps::new` pose la fabrique de
     /// production, les tests de ce fichier remplacent le champ.
@@ -225,6 +240,8 @@ impl AssembleDeps {
             host: None,
             #[cfg(feature = "embedding")]
             embedding: None,
+            #[cfg(feature = "workflow")]
+            delegation: None,
             inference: Arc::new(RigInferenceFactory),
             mcp: Arc::new(RmcpConnectorFactory),
         }
@@ -240,6 +257,13 @@ pub struct AssembledSession {
     toolset_versions: BTreeMap<String, String>,
     /// Le moteur de la session — conservé pour l'introspection de test (modules montés).
     engine: Arc<ScratchpadEngine>,
+    /// Le pilote de la session (lot 9, `Must` (b)) : tenu ici jusqu'à la portée de tour (case G4,
+    /// run G-b) ; la table (`deps.delegation`) reste la référence entre les tours.
+    // Allow provisoire : consommateur ../interactive/assemble.sdd G4, run G-b ; l'allow
+    // disparaît avec lui.
+    #[cfg(feature = "workflow")]
+    #[allow(dead_code)]
+    delegation: Option<Arc<SessionDelegation>>,
 }
 
 impl std::fmt::Debug for AssembledSession {
@@ -376,6 +400,13 @@ fn strategie_de_session(
 // Spec `assemble.sdd` (tâche bail de #81, 2026-11-15) : 8 paramètres — le jeton de bail
 // s'ajoute à une signature-contract ; `assemble_session` reste l'entrée publique à 7.
 #[allow(clippy::too_many_arguments)]
+// Spec `assemble.sdd` (`Must`, étapes 1 à 6) : le corps suit l'ordre des étapes de la spec et le
+// pilote du lot 9 (`Must` amendé du 2026-12-07 (b)) s'insère entre les étapes 4 et 4 bis — le
+// découper délayerait le contrat étape par étape.
+#[allow(
+    clippy::too_many_lines,
+    reason = "assemble.sdd : le corps suit les étapes 1 à 6 de la spec, le pilote du lot 9 (b) s'y insère"
+)]
 async fn assemble_with(
     deps: &AssembleDeps,
     caller: &CallerPrincipal,
@@ -396,6 +427,13 @@ async fn assemble_with(
     // restreints pour un sous-agent par `select_toolsets` ; les noms ignorés de la restriction
     // sont des avis, jamais des toolsets ajoutés.
     let scope = resolve_scope(&resolved.stores, &resolved.definition, session).await?;
+    // Lot 9, run G-a (`Must` (b), DSD `miryad-core/delegation-sessions` `DEC-8` (a)) : pilote de
+    // la session — créé au premier tour, retrouvé ensuite (`delegation.get`). Sans table
+    // (`deps.delegation` = `None`), session `Config` ou sous-agent : rien, le comportement reste
+    // celui de l'avant-lot. Les avis du pilote rejoignent ceux de l'assemblage.
+    #[cfg(feature = "workflow")]
+    let (delegation_entry, delegation_notices) =
+        session_delegation(deps, caller, kind, session, &resolved, &scope, token.as_ref()).await?;
     // Étapes 4 bis, 4 ter et 5 (jusqu'au montage des rôles) : droit sur les dépendances, registre
     // brut des capacités, modules MCP — aucune capacité n'est présentée telle quelle, seul
     // `assemble` produit la `Presentation`.
@@ -410,6 +448,8 @@ async fn assemble_with(
         reserved,
     )
     .await?;
+    #[cfg(feature = "workflow")]
+    notices.extend(delegation_notices);
     // Fin d'étape 5 : `assemble` des toolsets actifs sur le registre brut, puis le moteur sur la
     // présentation — un toolset en échec d'assemblage est omis et signalé en avis, jamais fatal.
     let (engine, assembly_notices, skills) = build_engine(
@@ -508,6 +548,8 @@ async fn assemble_with(
         notices,
         toolset_versions,
         engine,
+        #[cfg(feature = "workflow")]
+        delegation: delegation_entry,
     })
 }
 
@@ -1098,6 +1140,209 @@ fn configured_redactor(
     redactor
 }
 
+/// Avis fixe d'un sous-agent non déclaré (`Must` (b), lot 9) : jamais son nom ni sa raison — le
+/// texte fixe fait partie du `Scenario` « les sous-agents déclarés sont ceux que la définition
+/// autorise ».
+#[cfg(feature = "workflow")]
+const SOUS_AGENT_NON_DELEGABLE: &str = "sub-agent not delegable";
+
+/// Le pilote de la session (lot 9, `Must` (b), DSD `miryad-core/delegation-sessions` `DEC-8` (a)) :
+/// sous table, session `Work` et définition acceptée par `MainAgent::from_definition` (une session
+/// `Config` et un sous-agent n'en ont jamais, `CON-1`), le pilote est retrouvé dans la table
+/// (`get`) — l'assemblage est refait à chaque tour, le pilote survit entre les tours — ou construit
+/// puis inséré atomiquement (`get_or_insert` : deux assemblages concurrents de la même session
+/// obtiennent le même pilote). Sans table, le comportement reste celui de l'avant-lot : `(None,
+/// aucun avis)`.
+///
+/// # Errors
+///
+/// [`LymailleError::InvalidDefinition`] pour un schéma déclaré invalide ou une définition
+/// incompatible ; [`LymailleError::Store`] sur panne de stockage ou verrou empoisonné, à message
+/// fixe.
+#[cfg(feature = "workflow")]
+async fn session_delegation(
+    deps: &AssembleDeps,
+    caller: &CallerPrincipal,
+    kind: SessionKind,
+    session: &SessionId,
+    resolved: &Resolved,
+    scope: &Scope,
+    token: Option<&Zeroizing<String>>,
+) -> Result<(Option<Arc<SessionDelegation>>, Vec<String>), LymailleError> {
+    let Some(table) = deps.delegation.as_ref() else {
+        return Ok((None, Vec::new()));
+    };
+    if kind == SessionKind::Config || ::lymaille::MainAgent::from_definition(&resolved.definition).is_none() {
+        return Ok((None, Vec::new()));
+    }
+    // Le pilote déjà en table est rendu tel quel : la reconstruction sur changement d'empreinte
+    // est la case G8 (`DEC-8` (c)), pas ce run.
+    if let Some(existant) = table.get(session) {
+        return Ok((Some(existant), Vec::new()));
+    }
+    let (declares, notices) = declare_subagents(resolved, scope).await?;
+    let fingerprint = empreinte_delegation(&declares)?;
+    // La portée du lanceur est celle de l'entrée (clone) : la portée de tour (case G4, run G-b)
+    // sera posée sur la même.
+    let scope_pilote = LauncherScope::default();
+    let launcher = Arc::new(SessionSubagentLauncher::new(
+        table.step(),
+        caller.subject.clone(),
+        session.clone(),
+        scope_pilote.clone(),
+    ));
+    // Un concentrateur `lymaille` neuf pour la session — ce n'est pas le hub miryad : l'`EventSink`
+    // du registre est le hub miryad (`deps.hub`), les événements de run du pilote vont au
+    // concentrateur de session.
+    let session_hub = Arc::new(::lymaille::EventHub::new());
+    let registry = Arc::new(
+        RunRegistry::new(
+            launcher,
+            declares,
+            Arc::clone(&deps.hub) as Arc<dyn EventSink>,
+            Arc::clone(&deps.clock),
+            Arc::clone(&session_hub),
+            session.clone(),
+        )
+        .map_err(|error| map_driver_error(&error))?,
+    );
+    let pump = McpPump::new(
+        Vec::new(),
+        Arc::new(configured_redactor(resolved.api_key.as_ref(), token)),
+    );
+    let driver = DelegationDriver::new(DriverDeps {
+        registry,
+        limiter: Arc::new(InferenceLimiter::new(
+            resolved.profile.concurrency(),
+            Arc::new(LocalCounter::new()),
+        )),
+        hub: session_hub,
+        watchers: Arc::new(WatcherSet::new()),
+        timers: Arc::new(TimerSource::new()),
+        inbox: UserInbox::default(),
+        pump: pump.clone(),
+        limits: table.limits(),
+    })?;
+    let entree = SessionDelegation {
+        driver: Arc::new(driver),
+        scope: scope_pilote,
+        pump,
+        subject: caller.subject.clone(),
+        fingerprint,
+    };
+    // Atomique : si la session a déjà un pilote (assemblage concurrent), c'est le sien qui est
+    // rendu (`Must` de `./../driver/sessions.sdd`).
+    Ok((Some(table.get_or_insert(session, Arc::new(entree))), notices))
+}
+
+/// Les sous-agents déclarés (`Must` (b), lot 9) : ceux que `delegable_subagents` de `lymaille`
+/// garde pour la définition, le contexte et les toolsets actifs (la restriction aux toolsets d'un
+/// sous-agent y est faite), chacun avec son schéma de sortie et le nombre de corrections par défaut
+/// (`DEFAULT_CORRECTIONS` — aucun accesseur de définition ne le surcharge en `lymaille` 0.6.0).
+/// Les définitions des sous-agents se lisent par l'`AgentStore` du principal, comme le reste de
+/// l'assemblage. Un sous-agent introuvable, sans schéma de sortie ou retiré par
+/// `delegable_subagents` n'est pas déclaré et donne UN avis fixe, sans nom.
+///
+/// # Errors
+///
+/// [`LymailleError::InvalidDefinition`] / [`LymailleError::Store`] sur lecture d'une définition de
+/// sous-agent ou d'un type de contexte en panne, ou sur une définition incompatible avec le
+/// contexte (`ToolsetsError`).
+#[cfg(feature = "workflow")]
+async fn declare_subagents(
+    resolved: &Resolved,
+    scope: &Scope,
+) -> Result<(BTreeMap<String, (serde_json::Value, u32)>, Vec<String>), LymailleError> {
+    let empty = empty_context()?;
+    let context = scope.context.as_ref().unwrap_or(&empty);
+    // Les types de contexte exigés par les toolsets actifs, lus une fois : `delegable_subagents`
+    // prend une lookup synchrone — même motif que `role_requirements`.
+    let type_names: BTreeSet<String> = scope
+        .toolsets
+        .iter()
+        .flat_map(|toolset| toolset.type_requirements().keys().cloned())
+        .collect();
+    let mut types: BTreeMap<String, ContextType> = BTreeMap::new();
+    for name in type_names {
+        if let Some(context_type) = resolved
+            .stores
+            .context_types()
+            .get_type(&name)
+            .await
+            .map_err(from_toolsets)?
+        {
+            let _ = types.insert(name, context_type);
+        }
+    }
+    let lookup = |name: &str| types.get(name).cloned();
+    let mut subagents: Vec<AgentDefinition> = Vec::new();
+    for id in resolved.definition.delegable() {
+        if let Some(definition) = resolved
+            .stores
+            .agents()
+            .get_agent(id)
+            .await
+            .map_err(from_agents)?
+        {
+            subagents.push(definition);
+        }
+    }
+    let delegation = ::lymaille::delegable_subagents(
+        &resolved.definition,
+        &subagents,
+        &scope.toolsets,
+        context,
+        &lookup,
+    )
+    .map_err(from_toolsets)?;
+    let kept: BTreeSet<String> = delegation.kept().iter().cloned().collect();
+    let mut declares: BTreeMap<String, (serde_json::Value, u32)> = BTreeMap::new();
+    let mut notices: Vec<String> = Vec::new();
+    for id in resolved.definition.delegable() {
+        let schema = if kept.contains(id) {
+            subagents
+                .iter()
+                .find(|candidate| candidate.id() == id.as_str())
+                .and_then(AgentDefinition::output_schema)
+        } else {
+            None
+        };
+        match schema {
+            Some(schema) => {
+                let _ = declares.insert(id.clone(), (schema.clone(), ::lymaille::DEFAULT_CORRECTIONS));
+            }
+            None => notices.push(SOUS_AGENT_NON_DELEGABLE.to_owned()),
+        }
+    }
+    Ok((declares, notices))
+}
+
+/// L'empreinte de l'ensemble déclaré (`Must` (b), lot 9) : sérialisation canonique du `BTreeMap`
+/// (noms triés, schémas, corrections) — déterministe d'un tour à l'autre (`DEC-8` (c)).
+#[cfg(feature = "workflow")]
+fn empreinte_delegation(
+    declares: &BTreeMap<String, (serde_json::Value, u32)>,
+) -> Result<String, LymailleError> {
+    serde_json::to_string(declares).map_err(|_error| {
+        // Une map de textes et de JSON se sérialise : l'échec est impossible ; message fixe, sans
+        // contenu.
+        LymailleError::Store("delegation driver: fingerprint serialization failed".to_owned())
+    })
+}
+
+/// Mappe une cause `lymaille` pendant la construction du pilote sur l'erreur de l'hôte : un verrou
+/// empoisonné est une erreur de stockage à message fixe ; un schéma déclaré invalide est une
+/// définition invalide à message fixe (jamais son contenu).
+#[cfg(feature = "workflow")]
+fn map_driver_error(error: &::lymaille::DelegationError) -> LymailleError {
+    match error {
+        ::lymaille::DelegationError::Poisoned => {
+            LymailleError::Store("delegation driver: internal lock poisoned".to_owned())
+        }
+        _ => LymailleError::InvalidDefinition("delegation driver: invalid declared sub-agent".to_owned()),
+    }
+}
+
 /// Erreur d'un store de définitions (`AgentsError`) : panne de stockage → `Store`, refus →
 /// `InvalidDefinition`.
 fn from_agents(error: ::lymaille::AgentsError) -> LymailleError {
@@ -1130,6 +1375,8 @@ fn from_session(error: SessionError) -> LymailleError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "workflow")]
+    use crate::lymaille::DelegationLimits;
     use crate::lymaille::definitions::mcp_server;
     use crate::lymaille::host_module::{HostAccess, HostCall, HostCallError, HostFunction, HostModule};
     use crate::lymaille::identity::Identity;
@@ -1139,6 +1386,8 @@ mod tests {
     use crate::users::group;
     use crate::users::membership::sync_group_memberships;
     use crate::users::resolve_user;
+    #[cfg(feature = "workflow")]
+    use crate::workflow::subagent_step::{SubagentDeps, SubagentStep};
     use ::lymaille::{
         AgentKind, ContextLevel, ModelProfile, ProviderLevel, Redactor, RunEnv, RunStatus, ScriptedProvider,
         ToolsetContext,
@@ -1564,6 +1813,8 @@ mod tests {
             host: None,
             #[cfg(feature = "embedding")]
             embedding: None,
+            #[cfg(feature = "workflow")]
+            delegation: None,
             inference: Arc::new(ScriptFactory(provider)),
             mcp: spy,
         }
@@ -1676,6 +1927,280 @@ mod tests {
                 Err(LymailleError::SecretUnresolved(reference.to_owned()))
             }
         }
+    }
+
+    // Case G1 (lot 9, `assemble.sdd`, `Must` (a)) : `AssembleDeps::new` pose `delegation: None`
+    // — sans table, le comportement reste celui de l'avant-lot.
+    #[cfg(feature = "workflow")]
+    #[tokio::test]
+    async fn assemble_deps_new_ne_porte_aucun_pilote() {
+        let db = db_test().await;
+        let deps = AssembleDeps::new(
+            db,
+            Arc::new(ResourceRegistry::new()),
+            Arc::new(FixedSecret("cle-fixe")),
+            Arc::new(EventHub::new(None, 16)),
+        );
+        assert!(
+            deps.delegation.is_none(),
+            "sans délégation, le champ vaut None (`Must` (a))"
+        );
+    }
+
+    // ── Lot 9, run G-a, case G2 (`Must` (b)) : pilote de la session à l'assemblage ──────────
+
+    /// Agent principal déclarant les sous-agents nommés (lot 9, G2).
+    #[cfg(feature = "workflow")]
+    fn agent_deleguant(id: &str, sous_agents: &[&str]) -> AgentDefinition {
+        agent(id, AgentKind::Work).with_delegable(sous_agents.iter().map(|name| (*name).to_owned()).collect())
+    }
+
+    /// Sous-agent de test portant un schéma de sortie (lot 9, G2).
+    #[cfg(feature = "workflow")]
+    fn sous_agent_avec_schema(id: &str, schema: serde_json::Value) -> AgentDefinition {
+        agent_sous_agent(id, &[]).with_output_schema(schema)
+    }
+
+    /// Inférence qui ne revient jamais : l'assemblage ne lance aucun run de sous-agent. Le trait
+    /// de `../../workflow/subagent_step.rs` se nomme par son chemin complet : importé, il entre en
+    /// résolution méthode et entre en collision avec le `DynInference` de ce fichier (deux
+    /// impls blanket pour tout `InferenceProvider`).
+    #[cfg(feature = "workflow")]
+    struct JamaisInference;
+
+    #[cfg(feature = "workflow")]
+    impl crate::workflow::subagent_step::DynInference for JamaisInference {
+        fn complete_dyn(
+            &self,
+            _request: InferenceRequest,
+        ) -> Pin<Box<dyn Future<Output = Result<InferenceResponse, InferenceError>> + Send + '_>> {
+            Box::pin(std::future::pending())
+        }
+    }
+
+    /// Fabrique d'inférence du step de la table : une inférence qui ne revient jamais.
+    #[cfg(feature = "workflow")]
+    struct JamaisFabrique;
+
+    #[cfg(feature = "workflow")]
+    impl crate::workflow::subagent_step::InferenceFactory for JamaisFabrique {
+        fn make(
+            &self,
+            _address: String,
+            _api_key: Option<String>,
+        ) -> Arc<dyn crate::workflow::subagent_step::DynInference> {
+            Arc::new(JamaisInference)
+        }
+    }
+
+    /// Le step de la table des pilotes : base mémoire, secrets non résolus, inférence qui ne
+    /// revient jamais — la table ne le tient que pour ses lanceurs, l'assemblage n'en lance aucun.
+    #[cfg(feature = "workflow")]
+    async fn table_step() -> Arc<SubagentStep> {
+        let step = SubagentStep::with_inference(
+            SubagentDeps {
+                db: test_db().await,
+                secrets: Arc::new(FixedSecret("cle-fixe")),
+                registry: Arc::new(ResourceRegistry::new()),
+                host: None,
+                upstream: Arc::default(),
+                #[cfg(feature = "embedding")]
+                embedding: None,
+            },
+            Arc::new(JamaisFabrique),
+        );
+        Arc::new(step)
+    }
+
+    /// La table des pilotes de test : bornes par défaut, step [`table_step`].
+    #[cfg(feature = "workflow")]
+    async fn table_pilotes() -> Arc<DelegationSessions> {
+        Arc::new(
+            DelegationSessions::new(DelegationLimits::default(), table_step().await)
+                .expect("la table de test se construit"),
+        )
+    }
+
+    /// Scenario « le pilote est créé une fois par session » (lot 9, G2) : deux assemblages de la
+    /// même session partagent le même pilote (même `Arc`), la table ne porte qu'un pilote ; une
+    /// autre session reçoit un autre pilote.
+    #[cfg(feature = "workflow")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn le_pilote_est_cree_une_fois_par_session() {
+        let db = db_test().await;
+        wire_catalog(&db).await;
+        let alice = compte(&db, "alice", false).await;
+        put_active_toolset(&db, &toolset("G_ping", "1.0.0", None), None).await;
+        inserer_contexte(&db, alice.user_id, "moncontexte", &["G_ping"], &[]).await;
+        put_agent(&db, &alice, &agent_deleguant("dev", &["reviewer"])).await;
+        put_agent(
+            &db,
+            &alice,
+            &sous_agent_avec_schema("reviewer", json!({"type": "object"})),
+        )
+        .await;
+        let table = table_pilotes().await;
+        let mut deps = deps_with(
+            db.clone(),
+            Arc::new(ScriptedProvider::new(Vec::new())),
+            SpyFactory::new(),
+        );
+        deps.delegation = Some(Arc::clone(&table));
+        let session = SessionId::new("s-pilote-une-fois").expect("identifiant de session de test");
+        inserer_session(&deps, &alice, &session, "moncontexte", SessionKind::Work).await;
+
+        let premier = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("la session Work s'assemble");
+        let second = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("la session se réassemble");
+        let pilote_premier = premier.delegation.expect("un pilote est construit");
+        let pilote_second = second.delegation.expect("le pilote est retrouvé");
+        assert!(
+            Arc::ptr_eq(&pilote_premier, &pilote_second),
+            "les deux assemblages partagent le même pilote"
+        );
+        assert!(
+            table.get(&session).is_some(),
+            "la table porte le pilote de la session"
+        );
+        assert!(
+            format!("{table:?}").contains("driver_count: 1"),
+            "la table ne porte qu'un pilote : {table:?}"
+        );
+
+        let autre = SessionId::new("s-pilote-autre").expect("identifiant de session de test");
+        inserer_session(&deps, &alice, &autre, "moncontexte", SessionKind::Work).await;
+        let troisieme = assemble_session(&deps, &alice, SessionKind::Work, "dev", &autre, None, None)
+            .await
+            .expect("l'autre session s'assemble");
+        let pilote_autre = troisieme.delegation.expect("l'autre session a son pilote");
+        assert!(
+            !Arc::ptr_eq(&pilote_premier, &pilote_autre),
+            "une autre session reçoit un autre pilote"
+        );
+        assert!(
+            format!("{table:?}").contains("driver_count: 2"),
+            "la table porte les deux pilotes : {table:?}"
+        );
+    }
+
+    /// Scenario « une session Config n'a pas de pilote » (lot 9, G2) : la table reste vide,
+    /// l'assemblage ne porte aucun pilote et aucun client MCP n'est monté. Les modules
+    /// `delegate`/`todo` que le Scenario refuse sont la case G3 (run G-b) — non assertés ici.
+    #[cfg(feature = "workflow")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn une_session_config_n_a_pas_de_pilote() {
+        let db = db_test().await;
+        wire_catalog(&db).await;
+        let alice = compte(&db, "alice", false).await;
+        put_agent(&db, &alice, &agent("cfg", AgentKind::Config)).await;
+        let table = table_pilotes().await;
+        let spy = SpyFactory::new();
+        let mut deps = deps_with(
+            db.clone(),
+            Arc::new(ScriptedProvider::new(Vec::new())),
+            Arc::clone(&spy),
+        );
+        deps.delegation = Some(Arc::clone(&table));
+        let session = SessionId::new("s-pilote-config").expect("identifiant de session de test");
+        inserer_session(&deps, &alice, &session, "", SessionKind::Config).await;
+
+        let assembled = assemble_session(&deps, &alice, SessionKind::Config, "cfg", &session, None, None)
+            .await
+            .expect("l'assemblage Config réussit");
+        assert!(
+            table.get(&session).is_none(),
+            "la table reste vide pour une session Config"
+        );
+        assert!(
+            assembled.delegation.is_none(),
+            "une session Config n'a pas de pilote"
+        );
+        assert!(
+            format!("{table:?}").contains("driver_count: 0"),
+            "la table est vide : {table:?}"
+        );
+        assert_eq!(spy.calls(), 0, "aucun client MCP n'est monté pour Config");
+    }
+
+    /// Scenario « les sous-agents déclarés sont ceux que la définition autorise » (lot 9, G2) :
+    /// `reviewer` (présent, avec schéma) est déclaré, `ghost` (absent du catalogue) ne l'est pas —
+    /// un avis fixe sans nom — et l'empreinte change si le schéma de `reviewer` change. Le
+    /// registre n'a pas d'accesseur public des déclarés : la preuve passe par l'empreinte (la
+    /// sérialisation canonique de l'ensemble déclaré) et par l'avis.
+    #[cfg(feature = "workflow")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn les_sous_agents_declares_sont_ceux_que_la_definition_autorise() {
+        let db = db_test().await;
+        wire_catalog(&db).await;
+        let alice = compte(&db, "alice", false).await;
+        put_active_toolset(&db, &toolset("G_ping", "1.0.0", None), None).await;
+        inserer_contexte(&db, alice.user_id, "moncontexte", &["G_ping"], &[]).await;
+        put_agent(&db, &alice, &agent_deleguant("dev", &["reviewer", "ghost"])).await;
+        put_agent(
+            &db,
+            &alice,
+            &sous_agent_avec_schema("reviewer", json!({"type": "object"})),
+        )
+        .await;
+        let table = table_pilotes().await;
+        let mut deps = deps_with(
+            db.clone(),
+            Arc::new(ScriptedProvider::new(Vec::new())),
+            SpyFactory::new(),
+        );
+        deps.delegation = Some(Arc::clone(&table));
+        let session = SessionId::new("s-pilote-declares").expect("identifiant de session de test");
+        inserer_session(&deps, &alice, &session, "moncontexte", SessionKind::Work).await;
+
+        let assembled = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("la session Work s'assemble");
+        let pilote = assembled.delegation.as_ref().expect("le pilote est construit");
+        let mut attendu = BTreeMap::new();
+        attendu.insert(
+            "reviewer".to_owned(),
+            (json!({"type": "object"}), ::lymaille::DEFAULT_CORRECTIONS),
+        );
+        assert_eq!(
+            pilote.fingerprint,
+            serde_json::to_string(&attendu).expect("la sérialisation attendue se construit"),
+            "seul `reviewer` est déclaré, avec son schéma et les corrections par défaut"
+        );
+        assert!(
+            assembled.notices().contains(&SOUS_AGENT_NON_DELEGABLE.to_owned()),
+            "un avis fixe sans nom est rendu : {:?}",
+            assembled.notices()
+        );
+        assert!(
+            !assembled.notices().iter().any(|notice| notice.contains("ghost")),
+            "l'avis ne nomme jamais le sous-agent absent : {:?}",
+            assembled.notices()
+        );
+
+        // Le schéma de `reviewer` change : l'entrée est oubliée (la reconstruction du registre
+        // avec runs en cours est la case G8) et le pilote neuf porte une autre empreinte.
+        let empreinte_avant = pilote.fingerprint.clone();
+        assert!(table.forget(&session), "l'entrée de la session est retirée");
+        put_agent(
+            &db,
+            &alice,
+            &sous_agent_avec_schema(
+                "reviewer",
+                json!({"type": "object", "properties": {"verdict": {"type": "string"}}}),
+            ),
+        )
+        .await;
+        let reassembled = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("la session se réassemble");
+        let pilote_neuf = reassembled.delegation.expect("un pilote neuf est construit");
+        assert_ne!(
+            pilote_neuf.fingerprint, empreinte_avant,
+            "l'empreinte change si le schéma de `reviewer` change"
+        );
     }
 
     /// Fabrique MCP espionne : chaque connecteur rendu enregistre `url` et, au premier listing

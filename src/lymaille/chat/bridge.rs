@@ -1371,6 +1371,8 @@ mod tests {
                 host: None,
                 #[cfg(feature = "embedding")]
                 embedding: None,
+                #[cfg(feature = "workflow")]
+                delegation: None,
                 inference,
                 mcp: Arc::new(NoMcp),
             },

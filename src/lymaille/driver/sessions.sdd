@@ -48,7 +48,8 @@ Depends on:
   ./delegation.rs, ./launcher.rs, ./pump.rs, ./limits.rs, ../../workflow/subagent_step.rs, ../error.rs, `lymaille::{SessionId, Timestamp}`, @tracing.
 
 Tasks:
-  [ ] Table des pilotes (lot 9, run G-a) : `new`, `limits`, `step`, `get`, `get_or_insert`, `replace`, `forget` et `SessionDelegation` ; tests d'abord (un pilote à lanceur factice, comme les tests de ./store.sdd), puis ./sessions.rs. Les `#[allow(dead_code)]` provisoires citent cette spec et `../interactive/assemble.sdd` (consommateur).
+  [x] Table des pilotes (lot 9, run G-a) : `new`, `limits`, `step`, `get`, `get_or_insert`, `replace`, `forget` et `SessionDelegation` ; tests d'abord (un pilote à lanceur factice, comme les tests de ./store.sdd), puis ./sessions.rs. Les `#[allow(dead_code)]` provisoires citent cette spec et `../interactive/assemble.sdd` (consommateur).
+    Validé 2026-12-07 (synthèse validator PASS, aucun écart bloquant ; fmt ; suite `lymaille::` entière sur `complet` 708, `vanyline` 692, `workflow,lymaille` 633, `lymaille` 616 ; `workflow::` 309 ; `defaut` 623 et `socle` 183 ; clippy `-D warnings` rc 0 sur `complet`, `vanyline`, `workflow,lymaille`, `lymaille`, `defaut`, `socle` ; `specdd lint` 0/0). `new`, `limits`, `step`, `get`, `get_or_insert` (atomique, rend l'entrée existante), `replace`, `forget` ; `pin`, `unpin`, `is_pinned`, `expire`, `pinned` restent à écrire (case « Épinglage », run H-a). Mutations rouges (`get_or_insert` qui remplace).
   [ ] Épinglage (lot 9, run H-a) : `pin`, `unpin`, `is_pinned`, `expire`, `pinned` et le plafond ; tests d'abord (instants construits par `Timestamp`), puis ./sessions.rs. Les allows provisoires de cette partie citent `../interactive/manager.sdd`.
 
 Done when:

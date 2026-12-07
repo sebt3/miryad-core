@@ -164,6 +164,11 @@ pub mod upstream;
 // restent aussi atteignables par leur chemin : leurs entités et stores se nomment par
 // sous-module (collisions de noms).
 pub use driver::DelegationLimits;
+// Amendement du 2026-12-07 (lot 9, DSD `miryad-core/delegation-sessions` `DEC-1`, `DEC-8` (a)) :
+// la table des pilotes de délégation — le champ public `AssembleDeps::delegation` la porte,
+// l'hôte la construit (`DelegationSessions::new`).
+#[cfg(feature = "workflow")]
+pub use driver::DelegationSessions;
 pub use error::LymailleError;
 pub use host::{HostError, LymailleHost, McpDecision, McpGrant, McpRequest, SharedHost};
 pub use host_module::{
@@ -281,6 +286,11 @@ mod tests {
         // Amendement 2026-12-06 (pilotage de la délégation, DSD
         // `miryad-core/delegation-sessions` `DEC-7`) : ré-export à plat `driver::DelegationLimits`.
         fn witness_delegation(_: Option<crate::lymaille::DelegationLimits>) {}
+        // Amendement 2026-12-07 (lot 9, DSD `miryad-core/delegation-sessions` `DEC-1`) : ré-export
+        // à plat `driver::DelegationSessions`, sous `workflow` (la table porte le champ public
+        // `AssembleDeps::delegation`).
+        #[cfg(feature = "workflow")]
+        fn witness_sessions(_: Option<crate::lymaille::DelegationSessions>) {}
         witness(None, None, None, None, None, None);
         witness_lotte2(None, None, None, None, None, None);
         witness_hote(None, None, None, None, None, None);
@@ -291,6 +301,8 @@ mod tests {
         witness_upstream(None);
         witness_memoire_utilisateur(None);
         witness_delegation(None);
+        #[cfg(feature = "workflow")]
+        witness_sessions(None);
         std::hint::black_box(crate::lymaille::migrations);
         std::hint::black_box(crate::lymaille::install_crypto_provider);
         std::hint::black_box(crate::lymaille::server_for::<sea_orm::DatabaseConnection>);
