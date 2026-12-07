@@ -28,6 +28,7 @@ use ::lymaille::EventSink;
 use ::lymaille::SessionId;
 
 use super::event::SessionEvent;
+use super::event::SessionEventKind;
 use crate::lymaille::error::LymailleError;
 use crate::lymaille::host_module::HostSession;
 use crate::lymaille::store::SeaEventLog;
@@ -39,6 +40,14 @@ pub const HOST_PAYLOAD_MAX: usize = 65_536;
 
 /// Texte fixe de refus d'un événement d'hôte invalide (`publish_host`, `Must` de ./hub.sdd).
 pub(crate) const HOST_INVALID: &str = "host event invalid";
+
+/// Texte fixe de refus d'un événement de délégation invalide (`publish_delegation`, `Must` de
+/// ./hub.sdd, amendement du 2026-12-07).
+pub(crate) const DELEGATION_INVALID: &str = "delegation event invalid";
+
+/// Nombre maximal d'entrées de la liste `watchers` d'un `AutoTurnStarted`
+/// (`publish_delegation`, `Must` de ./hub.sdd, amendement du 2026-12-07).
+const DELEGATION_WATCHERS_MAX: usize = 64;
 
 /// Basse de capacité d'une file de session, quel que soit le `capacity` demandé.
 const CAPACITY_MIN: usize = 16;
@@ -279,6 +288,54 @@ impl EventHub {
         });
         self.inner.route(id.as_str(), &event);
         Ok(())
+    }
+
+    /// Diffuse un événement de délégation propre à miryad (`AutoTurnStarted`,
+    /// `WatcherDisarmed` — amendement du 2026-12-07 de ./hub.sdd, DSD `DEC-5` (c), (d)) aux
+    /// abonnés de `id` avec l'horodatage courant, **par le même chemin que**
+    /// [`publish_host`](Self::publish_host) (journal, curseur et relais de réplique compris).
+    /// Sans abonné, l'événement est abandonné comme tout autre ; pas d'audit.
+    /// `RunInterrupted` n'y passe pas : il arrive par [`emit`](EventSink::emit) (le `RunRegistry`
+    /// a le hub pour `EventSink`).
+    ///
+    /// # Errors
+    ///
+    /// [`LymailleError::InvalidDefinition`] (`MRD-LYMAILLE-004`, texte `delegation event invalid`) :
+    /// toute autre variante, liste `watchers` vide ou de plus de [`DELEGATION_WATCHERS_MAX`]
+    /// entrées, ou identifiant de watcher vide — rien n'est alors diffusé.
+    // Allow provisoire : consommateur ./manager.sdd, run H-b (./hub.sdd, amendement du 2026-12-07).
+    #[allow(dead_code)]
+    pub(crate) fn publish_delegation(
+        &self,
+        id: &SessionId,
+        kind: SessionEventKind,
+    ) -> Result<(), LymailleError> {
+        if !Self::delegation_kind_is_valid(&kind) {
+            return Err(LymailleError::InvalidDefinition(DELEGATION_INVALID.to_owned()));
+        }
+        let event = Arc::new(SessionEvent {
+            session: id.as_str().to_owned(),
+            at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            kind,
+        });
+        self.inner.route(id.as_str(), &event);
+        Ok(())
+    }
+
+    /// La variante est-elle un événement de délégation valide (`publish_delegation`, `Must` de
+    /// ./hub.sdd, amendement du 2026-12-07) ? `AutoTurnStarted` exige une liste `watchers` non
+    /// vide, d'au plus [`DELEGATION_WATCHERS_MAX`] entrées, aucune vide ; `WatcherDisarmed` exige
+    /// un identifiant non vide ; toute autre variante est refusée.
+    fn delegation_kind_is_valid(kind: &SessionEventKind) -> bool {
+        match kind {
+            SessionEventKind::AutoTurnStarted { watchers } => {
+                !watchers.is_empty()
+                    && watchers.len() <= DELEGATION_WATCHERS_MAX
+                    && watchers.iter().all(|watcher| !watcher.is_empty())
+            }
+            SessionEventKind::WatcherDisarmed { watcher } => !watcher.is_empty(),
+            _ => false,
+        }
     }
 
     /// Émetteur lié à la session `id` (DSD `scripts-hote#DEC-7`) : le seul moyen de construire une
@@ -1202,6 +1259,154 @@ pub(crate) mod tests {
         );
         let quiet = tokio::time::timeout(Duration::from_millis(50), subscriber.recv()).await;
         assert!(quiet.is_err(), "rien n'est diffusé");
+    }
+
+    /// Scenario « `publish_delegation` diffuse un événement typé » (2026-12-07) : l'abonné de `s1`
+    /// reçoit l'`AutoTurnStarted` et le `WatcherDisarmed` tels que publiés — `session` = `s1`,
+    /// `at` en RFC 3339.
+    #[tokio::test(start_paused = true)]
+    async fn publish_delegation_diffuse_un_evenement_typed() {
+        let hub = EventHub::new(None, 16);
+        hub.register(&session("s1"), "alice");
+        let mut subscriber = hub.subscribe("alice", &session("s1"));
+        hub.publish_delegation(
+            &session("s1"),
+            SessionEventKind::AutoTurnStarted {
+                watchers: vec!["w1".to_owned()],
+            },
+        )
+        .expect("la publication est valide");
+        let received = recv_of(&mut subscriber).await.expect("l'abonné reçoit");
+        assert_eq!(received.session, "s1", "la session est celle de l'abonné");
+        chrono::DateTime::parse_from_rfc3339(&received.at).expect("l'horodatage est en RFC 3339");
+        assert_eq!(
+            received.kind,
+            SessionEventKind::AutoTurnStarted {
+                watchers: vec!["w1".to_owned()]
+            },
+            "l'événement typé est diffusé tel que publié"
+        );
+        hub.publish_delegation(
+            &session("s1"),
+            SessionEventKind::WatcherDisarmed {
+                watcher: "w1".to_owned(),
+            },
+        )
+        .expect("la publication est valide");
+        let received = recv_of(&mut subscriber).await.expect("l'abonné reçoit");
+        assert_eq!(
+            received.kind,
+            SessionEventKind::WatcherDisarmed {
+                watcher: "w1".to_owned()
+            },
+            "le désarmement est diffusé tel que publié"
+        );
+    }
+
+    /// Scenario « `publish_delegation` refuse ce qui n'est pas de la délégation » (2026-12-07) :
+    /// `TurnStarted`, liste `watchers` vide, 65 watchers et identifiant vide — quatre
+    /// `InvalidDefinition("delegation event invalid")`, rien n'est reçu.
+    #[tokio::test(start_paused = true)]
+    async fn publish_delegation_refuse_ce_qui_n_est_pas_de_la_dlegation() {
+        let hub = EventHub::new(None, 16);
+        hub.register(&session("s1"), "alice");
+        let mut subscriber = hub.subscribe("alice", &session("s1"));
+        let trop_longue = SessionEventKind::AutoTurnStarted {
+            watchers: (0..65).map(|index| format!("w{index}")).collect(),
+        };
+        let refus = [
+            SessionEventKind::TurnStarted { turn: 1 },
+            SessionEventKind::AutoTurnStarted { watchers: Vec::new() },
+            SessionEventKind::AutoTurnStarted {
+                watchers: vec!["w1".to_owned(), String::new()],
+            },
+            trop_longue,
+            SessionEventKind::WatcherDisarmed {
+                watcher: String::new(),
+            },
+        ];
+        for kind in refus {
+            let refused = hub.publish_delegation(&session("s1"), kind);
+            assert!(
+                matches!(
+                    refused,
+                    Err(LymailleError::InvalidDefinition(ref text))
+                        if text == "delegation event invalid"
+                ),
+                "ce qui n'est pas de la délégation est refusé : {refused:?}"
+            );
+        }
+        let quiet = tokio::time::timeout(Duration::from_millis(50), subscriber.recv()).await;
+        assert!(quiet.is_err(), "rien n'est diffusé");
+    }
+
+    /// Scenario « un événement de délégation traverse le journal comme un événement hôte »
+    /// (2026-12-07) : l'événement porte un curseur, est rejoué à la reprise sans trou ni doublon
+    /// et traverse le relais de réplique comme un `Host`. Deux hubs sur le **même** journal reliés
+    /// par un relais de test (recette de `un_curseur_arrive_par_le_relais_et_la_replique_lit_le_journal`) :
+    /// `A` publie la délégation, les deux abonnés la reçoivent avec le curseur 1 (le `Cursor` du
+    /// relais n'arrive qu'après la persistance — lecture déterministe côté `B`), et la reprise
+    /// depuis 0 la rejoue une seule fois. Horloge réelle : la base de test est connectée.
+    #[tokio::test]
+    async fn un_evenement_de_dlegation_traverse_le_journal_comme_un_hote() {
+        let db = crate::lymaille::store::test_support::test_db().await;
+        let bus = Bus::new();
+        let hub_a = EventHub::new(None, 256)
+            .with_log(SeaEventLog::new(db.clone()), journal_config())
+            .with_relay(bus.relay(256));
+        let hub_b = EventHub::new(None, 256)
+            .with_log(SeaEventLog::new(db), journal_config())
+            .with_relay(bus.relay(256));
+        for hub in [&hub_a, &hub_b] {
+            hub.register(&session("s1"), "alice");
+        }
+        let mut on_a = hub_a.subscribe("alice", &session("s1"));
+        let mut on_b = hub_b.subscribe("alice", &session("s1"));
+        hub_a
+            .publish_delegation(
+                &session("s1"),
+                SessionEventKind::WatcherDisarmed {
+                    watcher: "w1".to_owned(),
+                },
+            )
+            .expect("la publication est valide");
+        let (cursor, event) = recv_cursor_of(&mut on_a).await.expect("l'abonné de A reçoit");
+        assert_eq!(cursor, Some(1), "l'événement porte son curseur");
+        assert_eq!(
+            event.kind,
+            SessionEventKind::WatcherDisarmed {
+                watcher: "w1".to_owned()
+            },
+            "l'événement de délégation est diffusé tel que publié"
+        );
+        let (cursor_b, event_b) = recv_cursor_of(&mut on_b)
+            .await
+            .expect("l'abonné de B reçoit par le relais");
+        assert_eq!(cursor_b, Some(1), "le relais transporte le curseur comme un Host");
+        assert_eq!(
+            event_b.kind,
+            SessionEventKind::WatcherDisarmed {
+                watcher: "w1".to_owned()
+            },
+            "B lit le journal et diffuse l'événement"
+        );
+        let mut reprise = hub_a
+            .subscribe_from("alice", &session("s1"), Some(0))
+            .await
+            .expect("la reprise depuis l'origine réussit");
+        let (cursor_r, event_r) = recv_cursor_of(&mut reprise)
+            .await
+            .expect("la reprise rejoue l'événement");
+        assert_eq!(cursor_r, Some(1), "la reprise porte le même curseur");
+        assert_eq!(
+            event_r.kind,
+            SessionEventKind::WatcherDisarmed {
+                watcher: "w1".to_owned()
+            },
+            "l'événement est rejoué tel que publié"
+        );
+        let quiet = tokio::time::timeout(Duration::from_millis(100), reprise.recv()).await;
+        assert!(quiet.is_err(), "ni trou ni doublon : rien d'autre n'arrive");
     }
 
     /// Scenario « l'audit lit l'événement amont complet » : la ligne d'audit pose l'erreur du

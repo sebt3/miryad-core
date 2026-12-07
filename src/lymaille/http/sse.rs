@@ -212,6 +212,7 @@ mod tests {
     use crate::lymaille::interactive::assemble::AssembleDeps;
     use crate::lymaille::interactive::assemble::DynInference;
     use crate::lymaille::interactive::assemble::InferenceFactory;
+    use crate::lymaille::interactive::event::SessionEventKind;
     use crate::lymaille::interactive::hub::EventHub;
     use crate::lymaille::interactive::hub::LogConfig;
     use crate::lymaille::interactive::manager::Limits;
@@ -230,6 +231,9 @@ mod tests {
     use ::lymaille::AgentStore as _;
     use ::lymaille::ContextLevel;
     use ::lymaille::ContextType;
+    use ::lymaille::Event;
+    use ::lymaille::EventKind;
+    use ::lymaille::EventSink as _;
     use ::lymaille::InferenceResponse;
     use ::lymaille::Message;
     use ::lymaille::ModelProfile;
@@ -237,10 +241,12 @@ mod tests {
     use ::lymaille::Provider;
     use ::lymaille::ProviderLevel;
     use ::lymaille::ProviderStore as _;
+    use ::lymaille::RunId;
     use ::lymaille::ScriptedProvider;
     use ::lymaille::SessionId;
     use ::lymaille::SessionStore as _;
     use ::lymaille::SystemClock;
+    use ::lymaille::Timestamp;
     use ::lymaille::ToolsetContext;
     use ::lymaille::TurnGate;
 
@@ -784,6 +790,82 @@ mod tests {
             payload["kind"]["payload"],
             json!({ "trace_id": "abc" }),
             "le payload est rendu tel quel"
+        );
+    }
+
+    /// Scenario « les événements de délégation sortent sous leur nom » (2026-12-07) : le flux
+    /// sert, dans l'ordre, `auto_turn_started`, `watcher_disarmed` (par `publish_delegation`) et
+    /// `run_interrupted` (par `hub.emit` amont), avec un `data:` JSON dont `type` vaut le même
+    /// nom ; aucun ne porte de texte de tâche ni de watcher au-delà de l'identifiant.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn les_evenements_de_dlegation_sortent_sous_leur_nom() {
+        let (db, hub, manager) = setup().await;
+        let alice = token_for(&db, "alice").await;
+        let handle = manager.open("alice", "c1", None).await.expect("ouverture");
+        let response = get_events(&manager, &db, &alice, handle.id.as_str()).await;
+        assert_eq!(response.status(), axum::http::StatusCode::OK, "le flux s'ouvre");
+        hub.publish_delegation(
+            &handle.id,
+            SessionEventKind::AutoTurnStarted {
+                watchers: vec!["w1".to_owned()],
+            },
+        )
+        .expect("la publication est valide");
+        hub.publish_delegation(
+            &handle.id,
+            SessionEventKind::WatcherDisarmed {
+                watcher: "w1".to_owned(),
+            },
+        )
+        .expect("la publication est valide");
+        let run = RunId::new("r1").expect("un identifiant de run non vide");
+        hub.emit(Event::new(
+            handle.id.clone(),
+            Timestamp::from_millis(1_730_000_000_000),
+            EventKind::RunInterrupted {
+                run,
+                session: handle.id.clone(),
+            },
+        ));
+        let mut body = body_stream(response);
+        // La fin est atteinte quand le troisième événement a livré sa ligne `data:`.
+        let buffer = read_until(&mut body, |text| {
+            text.contains("event: run_interrupted") && text.matches("data: ").count() >= 3
+        })
+        .await;
+        let auto = buffer
+            .find("event: auto_turn_started")
+            .expect("auto_turn_started emis");
+        let disarmed = buffer
+            .find("event: watcher_disarmed")
+            .expect("watcher_disarmed emis");
+        let interrupted = buffer
+            .find("event: run_interrupted")
+            .expect("run_interrupted emis");
+        assert!(
+            auto < disarmed && disarmed < interrupted,
+            "l'ordre est respecte : {buffer}"
+        );
+        let datas: Vec<serde_json::Value> = buffer
+            .lines()
+            .filter_map(|line| line.strip_prefix("data: "))
+            .map(|line| serde_json::from_str(line).expect("le data est du JSON"))
+            .collect();
+        assert_eq!(datas.len(), 3, "un data par evenement : {buffer}");
+        assert_eq!(
+            datas[0]["kind"],
+            json!({"type": "auto_turn_started", "watchers": ["w1"]}),
+            "l'evenement typé ne porte que les identifiants de watchers"
+        );
+        assert_eq!(
+            datas[1]["kind"],
+            json!({"type": "watcher_disarmed", "watcher": "w1"}),
+            "le desarmement ne porte que l'identifiant du watcher"
+        );
+        assert_eq!(
+            datas[2]["kind"],
+            json!({"type": "run_interrupted", "run": "r1", "session": handle.id.as_str()}),
+            "l'interruption ne porte que les identifiants du run et de sa session"
         );
     }
 
