@@ -91,10 +91,13 @@ use ::lymaille::skill_definition;
 
 use crate::lymaille::driver::NotificationSource;
 #[cfg(feature = "workflow")]
+use crate::lymaille::driver::StateExtras;
+#[cfg(feature = "workflow")]
 use crate::lymaille::driver::{
     DelegationDriver, DelegationSessions, DriverDeps, LauncherScope, McpPump, SessionDelegation,
     SessionSubagentLauncher, TurnScope,
 };
+use crate::lymaille::driver::{ExtrasSessionStore, SharedExtras};
 use crate::lymaille::error::LymailleError;
 use crate::lymaille::host::SharedHost;
 use crate::lymaille::host_module::{HostCall, HostModules, HostSelect, mount_host_modules};
@@ -249,10 +252,15 @@ impl AssembleDeps {
     }
 }
 
+/// Le store décoré du `TurnRunner` (`./assemble.sdd`, `Must` (f)) : décoré **toujours** —
+/// `SharedExtras::new(pilote)` sous délégation, `SharedExtras::none()` sinon — pour que le type
+/// du coureur ne dépende pas de la présence du pilote.
+type SessionStoreDelegue = ExtrasSessionStore<SeaSessionStore, SharedExtras>;
+
 /// Session assemblée : le `TurnRunner` prêt à recevoir les tours de l'utilisateur, l'annulation
 /// racine de la session et les avis de provenance (rôles omis, écarts de reprise `OI-8`).
 pub struct AssembledSession {
-    runner: TurnRunner<DynProvider, DefaultStrategy<ProviderSummarizer<DynProvider>>, SeaSessionStore>,
+    runner: TurnRunner<DynProvider, DefaultStrategy<ProviderSummarizer<DynProvider>>, SessionStoreDelegue>,
     cancel: CancelHandle,
     notices: Vec<String>,
     toolset_versions: BTreeMap<String, String>,
@@ -266,14 +274,6 @@ pub struct AssembledSession {
     #[cfg(feature = "workflow")]
     #[allow(dead_code)]
     delegation: Option<Arc<SessionDelegation>>,
-    /// La liste de tâches de la session (lot 9, run G-b, case G3, `Must` (c)) : la liste relue
-    /// de l'état persisté, partagée avec le module `todo` monté sur le registre. Sa persistence
-    /// dans l'état de session est la case G7 (run G-c).
-    // Allow provisoire : consommateur ../interactive/assemble.sdd G7, run G-c ; l'allow
-    // disparaît avec lui.
-    #[cfg(feature = "workflow")]
-    #[allow(dead_code)]
-    todo: Option<TodoList>,
 }
 
 impl std::fmt::Debug for AssembledSession {
@@ -333,6 +333,42 @@ impl AssembledSession {
     }
 }
 
+/// Message fixe d'une liste de tâches illisible à l'écriture (`./assemble.sdd`, `Must` (f)) : un
+/// verrou empoisonné n'écrit jamais une liste vide qui perdrait les tâches. Fonction pure à part
+/// pour que le `Scenario` en prouve le message sans installer de subscriber (`CON-6`).
+#[cfg(feature = "workflow")]
+fn trace_todo_illisible() -> &'static str {
+    "todo list unreadable"
+}
+
+/// Trace `warn` de la liste de tâches illisible à l'écriture : le message fixe de
+/// [`trace_todo_illisible`] — jamais le contenu.
+#[cfg(feature = "workflow")]
+fn warn_todo_illisible() {
+    tracing::warn!("{}", trace_todo_illisible());
+}
+
+/// Les extras du tour (`./assemble.sdd`, `Must` (f)) : le pilote de la session et la liste de
+/// tâches montée à ce tour. À chaque `save`, les valeurs du pilote sont posées d'abord, puis la
+/// todo — une liste illisible laisse la todo de l'état intacte. `Clone` de [`TodoList`] : un
+/// handle partagé, les clones voient les mêmes tâches.
+#[cfg(feature = "workflow")]
+struct TurnExtras {
+    driver: Arc<DelegationDriver<SessionSubagentLauncher>>,
+    todo: TodoList,
+}
+
+#[cfg(feature = "workflow")]
+impl StateExtras for TurnExtras {
+    fn apply_to(&self, state: &mut SessionState) {
+        self.driver.apply_to(state);
+        match self.todo.to_values() {
+            Ok(values) => state.set_todo(values),
+            Err(_poisoned) => warn_todo_illisible(),
+        }
+    }
+}
+
 /// Verrou de passage d'un assemblage (`./assemble.sdd`, amendement #81 lot 1, DSD `DEC-31`) :
 /// le gestionnaire tient déjà le vrai permis auprès de la porte partagée ; le `TurnRunner` de
 /// `lymaille` ne doit donc **pas** reprendre un second verrou, mais voir la perte du bail.
@@ -379,8 +415,9 @@ impl TurnLock for LeaseTurnLock {
 ///   signalé dans `notices`.
 /// - `LymailleError::Store` / `LymailleError::Config` / `LymailleError::Run` : pannes des stores,
 ///   collision de nom de rôle MCP, du moteur ou d'un tour.
-// Spec `assemble.sdd` (tâche bail de #81, 2026-11-15) : signature-contract à 8 paramètres,
-// le jeton de bail s'ajoutant en septième position (avant `now`).
+// Spec `assemble.sdd` (tâche bail de #81, 2026-11-15 ; amendement du 2026-12-07 (g)) : entrée
+// publique à 7 paramètres — la signature-contract ; l'origine du tour ne concerne que
+// `assemble_with` (9 paramètres, amendement (g)).
 #[allow(clippy::too_many_arguments)]
 pub async fn assemble_session(
     deps: &AssembleDeps,
@@ -400,6 +437,59 @@ pub async fn assemble_session(
         token,
         lease,
         ADMIN_ONLY_MODULES,
+        TurnOrigin::Human,
+    )
+    .await
+}
+
+/// L'origine d'un tour (`./assemble.sdd`, amendement du 2026-12-07 (g), DSD `DEC-5` (e)) :
+/// privée à ce fichier — la seule différence de politique est le retrait d'un rôle `forward`
+/// sans jeton en tour automatique.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TurnOrigin {
+    /// `assemble_session` : l'appelant fournit (ou non) le jeton interactif.
+    Human,
+    /// `assemble_auto_session` : tour déclenché sans jeton interactif.
+    Automatic,
+}
+
+impl TurnOrigin {
+    /// Le tour est-il automatique ?
+    #[must_use]
+    const fn is_automatic(self) -> bool {
+        matches!(self, Self::Automatic)
+    }
+}
+
+/// Assemble la session pour un tour **automatique** (`./assemble.sdd`, amendement du 2026-12-07
+/// (g)) : jeton `None`, origine « automatique » — un rôle `forward` sans jeton est retiré **même
+/// s'il est requis** (trace et avis sans nom), tout autre refus suit la politique habituelle.
+///
+/// # Errors
+///
+/// Les mêmes que [`assemble_session`], moins le refus `forward` sans jeton (retiré en origine
+/// automatique).
+// Allow provisoire : consommateur ../interactive/manager.sdd (run H-b) ; l'allow disparaît avec
+// lui. ./assemble.sdd, amendement du 2026-12-07 (g).
+#[allow(dead_code)]
+pub(crate) async fn assemble_auto_session(
+    deps: &AssembleDeps,
+    caller: &CallerPrincipal,
+    kind: SessionKind,
+    agent_id: &str,
+    session: &SessionId,
+    lease: Option<CancelHandle>,
+) -> Result<AssembledSession, LymailleError> {
+    assemble_with(
+        deps,
+        caller,
+        kind,
+        agent_id,
+        session,
+        None,
+        lease,
+        ADMIN_ONLY_MODULES,
+        TurnOrigin::Automatic,
     )
     .await
 }
@@ -420,8 +510,9 @@ fn strategie_de_session(
 /// Cœur de `assemble_session` avec la liste de modules réservés injectée — séparateur du
 /// `Scenario` « un module réservé à l'admin est refusé à l'assemblage » ; la fonction publique
 /// passe la liste vide.
-// Spec `assemble.sdd` (tâche bail de #81, 2026-11-15) : 8 paramètres — le jeton de bail
-// s'ajoute à une signature-contract ; `assemble_session` reste l'entrée publique à 7.
+// Spec `assemble.sdd` (tâche bail de #81, 2026-11-15 ; amendement du 2026-12-07 (g)) : 9
+// paramètres — le jeton de bail puis l'origine du tour s'ajoutent à une signature-contract ;
+// `assemble_session` et `assemble_auto_session` restent les entrées à 7 et 6.
 #[allow(clippy::too_many_arguments)]
 // Spec `assemble.sdd` (`Must`, étapes 1 à 6) : le corps suit l'ordre des étapes de la spec et le
 // pilote du lot 9 (`Must` amendé du 2026-12-07 (b) à (d)) s'insère entre les étapes 4 et 4 bis —
@@ -439,6 +530,7 @@ async fn assemble_with(
     token: Option<Zeroizing<String>>,
     lease: Option<CancelHandle>,
     reserved: &[&str],
+    origin: TurnOrigin,
 ) -> Result<AssembledSession, LymailleError> {
     install_crypto_provider();
     // Étapes 1 à 3 : stores du sujet de l'appelant, définition relue, profil et client
@@ -485,6 +577,7 @@ async fn assemble_with(
         &resolved,
         token.as_ref(),
         reserved,
+        origin,
         #[cfg(feature = "workflow")]
         delegation_modules,
     )
@@ -574,13 +667,29 @@ async fn assemble_with(
     );
     let provider = DynProvider(resolved.client);
     let strategy = strategie_de_session(&provider, &resolved.profile);
+    // Lot 9, run G-c (case G7, `Must` (f)) : le store est décoré pour le coureur — chaque `save`
+    // écrit les valeurs du pilote **et** la todo montée à ce tour dans l'état. Sans pilote,
+    // `SharedExtras::none()` : rien n'est écrit, le type du coureur ne change pas.
+    #[cfg(feature = "workflow")]
+    let store_tour = {
+        let extras = match (delegation_entry.as_ref(), delegation_todo.as_ref()) {
+            (Some(entry), Some(todo)) => SharedExtras::new(Arc::new(TurnExtras {
+                driver: Arc::clone(&entry.driver),
+                todo: todo.clone(),
+            })),
+            _ => SharedExtras::none(),
+        };
+        ExtrasSessionStore::new(resolved.stores.sessions(), Arc::new(extras))
+    };
+    #[cfg(not(feature = "workflow"))]
+    let store_tour = ExtrasSessionStore::new(resolved.stores.sessions(), Arc::new(SharedExtras::none()));
     let mut runner = TurnRunner::new(
         provider,
         strategy,
         resolved.profile,
         segment,
         pad,
-        resolved.stores.sessions(),
+        store_tour,
         state,
         turn_config,
     );
@@ -604,8 +713,6 @@ async fn assemble_with(
         engine,
         #[cfg(feature = "workflow")]
         delegation: delegation_entry,
-        #[cfg(feature = "workflow")]
-        todo: delegation_todo,
     })
 }
 
@@ -763,6 +870,36 @@ async fn resolve_scope(
     })
 }
 
+/// Constante appariée à `../mcp_access.rs` (privée là-bas) : la phrase fixe du refus d'un rôle
+/// `forward` sans jeton interactif (`build_auth`) — seul cas où un tour automatique retire un
+/// rôle au lieu d'échouer (`Must` (g)).
+const FORWARD_NEEDS_SESSION: &str = "forward auth needs an interactive session";
+
+/// Avis fixe d'un rôle `forward` retiré en tour automatique (`./assemble.sdd`, `Must` (g)) :
+/// jamais le rôle, le serveur, le sujet ni la tâche.
+const ROLE_FORWARD_OMIS: &str = "mcp role omitted: forward auth has no token";
+
+/// Trace d'un rôle `forward` retiré faute de jeton (`./assemble.sdd`, `Must` (g)) : un message
+/// **fixe**, sans champ — jamais le rôle, le serveur, le sujet ni la tâche. Équivalent local de
+/// la fonction de ../../`workflow/subagent_step.rs` (privée là-bas et gated par la feature
+/// `workflow`). Fonction à part pour que le `Scenario` en prouve le message sans installer de
+/// subscriber (`CON-6`).
+fn trace_role_dropped() -> &'static str {
+    "mcp role dropped: forward auth has no token"
+}
+
+/// Trace `warn` du rôle retiré : le message fixe de [`trace_role_dropped`].
+fn warn_role_dropped() {
+    tracing::warn!("{}", trace_role_dropped());
+}
+
+/// L'erreur est exactement l'absence de session interactive pour l'auth `forward`
+/// ([`FORWARD_NEEDS_SESSION`]) : seul cas où un tour automatique retire un rôle au lieu
+/// d'échouer (`Must` (g), DSD `DEC-5` (e)).
+fn is_forward_without_token(error: &LymailleError) -> bool {
+    matches!(error, LymailleError::Forbidden(message) if message == FORWARD_NEEDS_SESSION)
+}
+
 /// Clients MCP par rôle (étape 5) : la boucle sur les rôles requis puis optionnels, et la
 /// **politique** de l'assemblage. Le montage d'un rôle (liaison, auth, connecteur, module,
 /// source de notifications sur le même connecteur) est `mcp_mount::mount_role_watched` — le
@@ -770,8 +907,12 @@ async fn resolve_scope(
 /// (jamais présenté tel quel), la source rejoint la pompe du pilote (lot 9, run G-b, `Must` (d)).
 /// Un rôle **requis** refusé fait échouer la session ; un rôle optionnel refusé par le serveur
 /// (`"mcp server unavailable"`) n'émet qu'un avis, toute autre erreur de montage reste fatale.
+/// Seule exception, en tour automatique : un rôle `forward` sans jeton est retiré, requis compris.
 /// Une session `Config` n'assemble aucun client MCP.
-#[allow(clippy::too_many_arguments)] // Signature fixée par ./mcp_mount.sdd (garde de collision, `taken`, amendement 2026-11-07).
+// Spec `assemble.sdd` (amendement du 2026-12-07 (g)) : l'origine du tour atteint la politique des
+// rôles `forward` ; signature par ailleurs fixée par ./mcp_mount.sdd (garde de collision,
+// `taken`, amendement 2026-11-07).
+#[allow(clippy::too_many_arguments)]
 async fn mount_mcp_roles(
     deps: &AssembleDeps,
     caller: &CallerPrincipal,
@@ -781,6 +922,7 @@ async fn mount_mcp_roles(
     resolved: &Resolved,
     token: Option<&Zeroizing<String>>,
     registry_names: &[&str],
+    origin: TurnOrigin,
 ) -> Result<
     (
         Vec<(String, rhai::Module)>,
@@ -838,6 +980,13 @@ async fn mount_mcp_roles(
             Err(LymailleError::Forbidden(message)) if !is_required && message == "mcp server unavailable" => {
                 notices.push(format!("role {role} omitted: mcp server unavailable"));
             }
+            // Lot 9, run G-c (case G6, `Must` (g)) : en tour automatique, un rôle `forward`
+            // sans jeton est retiré **même s'il est requis** — trace et avis sans nom ; un
+            // toolset qui en dépend est omis à sa raison fixe (`failures()`), jamais fatal.
+            Err(error) if origin.is_automatic() && is_forward_without_token(&error) => {
+                warn_role_dropped();
+                notices.push(ROLE_FORWARD_OMIS.to_owned());
+            }
             Err(error) => return Err(error),
         }
     }
@@ -865,8 +1014,9 @@ async fn mount_mcp_roles(
 ///
 /// Les avis rendus : les noms hors liste de la restriction (`Selection::ignored()`), puis les
 /// rôles optionnels omis.
-// Spec `assemble.sdd` (tâche migration `lymaille` 0.4.0, DEC-32) : les neuf paramètres portent la
-// même séparation d'étapes que `mount_mcp_roles` (garde de collision, `taken`).
+// Spec `assemble.sdd` (tâche migration `lymaille` 0.4.0, DEC-32 ; amendement du 2026-12-07 (g)) :
+// les dix paramètres portent la même séparation d'étapes que `mount_mcp_roles` (garde de
+// collision, `taken`) ; l'origine du tour atteint la politique des rôles.
 #[allow(clippy::too_many_arguments)]
 async fn gather_capabilities(
     deps: &AssembleDeps,
@@ -877,6 +1027,7 @@ async fn gather_capabilities(
     resolved: &Resolved,
     token: Option<&Zeroizing<String>>,
     reserved: &[&str],
+    origin: TurnOrigin,
     #[cfg(feature = "workflow")] delegation_modules: Vec<(String, rhai::Module)>,
 ) -> Result<(Capabilities, Vec<Arc<dyn NotificationSource>>, Vec<String>), LymailleError> {
     let mut reserved: Vec<&str> = reserved.to_vec();
@@ -914,6 +1065,7 @@ async fn gather_capabilities(
         resolved,
         token,
         &registry_names,
+        origin,
     )
     .await?;
     for (role, module) in mcp_modules {
@@ -1268,7 +1420,7 @@ async fn session_delegation(
     if let Some(existant) = table.get(session) {
         return Ok((Some(existant), Vec::new()));
     }
-    let (declares, notices) = declare_subagents(resolved, scope).await?;
+    let (declares, mut notices) = declare_subagents(resolved, scope).await?;
     let fingerprint = empreinte_delegation(&declares)?;
     // La portée du lanceur est celle de l'entrée (clone) : la portée de tour (case G4, run G-b)
     // sera posée sur la même.
@@ -1315,6 +1467,10 @@ async fn session_delegation(
         pump: pump.clone(),
         limits: table.limits(),
     })?;
+    // Lot 9, run G-c (case G5, `Must` (e)) : le pilote **neuf** est restauré depuis l'état
+    // persisté de la session — tout ou rien. La restauration précède l'insertion : le pilote
+    // restauré n'est rendu visible dans la table qu'ensuite.
+    let restoration = restaurer_pilote_neuf(&driver, &resolved.stores, session, deps.clock.now()).await?;
     let entree = SessionDelegation {
         driver: Arc::new(driver),
         scope: scope_pilote,
@@ -1323,8 +1479,64 @@ async fn session_delegation(
         fingerprint,
     };
     // Atomique : si la session a déjà un pilote (assemblage concurrent), c'est le sien qui est
-    // rendu (`Must` de `./../driver/sessions.sdd`).
-    Ok((Some(table.get_or_insert(session, Arc::new(entree))), notices))
+    // rendu (`Must` de `./../driver/sessions.sdd`). Dans ce cas l'entrée fraîche restaurée est
+    // jetée : un pilote déjà présent n'est **pas** restauré (`Must` (e)) et ses avis de
+    // restauration ne s'y appliquent pas.
+    let neuf = Arc::new(entree);
+    let rendu = table.get_or_insert(session, Arc::clone(&neuf));
+    if Arc::ptr_eq(&rendu, &neuf) {
+        notices.extend(restoration);
+    }
+    Ok((Some(rendu), notices))
+}
+
+/// Avis fixe d'un contenu de délégation persisté refusé à la restauration (lot 9, run G-c,
+/// case G5, `Must` (e)) : l'assemblage réussit, le pilote reste vide — jamais le contenu ni sa
+/// cause.
+#[cfg(feature = "workflow")]
+const DELEGATION_STATE_IGNORED: &str = "delegation state ignored";
+
+/// Trace d'un contenu de délégation persisté refusé (lot 9, run G-c, case G5, `Must` (e)) : un
+/// message **fixe**, sans champ — jamais le contenu persisté ni sa cause. Fonction pure à part
+/// pour que le `Scenario` en prouve le message sans installer de subscriber (`CON-6`).
+#[cfg(feature = "workflow")]
+fn trace_delegation_state_ignored() -> &'static str {
+    "delegation state ignored"
+}
+
+/// Trace `warn` du contenu de délégation refusé : le message fixe de
+/// [`trace_delegation_state_ignored`].
+#[cfg(feature = "workflow")]
+fn warn_delegation_state_ignored() {
+    tracing::warn!("{}", trace_delegation_state_ignored());
+}
+
+/// Restaure un pilote **neuf** depuis l'état persisté de la session (lot 9, run G-c, case G5,
+/// `Must` (e)) : tout ou rien ([`DelegationDriver::restore`]). Un contenu persisté mal formé ne
+/// fait pas échouer l'assemblage : trace `warn` à message fixe, avis fixe `delegation state
+/// ignored`, le pilote reste vide. Sans état persisté, rien à restaurer.
+///
+/// # Errors
+///
+/// [`LymailleError::Store`] sur panne du store de session (la relecture de l'état), à message
+/// fixe — un refus de contenu n'est jamais une erreur ici.
+#[cfg(feature = "workflow")]
+async fn restaurer_pilote_neuf(
+    driver: &DelegationDriver<SessionSubagentLauncher>,
+    stores: &LymailleStores,
+    session: &SessionId,
+    now: Timestamp,
+) -> Result<Vec<String>, LymailleError> {
+    let Some(state) = stores.sessions().load(session).await.map_err(from_session)? else {
+        return Ok(Vec::new());
+    };
+    match driver.restore(&state, now) {
+        Ok(()) => Ok(Vec::new()),
+        Err(_error) => {
+            warn_delegation_state_ignored();
+            Ok(vec![DELEGATION_STATE_IGNORED.to_owned()])
+        }
+    }
 }
 
 /// Avis fixe d'une liste de tâches relue illisible (lot 9, run G-b, case G3, `Must` (c)) : la
@@ -3918,6 +4130,7 @@ mod tests {
             None,
             None,
             &["admin_only"],
+            TurnOrigin::Human,
         )
         .await
         else {
@@ -6730,6 +6943,628 @@ mod tests {
             matches!(&refus, LymailleError::InvalidDefinition(message)
                 if message == "host module name invalid or taken: prometheus"),
             "l'echec est ferme, le module amont n'est pas remplace en silence : {refus:?}"
+        );
+    }
+    // ── Lot 9, run G-c, case G5 (`Must` (e)) : restauration du pilote neuf ──────────────────
+
+    /// Les valeurs persistées d'un watcher armé (lot 9, run G-c, case G5) : la forme que
+    /// `WatcherSet::to_values` rend et que `DelegationDriver::restore` relit.
+    #[cfg(feature = "workflow")]
+    fn watcher_vers_persistance(id: &str) -> Vec<serde_json::Value> {
+        let watchers = WatcherSet::new();
+        watchers
+            .add(
+                Watcher::new(id, "timer", "true", WatcherAction::Inject("relance".to_owned()))
+                    .expect("le prédicat compile"),
+            )
+            .expect("le watcher s'ajoute");
+        watchers.to_values()
+    }
+
+    /// État de session persisté portant les watchers de délégation donnés (lot 9, run G-c,
+    /// case G5) — la fixture pose cet état **avant** l'assemblage.
+    #[cfg(feature = "workflow")]
+    async fn inserer_session_avec_watchers(
+        deps: &AssembleDeps,
+        caller: &CallerPrincipal,
+        session: &SessionId,
+        context: &str,
+        kind: SessionKind,
+        watchers: Vec<serde_json::Value>,
+    ) {
+        let stores = LymailleStores::new(deps.db.clone(), caller.subject.clone());
+        let mut state = SessionState::new(
+            session.clone(),
+            AgentRef::new("dev", "empreinte"),
+            context,
+            BTreeMap::new(),
+            deps.clock.now(),
+        )
+        .with_kind(kind);
+        state.set_watchers(watchers);
+        stores
+            .sessions()
+            .save(&state)
+            .await
+            .expect("etat de session sauve");
+    }
+
+    /// Les identifiants des watchers que le pilote porte (lot 9, run G-c).
+    #[cfg(feature = "workflow")]
+    fn ids_des_watchers(pilote: &SessionDelegation) -> Vec<String> {
+        pilote
+            .driver
+            .watchers()
+            .watchers()
+            .iter()
+            .map(|watcher| watcher.id().to_owned())
+            .collect()
+    }
+
+    /// Scenario « seul un pilote neuf est restauré » (lot 9, G5) : un premier état persisté
+    /// portant `w1` restaure le pilote neuf ; un second état portant `w2`, alors que le pilote
+    /// est en mémoire, n'ajoute ni ne remplace rien.
+    #[cfg(feature = "workflow")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn seul_un_pilote_neuf_est_restauré() {
+        let db = db_test().await;
+        wire_catalog(&db).await;
+        let alice = compte(&db, "alice", false).await;
+        put_active_toolset(&db, &toolset("G_ping", "1.0.0", None), None).await;
+        inserer_contexte(&db, alice.user_id, "moncontexte", &["G_ping"], &[]).await;
+        put_agent(&db, &alice, &agent_deleguant("dev", &["reviewer"])).await;
+        put_agent(
+            &db,
+            &alice,
+            &sous_agent_avec_schema("reviewer", json!({"type": "object"})),
+        )
+        .await;
+        let table = table_pilotes().await;
+        let mut deps = deps_with(
+            db.clone(),
+            Arc::new(ScriptedProvider::new(Vec::new())),
+            SpyFactory::new(),
+        );
+        deps.delegation = Some(Arc::clone(&table));
+        let session = SessionId::new("s-gc-restaure").expect("identifiant de session de test");
+        inserer_session_avec_watchers(
+            &deps,
+            &alice,
+            &session,
+            "moncontexte",
+            SessionKind::Work,
+            watcher_vers_persistance("w1"),
+        )
+        .await;
+
+        let premier = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("la session Work s'assemble");
+        let pilote_premier = premier.delegation.as_ref().expect("le pilote est construit");
+        assert_eq!(
+            ids_des_watchers(pilote_premier),
+            ["w1".to_owned()],
+            "le premier assemblage restaure le watcher persisté du pilote neuf"
+        );
+
+        // Second état persisté portant `w2` — le pilote est déjà en mémoire : il n'est pas
+        // restauré (la mémoire du processus fait foi).
+        inserer_session_avec_watchers(
+            &deps,
+            &alice,
+            &session,
+            "moncontexte",
+            SessionKind::Work,
+            watcher_vers_persistance("w2"),
+        )
+        .await;
+        let second = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("la session se réassemble");
+        let pilote_second = second.delegation.as_ref().expect("le pilote est retrouvé");
+        assert!(
+            Arc::ptr_eq(&pilote_premier.driver, &pilote_second.driver),
+            "le second assemblage retrouve le même pilote"
+        );
+        assert_eq!(
+            ids_des_watchers(pilote_second),
+            ["w1".to_owned()],
+            "le second assemblage n'ajoute ni ne remplace rien : le pilote reste à `w1`"
+        );
+    }
+
+    /// Scenario « un état persisté mal formé est ignoré avec un avis » (lot 9, G5) : un watcher
+    /// qui ne se compile pas refuse la restauration **tout entière** — l'assemblage réussit, le
+    /// pilote ne porte aucun watcher, minuteur ni run, et l'avis fixe `delegation state ignored`
+    /// est rendu.
+    #[cfg(feature = "workflow")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn un_etat_persiste_mal_forme_est_ignore_avec_un_avis() {
+        let db = db_test().await;
+        wire_catalog(&db).await;
+        let alice = compte(&db, "alice", false).await;
+        put_active_toolset(&db, &toolset("G_ping", "1.0.0", None), None).await;
+        inserer_contexte(&db, alice.user_id, "moncontexte", &["G_ping"], &[]).await;
+        put_agent(&db, &alice, &agent_deleguant("dev", &["reviewer"])).await;
+        put_agent(
+            &db,
+            &alice,
+            &sous_agent_avec_schema("reviewer", json!({"type": "object"})),
+        )
+        .await;
+        let mut deps = deps_with(
+            db.clone(),
+            Arc::new(ScriptedProvider::new(Vec::new())),
+            SpyFactory::new(),
+        );
+        deps.delegation = Some(table_pilotes().await);
+        let session = SessionId::new("s-gc-mal-forme").expect("identifiant de session de test");
+        // Un watcher dont la forme persistée est incomplète : `WatcherSet::from_values` le refuse.
+        inserer_session_avec_watchers(
+            &deps,
+            &alice,
+            &session,
+            "moncontexte",
+            SessionKind::Work,
+            vec![json!({"id": "w1"})],
+        )
+        .await;
+
+        let assembled = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("un contenu persisté mal formé n'échoue pas l'assemblage");
+        let pilote = assembled.delegation.as_ref().expect("le pilote est construit");
+        assert!(
+            ids_des_watchers(pilote).is_empty(),
+            "le pilote ne porte aucun watcher : {:?}",
+            ids_des_watchers(pilote)
+        );
+        assert!(
+            pilote.driver.timers().to_values().is_empty(),
+            "le pilote ne porte aucun minuteur"
+        );
+        assert!(
+            pilote
+                .driver
+                .values()
+                .run_handles
+                .expect("le registre est lisible : les handles sont portés")
+                .is_empty(),
+            "le pilote ne porte aucun run"
+        );
+        assert!(
+            assembled.notices().contains(&DELEGATION_STATE_IGNORED.to_owned()),
+            "l'avis fixe est rendu : {:?}",
+            assembled.notices()
+        );
+        assert!(
+            !assembled.notices().iter().any(|notice| notice.contains("w1")),
+            "l'avis ne nomme jamais le contenu refusé : {:?}",
+            assembled.notices()
+        );
+    }
+
+    /// Scenario « un état persisté mal formé est ignoré avec un avis » (lot 9, G5) : la trace est
+    /// un message constant, sans champ — jamais le contenu persisté ni sa cause. Fonction pure
+    /// testée à part : aucun test n'installe de subscriber (`CON-6`).
+    #[cfg(feature = "workflow")]
+    #[test]
+    fn la_trace_du_contenu_refuse_est_fixe_et_sans_contenu() {
+        assert_eq!(
+            trace_delegation_state_ignored(),
+            "delegation state ignored",
+            "le message est celui du contrat"
+        );
+    }
+    // ── Lot 9, run G-c, case G7 (`Must` (f)) : store décoré ──────────────────────────────────
+
+    /// Scenario « un tour sauvegarde les valeurs du pilote » (lot 9, G7) : un minuteur armé sur
+    /// le pilote est écrit dans l'état par le `save` du `TurnRunner` — le store décoré pose les
+    /// valeurs du pilote à **chaque** sauvegarde.
+    #[cfg(feature = "workflow")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn un_tour_sauvegarde_les_valeurs_du_pilote() {
+        let db = db_test().await;
+        wire_catalog(&db).await;
+        let alice = compte(&db, "alice", false).await;
+        put_active_toolset(&db, &toolset("G_ping", "1.0.0", None), None).await;
+        put_active_toolset(&db, &toolset_delegation(), None).await;
+        inserer_contexte(&db, alice.user_id, "moncontexte", &["G_ping", "G_del"], &[]).await;
+        put_agent(&db, &alice, &agent_deleguant("dev", &["reviewer"])).await;
+        put_agent(
+            &db,
+            &alice,
+            &sous_agent_avec_schema("reviewer", json!({"type": "object"})),
+        )
+        .await;
+        let mut deps = deps_with(
+            db.clone(),
+            Arc::new(ScriptedProvider::new(vec![Ok(final_text("ok"))])),
+            SpyFactory::new(),
+        );
+        deps.delegation = Some(table_pilotes().await);
+        let session = SessionId::new("s-gc-minuteur").expect("identifiant de session de test");
+        inserer_session(&deps, &alice, &session, "moncontexte", SessionKind::Work).await;
+
+        let mut assembled = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("la session Work s'assemble");
+        // Minuteur armé sur le pilote — assez loin dans le futur pour ne pas tirer pendant le
+        // tour : le `save` du coureur doit le porter dans l'état persisté.
+        let echeance = Timestamp::from_millis(deps.clock.now().as_millis() + 3_600_000);
+        assembled
+            .delegation
+            .as_ref()
+            .expect("le pilote est construit")
+            .driver
+            .timers()
+            .add(::lymaille::Timer::deadline("t-gc", echeance))
+            .expect("le minuteur s'arme");
+
+        assembled.run_turn("bonjour").await.expect("le tour se joue");
+
+        let etat = LymailleStores::new(db.clone(), alice.subject.clone())
+            .sessions()
+            .load(&session)
+            .await
+            .expect("l'état se relit")
+            .expect("l'état est persisté");
+        let minuteurs = etat.timers();
+        assert_eq!(
+            minuteurs.len(),
+            1,
+            "l'état relu porte le minuteur armé : {minuteurs:?}"
+        );
+        assert_eq!(
+            minuteurs[0]["id"],
+            json!("t-gc"),
+            "le minuteur relu est celui armé : {minuteurs:?}"
+        );
+    }
+
+    /// Scenario « sans délégation, rien ne change » (lot 9, G7) : sans pilote, le store décoré
+    /// n'ajoute rien — l'état relu ne porte ni valeurs de délégation ni todo ; le tour a bien
+    /// eu lieu (historique).
+    #[cfg(feature = "workflow")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn sans_dlegation_le_store_n_ajoute_rien() {
+        let db = db_test().await;
+        wire_catalog(&db).await;
+        let alice = compte(&db, "alice", false).await;
+        put_active_toolset(&db, &toolset("G_ping", "1.0.0", None), None).await;
+        inserer_contexte(&db, alice.user_id, "moncontexte", &["G_ping"], &[]).await;
+        put_agent(&db, &alice, &agent("dev", AgentKind::Work)).await;
+        let deps = deps_with(
+            db.clone(),
+            Arc::new(ScriptedProvider::new(vec![Ok(final_text("ok"))])),
+            SpyFactory::new(),
+        );
+        // `delegation` reste `None` : pas de pilote, pas de modules.
+        let session = SessionId::new("s-gc-sans-del").expect("identifiant de session de test");
+        inserer_session(&deps, &alice, &session, "moncontexte", SessionKind::Work).await;
+
+        let mut assembled = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("la session Work s'assemble sans pilote");
+        assert!(
+            assembled.delegation.is_none(),
+            "aucun pilote sans table de délégation"
+        );
+        assembled.run_turn("bonjour").await.expect("le tour se joue");
+
+        let etat = LymailleStores::new(db.clone(), alice.subject.clone())
+            .sessions()
+            .load(&session)
+            .await
+            .expect("l'état se relit")
+            .expect("l'état est persisté");
+        assert!(
+            etat.watchers().is_empty(),
+            "aucun watcher n'est écrit : {:?}",
+            etat.watchers()
+        );
+        assert!(
+            etat.timers().is_empty(),
+            "aucun minuteur n'est écrit : {:?}",
+            etat.timers()
+        );
+        assert!(
+            etat.run_handles().is_empty(),
+            "aucun handle de run n'est écrit : {:?}",
+            etat.run_handles()
+        );
+        assert!(
+            etat.todo().is_empty(),
+            "aucune todo n'est écrite : {:?}",
+            etat.todo()
+        );
+        assert!(!etat.history().messages().is_empty(), "le tour a bien eu lieu");
+    }
+
+    /// Scenario « la todo survit d'un tour à l'autre » (lot 9, G7) : une tâche ajoutée par
+    /// `todo` pendant le premier tour est écrite dans l'état par le store décoré ; la session
+    /// réassemblée la relit (case G3) et le second tour la voit.
+    #[cfg(feature = "workflow")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn la_todo_survit_d_un_tour_a_l_autre() {
+        let db = db_test().await;
+        wire_catalog(&db).await;
+        let alice = compte(&db, "alice", false).await;
+        put_active_toolset(&db, &toolset("G_ping", "1.0.0", None), None).await;
+        put_active_toolset(&db, &toolset_delegation(), None).await;
+        inserer_contexte(&db, alice.user_id, "moncontexte", &["G_ping", "G_del"], &[]).await;
+        put_agent(&db, &alice, &agent_deleguant("dev", &["reviewer"])).await;
+        put_agent(
+            &db,
+            &alice,
+            &sous_agent_avec_schema("reviewer", json!({"type": "object"})),
+        )
+        .await;
+        let provider = Arc::new(ScriptedProvider::new(vec![
+            Ok(pad_call("G_del::ajouter(\"tâche persistée\")")),
+            Ok(final_text("fait")),
+            Ok(pad_call("G_del::todos()")),
+            Ok(final_text("vu")),
+        ]));
+        let mut deps = deps_with(db.clone(), Arc::clone(&provider), SpyFactory::new());
+        deps.delegation = Some(table_pilotes().await);
+        let session = SessionId::new("s-gc-todo-survit").expect("identifiant de session de test");
+        inserer_session(&deps, &alice, &session, "moncontexte", SessionKind::Work).await;
+
+        let mut premier = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("la session Work s'assemble");
+        premier
+            .run_turn("ajoute une tâche")
+            .await
+            .expect("le premier tour se joue");
+        drop(premier);
+
+        // L'état relu porte la tâche — c'est le store décoré qui l'a écrite au `save` du tour.
+        let etat = LymailleStores::new(db.clone(), alice.subject.clone())
+            .sessions()
+            .load(&session)
+            .await
+            .expect("l'état se relit")
+            .expect("l'état est persisté");
+        let todo = etat.todo();
+        assert_eq!(todo.len(), 1, "l'état relu porte la tâche ajoutée : {todo:?}");
+        assert_eq!(
+            todo[0]["text"],
+            json!("tâche persistée"),
+            "la tâche relu est celle ajoutée : {todo:?}"
+        );
+
+        // Réassemblage sur le même `SessionId`, comme le gestionnaire : le module `todo` relit
+        // la liste de l'état (case G3) — le second tour la voit.
+        let mut second = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("le réassemblage réussit");
+        let pad = Scratchpad::new(second.engine());
+        let clock = SystemClock::new();
+        let redactor = Redactor::default();
+        let env = RunEnv::new("dev", &redactor, &clock);
+        let relue = pad.run("G_del::todos()", &CancelHandle::new(), &env).await;
+        assert_eq!(
+            relue.text().trim(),
+            "1",
+            "la liste relue de l'état porte la tâche : {}",
+            relue.text()
+        );
+        let _tour = second
+            .run_turn("liste la todo")
+            .await
+            .expect("le second tour se joue");
+    }
+    // ── Lot 9, run G-c, case G6 (`Must` (g)) : tour automatique ──────────────────────────────
+
+    /// Scenario « un tour automatique retire un rôle forward sans jeton » (lot 9, G6) : un rôle
+    /// **requis** en auth `forward`, sans jeton fourni par l'hôte — `assemble_auto_session`
+    /// réussit sans le rôle (avis sans nom, toolset omis à sa raison fixe, aucun connecteur),
+    /// `assemble_session` sans jeton échoue comme avant.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn un_tour_automatique_retire_un_role_forward_sans_jeton() {
+        let db = db_test().await;
+        wire_catalog(&db).await;
+        let alice = compte(&db, "alice", false).await;
+        put_type(&db, "T_sandbox", &[("sandbox", true)]).await;
+        put_active_toolset(&db, &toolset("G_type", "1.0.0", Some("T_sandbox")), None).await;
+        put_active_toolset(
+            &db,
+            &toolset_depends("G_sandbox", "fn sandbox_ping() { 1 }", &["sandbox"]),
+            None,
+        )
+        .await;
+        put_agent(&db, &alice, &agent("dev", AgentKind::Work)).await;
+        inserer_serveur(
+            &db,
+            "srv_sandbox",
+            "http://espion.invalid/sandbox",
+            "forward",
+            json!(["all"]),
+        )
+        .await;
+        inserer_contexte(
+            &db,
+            alice.user_id,
+            "moncontexte",
+            &["G_type", "G_sandbox"],
+            &[("sandbox", "srv_sandbox")],
+        )
+        .await;
+        let spy = SpyFactory::new();
+        let deps = deps_with(
+            db.clone(),
+            Arc::new(ScriptedProvider::new(Vec::new())),
+            spy.clone(),
+        );
+        let session = SessionId::new("s-gc-auto").expect("identifiant de session de test");
+        inserer_session(&deps, &alice, &session, "moncontexte", SessionKind::Work).await;
+
+        // Tour automatique : le rôle requis est retiré, l'assemblage réussit.
+        let assembled = assemble_auto_session(&deps, &alice, SessionKind::Work, "dev", &session, None)
+            .await
+            .expect("en tour automatique, un forward sans jeton retire le rôle au lieu d'échouer");
+        assert!(
+            assembled
+                .notices()
+                .iter()
+                .any(|notice| notice == ROLE_FORWARD_OMIS),
+            "l'avis du rôle retiré est le texte fixe, sans nom : {:?}",
+            assembled.notices()
+        );
+        assert!(
+            assembled
+                .notices()
+                .iter()
+                .any(|notice| notice.contains("toolset omitted")
+                    && notice.contains("G_sandbox")
+                    && notice.contains("a dependency is not available")),
+            "le toolset qui dépend du rôle est omis à sa raison fixe : {:?}",
+            assembled.notices()
+        );
+        assert_eq!(
+            spy.calls(),
+            0,
+            "le refus d'auth précède toute création de connecteur"
+        );
+
+        // Surface humaine : le même rôle requis échoue comme avant.
+        let refus = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect_err("un forward requis sans jeton échoue en surface humaine");
+        assert!(
+            matches!(&refus, LymailleError::Forbidden(message)
+                if message == "forward auth needs an interactive session"),
+            "la phrase fixe de `build_auth` : {refus:?}"
+        );
+    }
+
+    /// `Must` (g) : « tout autre refus suit la politique habituelle » (trou de mutation signalé par la
+    /// validation du run G-c).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn en_tour_automatique_un_autre_refus_reste_fatal() {
+        let db = db_test().await;
+        wire_catalog(&db).await;
+        let alice = compte(&db, "alice", false).await;
+        put_type(&db, "T_p", &[("sandbox", true)]).await;
+        put_active_toolset(&db, &toolset("G_p", "1.0.0", Some("T_p")), None).await;
+        put_agent(&db, &alice, &agent("dev", AgentKind::Work)).await;
+        // Rôle requis sur un serveur interdit à l'appelant : seul le refus « forward sans jeton »
+        // retire un rôle (`assemble.sdd`, `Must` (g)).
+        inserer_serveur(&db, "srv_p", "http://espion.invalid/p", "none", json!(["ops"])).await;
+        inserer_contexte(
+            &db,
+            alice.user_id,
+            "moncontexte",
+            &["G_p"],
+            &[("sandbox", "srv_p")],
+        )
+        .await;
+        let spy = SpyFactory::new();
+        let deps = deps_with(
+            db.clone(),
+            Arc::new(ScriptedProvider::new(Vec::new())),
+            spy.clone(),
+        );
+        let session = SessionId::new("s-sonde").expect("id");
+        inserer_session(&deps, &alice, &session, "moncontexte", SessionKind::Work).await;
+        let r = assemble_auto_session(&deps, &alice, SessionKind::Work, "dev", &session, None).await;
+        assert!(
+            matches!(&r, Err(LymailleError::Forbidden(m)) if m == "mcp server unavailable"),
+            "un rôle requis refusé pour une autre raison fait toujours échouer le tour automatique"
+        );
+    }
+
+    /// Scenario « un tour automatique monte un rôle forward que l'hôte fournit » (lot 9, G6) :
+    /// le même rôle requis, un hôte dont `forward_token` rend un jeton — le rôle est monté, son
+    /// jeton n'atteint que ce serveur ; les traces du retrait sont des messages fixes prouvés à
+    /// part (fonction pure, `CON-6`).
+    #[cfg(feature = "workflow")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn un_tour_automatique_monte_un_role_forward_que_lhote_fournit() {
+        let db = db_test().await;
+        wire_catalog(&db).await;
+        let alice = compte(&db, "alice", false).await;
+        put_type(&db, "T_sandbox2", &[("sandbox", true)]).await;
+        put_active_toolset(&db, &toolset("G_type2", "1.0.0", Some("T_sandbox2")), None).await;
+        put_active_toolset(
+            &db,
+            &toolset_depends("G_sandbox2", "fn sandbox_ping() { 1 }", &["sandbox"]),
+            None,
+        )
+        .await;
+        put_agent(&db, &alice, &agent("dev", AgentKind::Work)).await;
+        inserer_serveur(
+            &db,
+            "srv_sandbox",
+            "http://espion.invalid/sandbox",
+            "forward",
+            json!(["all"]),
+        )
+        .await;
+        inserer_contexte(
+            &db,
+            alice.user_id,
+            "moncontexte",
+            &["G_type2", "G_sandbox2"],
+            &[("sandbox", "srv_sandbox")],
+        )
+        .await;
+        let files = Arc::new(FileFactory::default());
+        let mut deps = deps_with(
+            db.clone(),
+            Arc::new(ScriptedProvider::new(Vec::new())),
+            files.clone(),
+        );
+        deps.host = Some(Arc::new(HoteJetton {
+            rendu: Some("jeton-hote-auto".to_owned()),
+        }));
+        let session = SessionId::new("s-gc-auto-hote").expect("identifiant de session de test");
+        inserer_session(&deps, &alice, &session, "moncontexte", SessionKind::Work).await;
+
+        let assembled = assemble_auto_session(&deps, &alice, SessionKind::Work, "dev", &session, None)
+            .await
+            .expect("le rôle forward au jeton de l'hôte est monté en tour automatique");
+        assert!(
+            !assembled
+                .notices()
+                .iter()
+                .any(|notice| notice.contains("toolset omitted")),
+            "le toolset qui dépend du rôle monté s'assemble : {:?}",
+            assembled.notices()
+        );
+        assert!(
+            !assembled
+                .notices()
+                .iter()
+                .any(|notice| notice == ROLE_FORWARD_OMIS),
+            "le rôle est monté, pas retiré"
+        );
+        // Le jeton n'atteint que ce serveur : un seul connecteur, celui de `srv_sandbox`.
+        let urls: Vec<String> = files
+            .files
+            .lock()
+            .expect("verrou des files")
+            .keys()
+            .cloned()
+            .collect();
+        assert_eq!(
+            urls,
+            ["http://espion.invalid/sandbox".to_owned()],
+            "le jeton de l'hôte n'atteint que le serveur du rôle"
+        );
+    }
+
+    /// Scenario « un tour automatique retire un rôle forward sans jeton » (lot 9, G6) : la trace
+    /// du rôle retiré est un message constant, sans champ — jamais le rôle, le serveur, le sujet
+    /// ni la tâche. Fonction pure testée à part : aucun test n'installe de subscriber (`CON-6`).
+    #[test]
+    fn la_trace_du_role_retire_est_fixe_et_sans_nom() {
+        assert_eq!(
+            trace_role_dropped(),
+            "mcp role dropped: forward auth has no token",
+            "le message est celui du contrat"
         );
     }
 }

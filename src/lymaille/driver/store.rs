@@ -6,6 +6,7 @@
 //! puis délègue au store décoré : l'état de l'appelant n'est pas modifié et l'erreur du store
 //! décoré est rendue telle quelle.
 
+use std::fmt;
 use std::future::Future;
 use std::sync::Arc;
 
@@ -16,24 +17,70 @@ use crate::lymaille::driver::delegation::DelegationDriver;
 /// Les extras que chaque sauvegarde écrit dans l'état (`./store.sdd`) : les valeurs que le
 /// pilote tient entre les tours. `apply_to` travaille sur la copie de l'état que le décorateur
 /// a faite de l'état reçu.
-#[allow(dead_code)] // ./store.sdd : consommateur ./../interactive/assemble.sdd (lot d'intégration) ; l'allow disparaît avec lui.
 pub(crate) trait StateExtras: Send + Sync {
     /// Pose les extras dans `state` (`SessionState::set_watchers`, `set_timers` et
     /// `set_run_handles` — ces derniers seulement quand les handles sont lisibles).
     fn apply_to(&self, state: &mut SessionState);
 }
 
+/// Les extras partagés par l'assemblage (`./store.sdd`, amendement du 2026-12-07, lot 9 run G-c,
+/// DSD `DEC-7`, `DEC-8`) : l'`Arc` des extras du tour sous délégation, ou aucun (`none()`). Le
+/// `TurnRunner` porte le décorateur dans tous les cas — son type ne dépend plus de la présence
+/// du pilote. `Clone` partage l'`Arc` ; le `Debug` est manuel : « présent » ou non, jamais le
+/// contenu.
+pub(crate) struct SharedExtras(Option<Arc<dyn StateExtras>>);
+
+impl SharedExtras {
+    /// Les extras du tour, construits depuis `extras`.
+    // Allow conservé : le constructeur n'est consommé que sous `workflow` (`TurnExtras`,
+    // ./../interactive/assemble.sdd, case G7, amendement du 2026-12-07) ; sous `lymaille` seule
+    // il n'a pas d'appelant de production. ./store.sdd.
+    #[allow(dead_code)]
+    #[must_use]
+    pub(crate) fn new(extras: Arc<dyn StateExtras>) -> Self {
+        Self(Some(extras))
+    }
+
+    /// Aucun extra : `apply_to` ne fait rien, l'état n'est pas touché.
+    #[must_use]
+    pub(crate) fn none() -> Self {
+        Self(None)
+    }
+}
+
+impl Clone for SharedExtras {
+    fn clone(&self) -> Self {
+        Self(self.0.as_ref().map(Arc::clone))
+    }
+}
+
+impl fmt::Debug for SharedExtras {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Seulement la présence : jamais le contenu des extras (`Must not` de ./store.sdd).
+        f.debug_struct("SharedExtras")
+            .field("présent", &self.0.is_some())
+            .finish()
+    }
+}
+
+impl StateExtras for SharedExtras {
+    /// Délègue aux extras fournis, ou ne fait rien pour `none()` : l'état reste intact.
+    fn apply_to(&self, state: &mut SessionState) {
+        if let Some(extras) = &self.0 {
+            extras.apply_to(state);
+        }
+    }
+}
+
 /// Le décorateur du store de session (`./store.sdd`) : `load` délègue tel quel, sans lire ni
 /// modifier le résultat ; `save` copie l'état, y applique les extras, puis délègue au store
 /// décoré. L'état de l'appelant n'est pas modifié ; les champs autres que `watchers`, `timers`
 /// et `run_handles` ne changent jamais ; l'erreur du store décoré est rendue telle quelle.
-#[allow(dead_code)] // ./store.sdd : consommateur ./../interactive/assemble.sdd (lot d'intégration) ; l'allow disparaît avec lui.
 pub(crate) struct ExtrasSessionStore<S, E> {
     inner: S,
     extras: Arc<E>,
 }
 
-#[allow(dead_code)] // ./store.sdd : consommateur ./../interactive/assemble.sdd (lot d'intégration) ; l'allow disparaît avec lui.
 impl<S, E> ExtrasSessionStore<S, E> {
     /// Construit le décorateur sur le store décoré `inner` et les extras `extras`, partagés
     /// entre les clones.
@@ -52,7 +99,6 @@ impl<S: Clone, E> Clone for ExtrasSessionStore<S, E> {
     }
 }
 
-#[allow(dead_code)] // ./store.sdd : consommateur ./../interactive/assemble.sdd (lot d'intégration) ; l'allow disparaît avec lui.
 impl<S: SessionStore, E: StateExtras> SessionStore for ExtrasSessionStore<S, E> {
     /// Délègue la lecture sans lire ni modifier le résultat : la restauration de la délégation
     /// est `./delegation.sdd` `restore`, appelée par l'assemblage sur l'état relu.
@@ -69,7 +115,6 @@ impl<S: SessionStore, E: StateExtras> SessionStore for ExtrasSessionStore<S, E> 
     }
 }
 
-#[allow(dead_code)] // ./store.sdd : consommateur ./../interactive/assemble.sdd (lot d'intégration) ; l'allow disparaît avec lui.
 impl<L: SubagentLauncher> StateExtras for DelegationDriver<L> {
     /// Pose les valeurs du pilote dans l'état. Quand le registre de runs est illisible
     /// (`run_handles` vaut `None`, `./delegation.sdd`), les `run_handles` de l'état restent
@@ -106,7 +151,7 @@ mod tests {
     use crate::lymaille::driver::limits::DelegationLimits;
     use crate::lymaille::driver::pump::McpPump;
 
-    use super::{ExtrasSessionStore, StateExtras};
+    use super::{ExtrasSessionStore, SharedExtras, StateExtras};
 
     /// Instant de référence des scénarios (millisecondes depuis l'époque).
     const T0: u64 = 1_000_000;
@@ -492,6 +537,59 @@ mod tests {
                 .expect("le registre est lisible : les handles sont portés")
                 .as_slice(),
             "l'état reçu porte les handles de runs du pilote"
+        );
+    }
+
+    // Scenario: SharedExtras::none ne touche à rien (2026-12-07)
+    #[test]
+    fn shared_extras_none_ne_touche_a_rien() {
+        let mut state = plain_state();
+        state.set_watchers(vec![json!({"id": "w1"})]);
+        state.set_timers(vec![json!({"id": "t1"})]);
+        state.set_run_handles(vec![json!({"run": "r1"})]);
+        let avant = state.clone();
+
+        SharedExtras::none().apply_to(&mut state);
+
+        assert_eq!(
+            state.watchers(),
+            avant.watchers(),
+            "l'état est identique : aucun watcher n'est écrit ni effacé"
+        );
+        assert_eq!(
+            state.timers(),
+            avant.timers(),
+            "l'état est identique : aucun minuteur n'est écrit ni effacé"
+        );
+        assert_eq!(
+            state.run_handles(),
+            avant.run_handles(),
+            "l'état est identique : aucun handle de run n'est écrit ni effacé"
+        );
+    }
+
+    // Scenario: SharedExtras délègue aux extras fournis (2026-12-07)
+    #[test]
+    fn shared_extras_delegate_aux_extras_fournis() {
+        let watcher = json!({"id": "w1", "contenu": "CONTENU-INTERDIT"});
+        let shared = SharedExtras::new(Arc::new(FakeExtras::new(vec![watcher.clone()], Vec::new())));
+        let mut state = plain_state();
+
+        shared.apply_to(&mut state);
+
+        assert_eq!(
+            state.watchers(),
+            [watcher].as_slice(),
+            "l'état porte le watcher posé par les extras fournis"
+        );
+        let rendu = format!("{shared:?}");
+        assert!(
+            rendu.contains("présent"),
+            "le Debug indique « présent » : {rendu}"
+        );
+        assert!(
+            !rendu.contains("CONTENU-INTERDIT"),
+            "le Debug ne montre aucun contenu : {rendu}"
         );
     }
 }

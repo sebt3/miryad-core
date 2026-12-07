@@ -43,10 +43,12 @@ pub(crate) use launcher::{LauncherScope, SessionSubagentLauncher, TurnScope};
 // disparaît avec lui. ./mod.sdd.
 #[allow(unused_imports)]
 pub(crate) use pump::{McpPump, NotificationSource};
-// Allow provisoire : consommateur ./../interactive/assemble.sdd (lot d'intégration) ; l'allow
-// disparaît avec lui. ./mod.sdd.
+// Allow conservé : `SharedExtras` et `ExtrasSessionStore` sont consommés par
+// ./../interactive/assemble.sdd (case G7, run G-c, amendement du 2026-12-07) ; `StateExtras` ne
+// l'est que sous `workflow` (l'implémentation de `TurnExtras`) — il reste non consommé sous
+// `lymaille` seule. ./mod.sdd.
 #[allow(unused_imports)]
-pub(crate) use store::{ExtrasSessionStore, StateExtras};
+pub(crate) use store::{ExtrasSessionStore, SharedExtras, StateExtras};
 // Allow provisoire : consommateur ./../interactive/assemble.sdd (G2) et
 // ./../interactive/manager.sdd (run H-a) ; l'allow disparaît avec eux. ./mod.sdd, amendement du
 // 2026-12-07 (lot 9).
@@ -96,11 +98,14 @@ mod tests {
             _: Option<crate::lymaille::driver::DriverValues>,
             _: Option<&dyn crate::lymaille::driver::StateExtras>,
             _: Option<crate::lymaille::driver::ExtrasSessionStore<(), ()>>,
+            // Amendement ./store.sdd du 2026-12-07 (lot 9, run G-c) : `SharedExtras` se nomme
+            // par son chemin plat comme les autres items `pub(crate)` du module.
+            _: Option<crate::lymaille::driver::SharedExtras>,
         ) {
         }
         witness_plat(None);
         witness_bornes_garde_pompe(None, None, None, None);
-        witness_pilotage_store(None, None, None, None, None, None);
+        witness_pilotage_store(None, None, None, None, None, None, None);
     }
 
     // Sous `workflow` et `lymaille`, les types du lanceur existent (`./launcher.sdd`) ; sous
