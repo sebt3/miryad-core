@@ -73,6 +73,15 @@ Must:
     session ouverte avant cet amendement se voit donc annoncer `skill` dès sa reprise. Le prompt et les définitions d'outils doivent être
     **déterministes** d'un tour à l'autre (définitions dans l'ordre fixe `rhai_pad` puis `skill`, aucune valeur dépendant de l'instant) : sinon un
     segment s'ajoute à chaque tour.
+  **Amendement du 2026-12-07 (lot 9, DSD `miryad-core/delegation-sessions` `FR-1`, `FR-3`, `FR-4`, `FR-8`, `FR-10`, `DEC-1`, `DEC-5`, `DEC-7`, `DEC-8`)** — la délégation de session :
+    (a) **Champ unique** : `AssembleDeps` gagne `#[cfg(feature = "workflow")] pub delegation: Option<Arc<DelegationSessions>>` (../lymaille/driver/sessions.sdd), `None` par défaut (`AssembleDeps::new`). **`None` laisse le comportement antérieur à l'identique** : ni module `delegate`, ni `todo`, store non décoré en effet. Rupture du littéral, notée au CHANGELOG ; c'est la dernière de la 0.5.0 (`DEC-1`).
+    (b) **Pilote de la session** (étape 5, sous `Some`, session `Work`, définition acceptée par `MainAgent::from_definition` ; une session `Config` et un sous-agent n'en ont jamais, `CON-1`) : `delegation.get(session)` sinon construction du pilote — `RunRegistry::new(SessionSubagentLauncher::new(step, sujet, session, scope), déclarés, hub de session en `EventSink`, horloge, `lymaille::EventHub` neuf, session parente)`, `InferenceLimiter::new(profil.concurrency(), LocalCounter)`, `WatcherSet`, `TimerSource`, `UserInbox`, `McpPump::new(vec![], redactor)`, limites de la table — puis `DelegationDriver::new` et `delegation.get_or_insert`. Les sous-agents **déclarés** sont ceux que `delegable_subagents` de `lymaille` 0.6.0 rend pour la définition, le contexte résolu et les toolsets actifs (la restriction aux toolsets d'un sous-agent y est faite), lus par `AgentStore` sous le principal ; un sous-agent introuvable, sans schéma de sortie ou retiré par `delegable_subagents` n'est pas déclaré et donne un avis (`notices`, texte fixe sans nom). `fingerprint` = sérialisation canonique (noms triés, schémas, corrections) de cet ensemble.
+    (c) **Modules** : sous `Some` et pour une session `Work` à agent principal, `Capabilities` reçoit `delegate` (`delegate_module(MainAgent, registre, limiteur, CancelHandle racine du tour, redactor)`) et `todo` (`todo_module(TodoList de l'état, session, hub en `EventSink`, horloge)`, `FR-8`) par `with_module`, **avant** `assemble(...)`. Le `CancelHandle` racine est créé avant ces montages (déplacé en amont sans changement de comportement). Les noms `delegate` et `todo` entrent dans `taken` : un rôle MCP de ce nom est refusé comme tout nom pris. Le module `result` n'est **pas** monté ici (il appartient aux sous-agents, ../../workflow/subagent_step.sdd).
+    (d) **Portée de tour et sources** : à la fin de l'assemblage, `scope.set(TurnScope { context: contexte résolu (clone), token: clone du jeton du tour })` et `pump.set_sources(les sources de tous les rôles montés **à ce tour**)` (remplacement, `DEC-8` (d) ; les rôles sont montés par `mount_role_watched`, ../mcp_mount.sdd) ; la boîte du pilote est donnée au `TurnRunner` (`with_inbox`). `AssembledSession::end_turn(&self)` efface la portée (`LauncherScope::clear`) ; sans pilote, il ne fait rien ; le gestionnaire l'appelle à la fin du tour, quelle qu'en soit l'issue. Aucun jeton ne reste dans le pilote ni dans la table.
+    (e) **Restauration** : un pilote **neuf** (construit à cet assemblage) reçoit `restore(état relu, maintenant)` ; un pilote déjà présent n'est **pas** restauré (la mémoire du processus fait foi). Un refus de `restore` (contenu persisté mal formé) n'échoue pas l'assemblage : trace `warn` à message fixe, avis (`notices`) « delegation state ignored », le pilote reste vide.
+    (f) **Store décoré** : `ExtrasSessionStore<SeaSessionStore, SharedExtras>` (../lymaille/driver/store.sdd) dans tous les cas : `SharedExtras::new(pilote)` sous délégation, `SharedExtras::none()` sinon. Le `TurnRunner` sauvegarde donc watchers, minuteurs et handles de runs à **chaque** `save`.
+    (g) **Tour automatique** (`DEC-5` (e)) : `pub(crate) async fn assemble_auto_session(deps, caller, kind, agent_id, session, lease) -> Result<AssembledSession, LymailleError>` — `assemble_with` avec un jeton `None` et l'origine « automatique » ; `assemble_session` (signature **inchangée**, les 64 appelants ne bougent pas) est l'origine « humaine ». En origine automatique, un rôle MCP refusé par `Forbidden("forward auth needs an interactive session")` est **retiré** même s'il est requis : trace `tracing::warn!` à message fixe (la fonction pure `warn_role_dropped` de ../../workflow/subagent_step.rs, ou son équivalent ici — jamais de nom de rôle, de serveur, de sujet ni de tâche), avis (`notices`) sans nom ; un toolset qui en dépend échoue à l'assemblage du toolset par « unknown module » (omission avec avis, `failures()` — échec fermé, jamais fatal) ; tout autre refus suit la politique habituelle. Un rôle `forward` que l'hôte fournit lui-même (`forward_token`) se monte normalement.
+    (h) **Registre reconstruit à l'inactivité** (`DEC-8` (c)) : si le pilote existant a une `fingerprint` différente de celle de l'assemblage en cours **et** aucun run non terminé (`RunRegistry::records()`), un nouveau pilote est construit et reçoit les watchers et minuteurs de l'ancien (`apply_to` sur une copie de l'état puis `restore` du nouveau) ; `delegation.replace` l'installe (l'épinglage est conservé). Sinon l'ancien pilote reste (un avis « sub-agent list unchanged until the runs end » si les empreintes diffèrent). Un `records()` illisible vaut « run en cours » (jamais de reconstruction à l'aveugle).
 
 Must not:
   Monter un client MCP pour une session `Config` ; accorder un module que `check_grants` refuse ; utiliser un brouillon comme version active ;
@@ -170,6 +179,15 @@ Tasks:
     `toolset_context_roles` ou à `role_references()`. Test d'abord : un contexte à deux rôles rend les deux couples, y compris après un
     aller-retour JSON. Après M0a.
     Validé le 2026-12-02 (validator PASS : fmt OK ; test --all-features 2147/0 ; clippy --all-features --all-targets, clippy lymaille seule et vanyline (test 2097/0 + clippy --all-targets) à zéro warning ; mutations `take(1)` sur `toolset_context_roles` (2 rouges) et `Vec::new()` sur `context_roles` (9 rouges) détectées ; comportement identique à l'ancienne lecture JSON (même tri, aucun filtrage possible)).
+  [ ] Champ `delegation` et littéraux (lot 9, run G-a, case G1) : `AssembleDeps::delegation` (voir le `Must` (a)) et, dans les tests de ./assemble.rs (neuf littéraux), `#[cfg(feature = "workflow")] delegation: None,` ; les cases « littéraux » de ../chat/bridge.sdd, ../http/routes.sdd, ../http/sse.sdd et ./manager.sdd sont du **même run** et du même commit (la compilation l'exige). Test d'abord : toute la suite de `lymaille` reste verte sans modification d'assertion ; un test vérifie que `AssembleDeps::new` pose `delegation: None`. Après ../driver/sessions.sdd (case « Table des pilotes », même run, qui crée le type).
+  [ ] Pilote de session à l'assemblage (lot 9, run G-a, case G2) : `Must` (b), pilote construit une fois, retrouvé ensuite, sous-agents déclarés par `delegable_subagents`, `fingerprint` ; tests d'abord (`Scenario` « le pilote est créé une fois par session », « une session `Config` n'a pas de pilote », « les sous-agents déclarés sont ceux que la définition autorise »), puis ./assemble.rs. Après ../driver/sessions.sdd.
+  [ ] Modules `delegate` et `todo` (lot 9, run G-b, case G3) : `Must` (c) ; tests d'abord (`Scenario` « une session Work expose delegate et todo », « un sous-agent et une session Config n'exposent pas delegate », « un rôle nommé delegate ou todo est refusé »), puis ./assemble.rs. Après G2.
+  [ ] Portée de tour, sources et boîte (lot 9, run G-b, case G4) : `Must` (d), `AssembledSession::end_turn`, `pump.set_sources`, `with_inbox` ; tests d'abord, puis ./assemble.rs ; le gestionnaire appelle `end_turn` (case H1 de ./manager.sdd). Après G3 et ../mcp_mount.sdd (run F-c).
+  [ ] Restauration du pilote neuf (lot 9, run G-c, case G5) : `Must` (e) ; tests d'abord (`Scenario` « seul un pilote neuf est restauré », « un état persisté mal formé est ignoré avec un avis »), puis ./assemble.rs. Après G2.
+  [ ] Tour automatique (lot 9, run G-c, case G6) : `Must` (g), `assemble_auto_session`, retrait d'un rôle `forward` sans jeton ; tests d'abord, puis ./assemble.rs. Après G2.
+  [ ] Store décoré (lot 9, run G-c, case G7) : `Must` (f) ; tests d'abord (`Scenario` « un tour sauvegarde les valeurs du pilote », « sans délégation le store n'ajoute rien »), puis ./assemble.rs. Après ../driver/store.sdd (case `SharedExtras`, même run).
+  [ ] Reconstruction du registre (lot 9, run G-d, case G8) : `Must` (h) ; tests d'abord (empreinte changée sans run → reconstruit, valeurs transférées ; avec un run en cours → conservé avec avis ; registre illisible → conservé), puis ./assemble.rs. Après G2 et G5.
+  [ ] Retrait des allows provisoires (lot 9, run G-d, case G9) : les `#[allow(dead_code)]` et `#[allow(unused_imports)]` de `../driver/{limits,guard,pump,delegation,store,launcher,mod}.rs` et de ../../workflow/subagent_step.rs qui citent cette spec comme consommateur disparaissent ; ceux dont le consommateur est ./manager.sdd (`tick`, `AutoTurnGuard`, épinglage) restent jusqu'à la case « boucle d'avance » de ./manager.sdd. Test : `cargo clippy -D warnings` vert sur `complet`, `vanyline`, `defaut`, `socle` et chaque feature seule (`cargo hack`).
 
 Done when:
   Les `Scenario` sont verts sous `lymaille` ; la spec est relue et approuvée avant ./assemble.rs.
@@ -337,3 +355,88 @@ Scenario: une session au seuil de contexte compacte et continue
   Given un profil au budget de contexte réduit, et un fournisseur scripté qui rend un résumé à la demande de compaction puis une réponse
   When un tour dépasse le seuil
   Then la compaction a lieu par le fournisseur de la session (la requête de résumé porte la transcription), l'historique repart du résumé, et le tour est `Valid` au lieu d'échouer
+
+Scenario: sans délégation, rien ne change (2026-12-07)
+  Given des `AssembleDeps` dont `delegation` est `None` et une session `Work`
+  When `assemble_session` est appelée puis un tour est joué
+  Then les capacités ne contiennent ni `delegate` ni `todo`, l'état sauvegardé est celui de l'avant-lot, et la suite existante passe sans modification
+
+Scenario: le pilote est créé une fois par session (2026-12-07)
+  Given `delegation: Some(table)` et une session `Work` dont l'agent déclare un sous-agent
+  When `assemble_session` est appelée deux fois pour la même session
+  Then la table ne porte qu'un pilote et les deux assemblages en partagent l'`Arc` ; une autre session reçoit un autre pilote
+
+Scenario: une session Config n'a pas de pilote (2026-12-07)
+  Given `delegation: Some(table)` et une session `Config`
+  When `assemble_session` est appelée
+  Then la table est vide, aucun module `delegate` ni `todo` n'est accordé et aucun client MCP n'est monté
+
+Scenario: les sous-agents déclarés sont ceux que la définition autorise (2026-12-07)
+  Given un agent principal qui déclare `reviewer` (présent, avec un schéma de sortie) et `ghost` (absent du catalogue)
+  When le pilote est construit
+  Then `reviewer` est déclaré, `ghost` ne l'est pas, un avis sans nom est rendu, et l'`empreinte` change si le schéma de `reviewer` change
+
+Scenario: une session Work expose delegate et todo (2026-12-07)
+  Given `delegation: Some(table)`, une session `Work` à agent principal
+  When un script de la session appelle une fonction de `delegate` et de `todo`
+  Then les deux modules répondent (nom de module connu du moteur) ; pour un sous-agent assemblé par ../../workflow/subagent_step.rs, `delegate` n'existe pas (échec « unknown module »)
+
+Scenario: un rôle nommé delegate ou todo est refusé (2026-12-07)
+  Given un rôle MCP `delegate`, puis un rôle `todo`, liés à un serveur valide
+  When l'assemblage est appelé
+  Then `Config("mcp role name collides with a module: …")` pour chacun, avant tout montage
+
+Scenario: la portée de tour est posée puis effacée (2026-12-07)
+  Given une session assemblée avec un jeton `t1`
+  When la portée du pilote est lue juste après l'assemblage puis après `end_turn`
+  Then elle porte le contexte résolu et un clone du jeton, puis elle est vide ; un lancement de run après `end_turn` échoue (`Err(Launch)`, ../driver/launcher.sdd)
+
+Scenario: les sources de la pompe suivent les rôles du tour (2026-12-07)
+  Given un tour qui monte deux rôles `static`, puis un tour suivant qui n'en monte qu'un
+  When la pompe est interrogée après chaque assemblage
+  Then elle compte deux sources, puis une ; la notification d'un connecteur du premier tour n'est plus lue après le second
+
+Scenario: la boîte du pilote atteint le tour (2026-12-07)
+  Given un watcher dont la notification fixe « le déploiement est fini » a été versée dans la boîte du pilote
+  When le tour suivant est joué avec un fournisseur scripté qui enregistre sa requête
+  Then la requête contient ce texte fixe ; elle ne contient aucun contenu de l'événement déclencheur
+
+Scenario: seul un pilote neuf est restauré (2026-12-07)
+  Given un état persisté qui porte un watcher `w1`, puis, le pilote étant en mémoire, un second état qui porte `w2`
+  When l'assemblage est appelé pour chacun
+  Then le premier assemblage donne un pilote qui porte `w1` ; le second n'ajoute ni ne remplace rien (le pilote reste à `w1`)
+
+Scenario: un état persisté mal formé est ignoré avec un avis (2026-12-07)
+  Given un état dont un watcher ne se compile pas
+  When l'assemblage est appelé
+  Then il réussit, le pilote ne porte aucun watcher, minuteur ni run, l'avis « delegation state ignored » est rendu et la trace `warn` est à message fixe (fonction pure testée à part, `CON-6`)
+
+Scenario: un tour automatique retire un rôle forward sans jeton (2026-12-07)
+  Given un rôle **requis** `sandbox` en auth `forward`, sans jeton fourni par l'hôte, et un toolset qui en dépend
+  When `assemble_auto_session` est appelée, puis `assemble_session` sans jeton
+  Then le premier réussit sans le rôle, avec un avis sans nom et le toolset omis (« unknown module ») ; le second échoue `Forbidden("forward auth needs an interactive session")` comme avant
+
+Scenario: un tour automatique monte un rôle forward que l'hôte fournit (2026-12-07)
+  Given le même rôle et un hôte dont `forward_token` rend `Some(jeton)`
+  When `assemble_auto_session` est appelée
+  Then le rôle est monté, son jeton n'atteint que ce serveur, et aucune trace ne le nomme
+
+Scenario: un tour sauvegarde les valeurs du pilote (2026-12-07)
+  Given une session dont le pilote porte un minuteur armé pendant le tour
+  When le tour se termine (`save` du `TurnRunner`) puis l'état est relu depuis le store
+  Then l'état relu porte ce minuteur ; sans délégation, il n'en porte aucun
+
+Scenario: une définition d'agent modifiée reconstruit le registre à l'inactivité (2026-12-07)
+  Given un pilote en mémoire portant un watcher, puis la définition de l'agent change (un sous-agent de plus) et aucun run n'est en cours
+  When l'assemblage suivant est appelé
+  Then le pilote de la table est un nouveau (`Arc` différent), il porte le même watcher, déclare le sous-agent ajouté, et l'épinglage de la session n'a pas bougé
+
+Scenario: un run en cours retarde la reconstruction (2026-12-07)
+  Given le même changement de définition et un run de sous-agent non terminé dans le registre
+  When l'assemblage suivant est appelé
+  Then le pilote est le même (`Arc` identique), l'avis « sub-agent list unchanged until the runs end » est rendu ; une fois le run terminé, l'assemblage suivant reconstruit
+
+Scenario: aucun allow provisoire ne cite l'assemblage (2026-12-07)
+  Given le dépôt après la case G9
+  When `grep` cherche, dans `src/lymaille/driver/*.rs` et `src/workflow/subagent_step.rs`, un `#[allow(…)]` dont le commentaire cite `assemble.sdd`
+  Then aucun résultat ; clippy `-D warnings` est vert sur les quatre profils

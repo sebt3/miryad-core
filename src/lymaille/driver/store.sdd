@@ -14,6 +14,7 @@ References:
 Exposes:
   `StateExtras` — `pub(crate) trait` (`Send + Sync`) : `fn apply_to(&self, state: &mut SessionState)`.
   `ExtrasSessionStore<S, E>` — `pub(crate) struct`, `Clone` quand `S` l'est : `ExtrasSessionStore::new(inner: S, extras: Arc<E>) -> Self` ; `S: SessionStore`, `E: StateExtras`. Implémente `lymaille::SessionStore`.
+  **Amendement du 2026-12-07 (lot 9, run G-c, DSD `DEC-7`, `DEC-8`)** : `SharedExtras` — `pub(crate) struct`, `Clone`, `Debug` manuel (présent ou non seulement) : `SharedExtras::new(extras: Arc<dyn StateExtras>) -> Self`, `SharedExtras::none() -> Self` ; `impl StateExtras for SharedExtras` : `apply_to` délègue à l'`Arc`, ou **ne fait rien** pour `none()`. L'assemblage (../interactive/assemble.sdd) emploie `ExtrasSessionStore<SeaSessionStore, SharedExtras>` dans tous les cas, avec ou sans délégation : le type du `TurnRunner` ne dépend plus de la présence du pilote.
   `impl<L: SubagentLauncher> StateExtras for DelegationDriver<L>` : `apply_to` pose `values()` dans `state`.
 
 Accepts:
@@ -36,6 +37,7 @@ Depends on:
 Tasks:
   [x] Tests d'abord (un store décoré factice qui consigne les états reçus, un `StateExtras` factice), puis ./store.rs ; l'implémentation de `StateExtras` pour le pilote est portée par ce fichier (écrite ici, testée avec un vrai pilote à lanceur factice) ; elle dépend de la case « `values()` sur un registre illisible » de ./delegation.sdd (même lot).
     Validé 2026-12-06 (synthèse validator PASS, aucun écart bloquant : sept `Scenario` verts ; `save` sur une copie, l'état de l'appelant n'est jamais modifié, watchers et minuteurs toujours écrits, handles seulement si lisibles (`Some`), `load` délègue, erreur du store décoré rendue telle quelle ; `impl StateExtras for DelegationDriver<L>` portée par ce fichier ; 42 tests `lymaille::driver`, clippy `-D warnings` rc 0 sur `complet`, `vanyline`, `lymaille`, `defaut`, `socle`, `cargo doc`, `specdd lint`. Non bloquant consigné : la branche `None` de l'impl du vrai pilote n'est pas couverte de bout en bout (le scénario la prouve avec un `StateExtras` factice, `handles_of` est testée à part) ; les `#[allow(dead_code)]` provisoires citent `assemble.sdd`.)
+  [ ] `SharedExtras` (lot 9, run G-c) : tests d'abord (`none()` laisse l'état intact ; `new` délègue ; `Debug` sans contenu), puis ./store.rs.
 
 Done when:
   Les `Scenario` sont verts sous `lymaille` ; la spec est relue et approuvée avant ./store.rs.
@@ -74,3 +76,13 @@ Scenario: un vrai pilote pose ses trois collections
   Given un `DelegationDriver` à lanceur factice portant un watcher, un minuteur et un run, et un décorateur sur un store factice
   When `save` est appelée
   Then l'état reçu porte `driver.values()` dans ses trois champs
+
+Scenario: SharedExtras::none ne touche à rien (2026-12-07)
+  Given un état portant un watcher, un minuteur et un run, et `SharedExtras::none()`
+  When `apply_to` est appelée
+  Then l'état est identique
+
+Scenario: SharedExtras délègue aux extras fournis (2026-12-07)
+  Given `SharedExtras::new` sur des extras factices qui posent un watcher
+  When `apply_to` est appelée sur un état vide
+  Then l'état porte ce watcher ; le `Debug` indique « présent » et ne montre aucun contenu

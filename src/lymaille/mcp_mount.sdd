@@ -39,6 +39,11 @@ Must:
     constructeur de l'appelant garde la propriété.
   Le `Grant` de l'hôte n'est ni persisté ni tracé : l'URL est consommée à la construction du connecteur, le jeton n'est jamais lu ici.
   Compiler sous `#[cfg(feature = "lymaille")]`.
+  **Amendement du 2026-12-07 (lot 9, DSD `FR-10`, `DEC-6`, `DEC-8` (d))** — la source de notifications d'un rôle monté :
+    `pub(crate) struct MountedRole { pub(crate) module: rhai::Module, pub(crate) source: Arc<dyn NotificationSource> }` et `pub(crate) async fn mount_role_watched(deps, caller, context, role, bound_server, interactive_token, taken, env) -> Result<MountedRole, LymailleError>` : **mêmes paramètres, mêmes règles, mêmes erreurs** que `mount_role` (garde de collision, résolution, auth, `mcp_module`), qui rend en plus un `NotificationSource` sur le **même** connecteur que celui du module (jamais un second client). `mount_role` devient `mount_role_watched(…).map(|mounted| mounted.module)` : aucun appelant existant ne change.
+    `DynMcpConnector` gagne `fn try_next_notification(&self) -> Option<McpNotification>` (délègue à `McpConnector::try_next_notification` de `lymaille` 0.6.0, **synchrone, sans attente**) et `ConnectorSource(Arc<dyn DynMcpConnector>)` — `pub(crate)`, `impl NotificationSource` (../lymaille/driver/pump.sdd) — la lit. La source ne porte ni le jeton, ni l'URL, ni le sujet ; son `Debug` n'en montre rien.
+    **Ouverture** : quand `mount_role_watched` rend `Ok`, le connecteur est **déjà ouvert** (la liste d'outils a été lue par `mcp_module`) : une notification émise ensuite par le serveur est reçue sans autre appel. Aucune connexion n'est ouverte pour un rôle refusé (inchangé).
+    Un rôle `forward` n'est monté que si `interactive_token` ou le jeton fourni par l'hôte existe (inchangé) : l'appelant d'un tour sans humain (`DEC-5` (e)) obtient donc le refus habituel pour ces rôles et décide de la politique (../interactive/assemble.sdd).
 
 Must not:
   Décider la politique d'un rôle refusé (fatal ou avis) ; mettre en cache le droit, l'URL ou le jeton ; distinguer « absent » et « non autorisé » ;
@@ -69,6 +74,10 @@ Tasks:
     production ; batterie 17+17 + fmt + `cargo tree` — un échec unique intermittent `auth::tests::callback_success_sets_session_then_purges_pending`
     sur `swagger-ui,db`, rejoué 5/5 vert (course de frontière de seconde dans le test, src/auth non touché par le lot — voir le `[?]` de la tâche L0 de
     /miryad-core.sdd).)
+  [ ] `MountedRole` et `mount_role_watched` (lot 9, run F-c, case F5) : tests d'abord (le module et la source partagent le connecteur : un seul `create` de l'espion ; les erreurs et la garde de collision sont celles de `mount_role`, jamais d'hôte consulté en cas de collision), puis ./mcp_mount.rs ; `mount_role` y est réécrit sans changement de comportement (les huit `Scenario` existants restent verts sans modification).
+  [ ] Source de notifications du connecteur (lot 9, run F-c, case F6) : `DynMcpConnector::try_next_notification`, `ConnectorSource`, `impl NotificationSource` ; tests d'abord (espion à file de notifications), puis ./mcp_mount.rs. Après F5.
+  [ ] Pompe remplaçable (lot 9, run F-c, case F7) : `McpPump::set_sources` — case de ./../lymaille/driver/pump.sdd (`Owns` de ce fichier-là) réalisée dans le même run ; tests d'abord, puis ./../lymaille/driver/pump.rs. Indépendante de F5 et F6.
+  [ ] Ouverture prouvée et clôture de la livraison (lot 9, run F-c, case F8) : test d'abord (« un connecteur monté est ouvert et reçoit une notification sans autre appel »), puis ./mcp_mount.rs seulement si la lecture de la liste d'outils n'est pas déjà faite par `mcp_module` ; coche la case « livraison des connecteurs » de ./../lymaille/driver/pump.sdd. Après F5, F6 et F7.
 
 Done when:
   Les `Scenario` sont verts sous `lymaille` ; les `Scenario` existants de ./interactive/assemble.sdd restent verts sans modification ; la spec est
@@ -114,3 +123,23 @@ Scenario: un rôle qui porte le nom d'un module déjà accordé est refusé
   Given un rôle `resources` (puis un rôle `todo`) lié à un serveur valide, et `taken` qui contient ces noms
   When `mount_role` est appelé
   Then `Config("mcp role name collides with a module: …")`, l'hôte n'est jamais consulté et aucun connecteur n'est créé
+
+Scenario: la source de notifications partage le connecteur du module (2026-12-07)
+  Given un rôle `sandbox` lié à un serveur valide, un espion qui porte une notification `notifications/resources/updated`
+  When `mount_role_watched` est appelé
+  Then l'espion n'a été créé qu'**une** fois, `module` est le module accordé et `source.try_next()` rend la notification puis `None` ; sans appel intermédiaire d'outil
+
+Scenario: mount_role_watched refuse comme mount_role (2026-12-07)
+  Given un rôle refusé par l'hôte, puis un rôle qui porte le nom d'un module déjà accordé
+  When `mount_role_watched` est appelé
+  Then `Forbidden("mcp server unavailable")` aucun connecteur créé ; puis `Config("mcp role name collides with a module: …")` sans consulter l'hôte
+
+Scenario: un connecteur monté est déjà ouvert (2026-12-07)
+  Given un espion qui compte ses listages d'outils
+  When `mount_role_watched` rend `Ok`
+  Then l'espion a listé ses outils au moins une fois et une notification émise ensuite par le serveur factice est lue par `source.try_next()` sans autre appel
+
+Scenario: la source ne révèle rien dans son Debug (2026-12-07)
+  Given une source construite sur un rôle servi par l'hôte pour le sujet `alice` et un jeton `s3cr3t-token`
+  When elle est formatée par `{:?}`
+  Then ni `alice`, ni `s3cr3t-token`, ni l'URL du serveur n'y figurent

@@ -12,7 +12,7 @@ References:
   ../mod.sdd — amendé : `pub mod driver;` et le ré-export plat de `DelegationLimits`
 
 Exposes:
-  `DelegationLimits` (ré-exporté à plat : l'hôte règle les bornes) ; `AutoTurn`, `AutoTurnGuard`, `McpPump`, `NotificationSource`, `DelegationDriver`, `DriverDeps`, `DriverReport`, `DriverValues`, `ExtrasSessionStore`, `StateExtras` en `pub(crate)` seulement ; `SessionSubagentLauncher`, `LauncherScope`, `TurnScope` en `pub(crate)`, sous `workflow` et `lymaille`.
+  `DelegationLimits` (ré-exporté à plat : l'hôte règle les bornes) ; `AutoTurn`, `AutoTurnGuard`, `McpPump`, `NotificationSource`, `DelegationDriver`, `DriverDeps`, `DriverReport`, `DriverValues`, `ExtrasSessionStore`, `StateExtras` en `pub(crate)` seulement ; `SessionSubagentLauncher`, `LauncherScope`, `TurnScope` en `pub(crate)`, sous `workflow` et `lymaille` ; `DelegationSessions`, `SessionDelegation`, `PinOutcome` (amendement du 2026-12-07, lot 9, ./sessions.sdd) en `pub(crate)` sous les mêmes features, et `DelegationSessions` en `pub` ré-exporté à plat (le champ `AssembleDeps::delegation` est public : l'hôte la construit) — `new(limits, step)`, `SubagentStep` public.
 
 Must:
   Déclarer `mod limits; mod guard; mod pump; mod delegation; mod store;` (privés) et, sous `#[cfg(all(feature = "workflow", feature = "lymaille"))]`, `mod launcher;` ; ré-exporter `pub use limits::DelegationLimits;` et, en `pub(crate) use`, le reste de l'`Exposes`. Documenter dans le bloc `//!` : le rôle du module, que la façade de `lymaille` n'est pas utilisée et pourquoi (renvoi à `DEC-7`), `replicas = 1` (le limiteur est local au processus, `DEC-3`).
@@ -22,11 +22,12 @@ Must not:
   Monter une route `axum`, ouvrir un état global (`static`, `OnceLock`) ni lancer une tâche : tout objet qui vit est tenu par l'appelant (./../interactive/manager.sdd).
 
 Depends on:
-  ./limits.rs, ./guard.rs, ./pump.rs, ./delegation.rs, ./store.rs, ./launcher.rs
+  ./limits.rs, ./guard.rs, ./pump.rs, ./delegation.rs, ./store.rs, ./launcher.rs, ./sessions.rs
 
 Tasks:
   [x] Déclarations et ré-exports, test de chemins plats (compilation seule : `crate::lymaille::DelegationLimits` résout, les types `pub(crate)` se nomment par `crate::lymaille::driver::…`), rouge d'abord. En dernier du lot (après les six enfants) ; ../mod.rs reçoit `pub mod driver;` et le ré-export à plat par la tâche d'amendement de ../mod.sdd.
     Validé 2026-12-06 (synthèse validator PASS, aucun écart bloquant ; fmt ; `workflow::` ENTIÈRE sans blocage (309 + 2 ignorés sur `complet`, 292 + 2 sur `vanyline`), `lymaille::driver` 50 passés, `lymaille::` seule 602 passés, clippy `-D warnings` rc 0 sur `complet`, `vanyline`, `workflow,lymaille`, `lymaille`, `defaut`, `socle` ; `cargo doc` ; `specdd lint` 0 erreur ; aucun nouveau subscriber `tracing` dans les tests). `mod launcher;` sous `cfg(all(workflow, lymaille))`, `pub use limits::DelegationLimits;`, le reste en `pub(crate) use` avec `#[allow(unused_imports)]` provisoires (consommateur : le lot d'intégration) ; tests `les_chemins_plats_resolvent` et `le_lanceur_se_nomme_sous_workflow_et_lymaille` ; sous `lymaille` seul le lanceur n'existe pas.)
+  [ ] Amendement du 2026-12-07 (lot 9, run G-a) : `mod sessions;` sous `cfg(all(feature = "workflow", feature = "lymaille"))`, ré-exports de l'`Exposes` ci-dessus ; le test de chemins plats nomme `crate::lymaille::DelegationSessions` et `crate::lymaille::driver::{SessionDelegation, PinOutcome}`. Avec la case « table des pilotes » de ./sessions.sdd (même run) ; test d'abord (compilation), puis ./mod.rs.
 
 Done when:
   Le test de chemins plats est vert sous `lymaille` et sous `workflow,lymaille` ; la spec est relue et approuvée avant ./mod.rs.

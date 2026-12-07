@@ -48,6 +48,7 @@ Must:
   La table des événements vus est élaguée (> `dedupe_window`) opportunément (au plus une fois par heure).
   Compiler sous `#[cfg(all(feature = "lymaille", feature = "matrix"))]`.
   Libellé d'absence de contexte (arbitré par Sébastien le 2026-11-16, cité au contrat comme les deux textes R13) : « Aucun contexte pour cette salle : utilisez `!new <contexte>`. » (constante `NO_CONTEXT`) ; rendu quand aucun contexte n'est résolvable pour la salle, y compris par `!new` sans argument, qui ne ferme alors pas la session.
+  **Amendement du 2026-12-07 (lot 9, DSD `miryad-core/delegation-sessions` `DEC-8`)** : le pont ne **relaie pas** les événements de délégation ni les tours lancés par un watcher : sa collecte ne lit que le `turn_ended` du tour qu'il a lancé (`continue` sur toute autre variante, `auto_turn_started`, `watcher_disarmed`, `run_interrupted` compris). Un tour automatique d'une session de salle répond dans le flux de la session, jamais en salle (limite consignée au CHANGELOG : la délégation interactive passe par REST+SSE, pas par Matrix). Un message de salle reçu pendant un tour automatique reçoit « Un tour est en cours. » comme pour un tour humain.
 
 Must not:
   Répondre à ses propres messages (`sender` = compte du bot, déjà filtré par `should_deliver`, redoublé ici) ; créer une session pour un mxid non lié ;
@@ -95,7 +96,9 @@ Tasks:
   [?] Le banc live (`tests/matrix_live.rs`, cluster media-test) pourra porter un test `#[ignore]` de bout en bout ; non exigé par ce lot. reporté (Sébastien, 2026-11-16)
 
   [x] Verrou du cinquième chemin de `!new` (arbitré le 2026-11-23, constat du validator, cycle I6) : session de la salle dont la colonne `context` est `NULL` **et** `RoomContextResolver` rendant `Some(<contexte>)` → `!new` sans argument ferme la session puis la **rouvre sur le contexte du résolveur** ; test nommé `new_sans_contexte_de_session_rouvre_sur_le_resolveur`, d'abord (comportement inchangé par le correctif I6 : il doit être vert d'emblée ; la preuve de non-vacuité est une mutation à jeter — par exemple l'ordre `close`/garde inversé ou le repli sur le résolveur retiré — qui le rend rouge). Aucun changement de production attendu ; si le test échoue, **STOP et question**. Fichier : ./bridge.rs (`mod tests` seul).
-    Validé 2026-12-05 (validator PASS : `new_sans_contexte_de_session_rouvre_sur_le_resolveur` (0120f33) vert sous complet/vanyline, assertions discriminantes — contexte du résolveur, ancienne session `NotFound` ; aucun changement de production).
+    Validé 2026-12-05 (validator PASS : `new_sans_contexte_de_session_rouvre_sur_le_resolveur` (0120f33) vert sous complet/vanyline, assertions discriminantes — contexte du résolveur, ancienne session `NotFound` ; aucun changement de production).  [ ] Littéraux `AssembleDeps` (lot 9, run G-a, DSD `DEC-1`) : dans les tests de ./bridge.rs, chaque littéral `AssembleDeps { … }` gagne `#[cfg(feature = "workflow")] delegation: None,` — mécanique, aucun comportement ne change ; même changement que la case « Champ `delegation` » de ../interactive/assemble.sdd (la compilation l'exige : le champ et tous les littéraux vont dans le même commit de run). Test d'abord : la suite existante de ce fichier reste verte, sans modification de ses assertions.
+  [ ] Le pont ignore la délégation (lot 9, run H-c, case H6) : test d'abord (`Scenario` ci-dessous), puis ./bridge.rs seulement si la collecte n'ignore pas déjà ces variantes — le code actuel fait `let … else { continue }`, la case attend d'être **verte d'emblée** et sert de verrou.
+
 Done when:
   Les `Scenario` sont verts sous `lymaille,matrix` ; la spec est relue et approuvée avant ./bridge.rs.
 
@@ -163,3 +166,13 @@ Scenario: le droit est relu à chaque message
   Given `alice` retirée du groupe admin entre deux messages
   When le second appelle un module réservé à l'admin
   Then l'appel est refusé
+
+Scenario: les événements de délégation ne troublent pas la collecte (2026-12-07)
+  Given un message de salle qui lance un tour et un hub qui publie, avant le `turn_ended`, `auto_turn_started`, `watcher_disarmed` et `run_interrupted`
+  When la collecte s'exécute
+  Then la réponse du tour est envoyée en salle une seule fois, aucun de ces trois événements n'y produit de message, et la collecte se termine au `turn_ended`
+
+Scenario: un message de salle pendant un tour automatique reçoit « Un tour est en cours. » (2026-12-07)
+  Given une session de salle dont un tour automatique est actif
+  When un message de salle arrive
+  Then « Un tour est en cours. » et aucun envoi de tour

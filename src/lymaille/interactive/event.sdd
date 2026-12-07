@@ -44,6 +44,11 @@ Must:
     `Store(<texte sans chemin hors de dir>)`. L'application l'appelle depuis son `build.rs`, un test ou un binaire d'outillage, et choisit où versionner le résultat. Les types dérivent `ts_rs::TS`
     sans `#[ts(export)]` (aucun fichier n'est écrit au `cargo test` de la crate).
   Compiler sous `#[cfg(feature = "lymaille")]`.
+  **Amendement du 2026-12-07 (lot 9, DSD `miryad-core/delegation-sessions` `FR-7`, `OI-5`)** : trois variantes de délégation, mêmes dérives, `ts-rs`, `snake_case` :
+    `RunInterrupted { run: String, session: String }` — miroir de `EventKind::RunInterrupted` de `lymaille` 0.6.0 (un run non terminé relu à la restauration, `agent-sessions/delegation#FR-14`) ; `run` et `session` sont des **identifiants** (jamais la tâche ni un résultat) ; produite par `From<&Event>`, elle ne tombe donc plus dans `Other` ;
+    `AutoTurnStarted { watchers: Vec<String> }` — **propre à miryad** : aucune conversion `From<&Event>` ne la produit, seul le gestionnaire la publie (`EventHub::publish_delegation`, ./hub.sdd) juste avant un tour lancé par des watchers (`DEC-5` (c)) ; identifiants des watchers demandeurs, jamais leur texte ;
+    `WatcherDisarmed { watcher: String }` — **propre à miryad** : le plafond horaire a désarmé ce watcher (`DEC-5` (d)), publié par le gestionnaire.
+    `RunEnded` existe déjà (miroir) et ne change pas. `lymaille` 0.6.0 n'émet aucun événement de démarrage de run ni de déclenchement de watcher : l'hôte n'en invente pas (DSD `OI-5`, écart assumé avec la lettre de `FR-7`). Ni la tâche confiée à un sous-agent, ni son résultat, ni le texte d'un watcher, ni le contenu d'une notification n'entrent dans un événement (`CON-4`). L'export TypeScript (`SessionEventKind.ts`) porte les trois variantes ; aucun fichier de plus dans la liste d'`export_typescript`.
 
 Must not:
   Reprendre dans un événement le texte d'un script, les arguments d'un appel MCP, un secret, le corps d'une mémoire ou un contenu de session autre que le texte du tour ; interpréter,
@@ -84,6 +89,8 @@ Tasks:
     Validé 2026-11-17 (implementer Haiku + validator Sonnet GO, batterie 17+17, fmt, `cargo tree`, `specdd lint` verts ; mutation « retrait de `SessionItem` » rouge) : `EXPECTED_EXPORTS` 37 → 41, aucun nouveau fichier de fermeture d'imports. Écart d'énoncé corrigé : `ListBody`, `CancelledBody` et `ActivationBody` étaient `pub(super)` et `SessionItem` privé (pas « déjà `pub(crate)` ») — passés `pub(crate)`, visibilité seule.
   [x] Issue #93 (arbitré le 2026-11-17) : les dix `export_one` de `Model` de ressource écrivent `<…>Model.ts` (liste de l'amendement du 2026-11-17) ; test d'abord (`EXPECTED_EXPORTS` porte les dix noms `…Model.ts`, et un test vérifie qu'aucun nom de la liste rendue n'est égal à un autre à la casse près — rouge avant le code), puis ./event.rs. Les tests de contrat de ./../definitions/*.rs qui lisent `<entité>.ts` lisent `<…>Model.ts` (un nom de fichier par test, assertions inchangées) ; leurs `Scenario` sont déjà alignés. `Can modify` : ./../definitions/{agent,private_agent,profile,provider,toolset,private_toolset,context_type,mcp_server,catalog_context,user_context}.rs, bloc `#[cfg(test)]` seul.
     Validé 2026-11-17 (implementer Haiku + validator Sonnet GO, batterie 17+17, fmt, `cargo tree`, `specdd lint` verts) : rouge initial réel (collisions `Provider`/`provider`, `Toolset`/`toolset`), mutations rouges (nom d'un `Model` rétabli en minuscules, `export_one` retiré). [?] cosmétique : les messages d'assert des dix tests de ./../definitions/*.rs citent encore l'ancien nom `agent.ts` (assertions inchangées par la spec).
+  [ ] Événements de délégation typés (lot 9, run F-a, DSD `FR-7`, `OI-5`) : variantes `RunInterrupted`, `AutoTurnStarted`, `WatcherDisarmed` et conversion de `RunInterrupted` dans `From<&Event>` (jusqu'ici `Other`) ; tests d'abord (conversion, verrou « pas un `Other` », sérialisation `type`, aller-retour serde, absence de tout champ de tâche ou de texte), puis ./event.rs. Les attentes de tests préexistants qui figeaient `Other { "RunInterrupted" }` suivent (seules modifications de tests préexistants).
+  [ ] Export TypeScript des variantes de délégation (lot 9, run F-a) : test d'abord (`SessionEventKind.ts` contient les trois variantes, `watchers` typé `Array<string>`, aucun fichier nouveau ; la liste `EXPECTED_EXPORTS` est inchangée), puis ./event.rs si une annotation `#[ts(...)]` manque. Après la case précédente.
 
 Done when:
   Les `Scenario` sont verts sous `lymaille` ; la spec est relue et approuvée avant ./event.rs.
@@ -143,3 +150,18 @@ Scenario: chaque déclaration exportée correspond à la sérialisation serde
   Given, pour chaque type de définition, une valeur construite par la crate (constructeurs de `lymaille`) et sérialisée en JSON
   When la déclaration exportée est lue et le JSON de la valeur comparé
   Then toutes les clés du JSON sont des propriétés de la déclaration avec le type attendu et aucune propriété obligatoire n'est en trop ; le JSON de la déclaration (valeur d'exemple) est accepté par la désérialisation de `lymaille` (test de contrat, issue #72)
+
+Scenario: un run interrompu est typé (2026-12-07)
+  Given un événement amont `RunInterrupted { run: "r1", session: "s1-r1" }`
+  When il est converti par `SessionEvent::from(&event)`
+  Then `kind` vaut `RunInterrupted { run: "r1", session: "s1-r1" }` et n'est jamais `Other` ; le JSON porte `"type":"run_interrupted"` et seulement les clés `run` et `session`
+
+Scenario: les variantes propres à miryad se sérialisent sous leur nom (2026-12-07)
+  Given `AutoTurnStarted { watchers: ["w1", "w2"] }` et `WatcherDisarmed { watcher: "w1" }`
+  When ils sont sérialisés en JSON puis désérialisés
+  Then `type` vaut `auto_turn_started` et `watcher_disarmed`, les valeurs reviennent égales, et aucune clé de texte (`text`, `message`, `task`) n'existe
+
+Scenario: l'export TypeScript couvre les variantes de délégation (2026-12-07)
+  Given un répertoire temporaire
+  When `export_typescript(dir)` est appelé
+  Then `SessionEventKind.ts` contient `run_interrupted`, `auto_turn_started` et `watcher_disarmed`, `watchers` y est un tableau de chaînes, et la liste rendue ne compte aucun fichier de plus qu'avant l'amendement

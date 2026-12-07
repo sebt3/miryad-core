@@ -69,6 +69,12 @@ Must:
   Une session non utilisée depuis `idle_ttl` est déchargée de la mémoire (pas de l'état persisté) ; la session suivante est restaurée à la demande.
   Chaque appel relit le principal en base ; un compte retiré entre deux appels fait échouer l'appel (`UnknownSubject` → `Forbidden`).
   Compiler sous `#[cfg(feature = "lymaille")]`.
+  **Amendement du 2026-12-07 (lot 9, DSD `miryad-core/delegation-sessions` `FR-6`, `FR-9`, `DEC-2`, `DEC-5`, `DEC-8`)** — délégation, épinglage et tours automatiques. Tout ce qui suit est **inerte** quand `deps.assemble.delegation` vaut `None` (comportement antérieur à l'identique) :
+    (a) **Épinglage** : à la fin de **chaque** tour (humain ou automatique, quelle qu'en soit l'issue), la tâche détachée appelle `AssembledSession::end_turn` (../interactive/assemble.sdd) puis rafraîchit l'épinglage : le pilote de la session est-il armé (`DelegationDriver::is_armed`) → `DelegationSessions::pin(id, maintenant)` (un refus de plafond ne fait **rien** de plus : la session reste déchargeable, `FR-4` la rattrape), sinon `unpin(id)`. `pub(crate) fn is_pinned(&self, id: &SessionId) -> bool` expose l'état.
+    (b) **Déchargement** : `sweep` exempte, en plus d'un tour actif, une session **épinglée** ; toute session qu'il décharge est `forget` de la table des pilotes (le pilote part, l'état persisté à la dernière sauvegarde demeure). `close` fait de même (`forget`, épinglage compris). Une session dont le compte a été retiré (`UnknownSubject`) rencontrée par la boucle d'avance est `forget`.
+    (c) **Boucle d'avance** : `SessionManager::new` lance, quand `delegation` est `Some` **et** qu'un runtime `tokio` est courant, **une seule** tâche par processus qui tient un `Weak` du gestionnaire, appelle `tick_once` toutes les `tick_interval` (5 s par défaut, `tokio::time::interval`, rattrapage `Skip`) et s'arrête quand le `Weak` ne se promeut plus ; son `JoinHandle` est interrompu quand le dernier clone du gestionnaire tombe. Sans runtime courant, aucune tâche (les tests pilotent `tick_once` à la main). `pub(crate) async fn tick_once(&self) -> usize` : (1) `maintenant` de l'horloge de `ManagerDeps` ; (2) `expire(maintenant)` : les sessions dont l'épinglage a expiré (`max_pin_duration`) sont désépinglées — leur pilote reste jusqu'au déchargement ; (3) pour chaque session épinglée : `DelegationDriver::tick(maintenant, TurnGate::is_active(id))` ; une erreur de `tick` → trace `warn` à message fixe, session suivante ; pour chaque watcher désarmé du rapport, `EventHub::publish_delegation(id, WatcherDisarmed { watcher })` ; pour un `auto_turn`, `send_auto` (ci-dessous) ; puis le pilote n'est plus armé → `unpin`. Rend le nombre de tours automatiques **démarrés**. Une session épinglée n'est jamais avancée deux fois en parallèle : `tick_once` est sérialisé par un verrou async du gestionnaire.
+    (d) **Tour automatique** : `pub(crate) async fn send_auto(&self, subject: &str, id: &SessionId, text: String, watchers: Vec<String>) -> Result<(), LymailleError>` — le chemin de `send` **sans jeton** (`token = None`) et sans client : mêmes permis (porte locale puis porte partagée), même cloisonnement (le `subject` de la **session**, le principal reconstruit : `UnknownSubject` → `Forbidden`, `CON-2`), même tâche détachée, mais l'assemblage est `assemble_auto_session` ; `EventHub::publish_delegation(id, AutoTurnStarted { watchers })` est publié **avant** le démarrage du tour ; `text` est le message fixe du watcher (jamais un contenu d'événement). Tour déjà actif (course avec un humain après le `turn_active` de la garde) → `Conflict("turn active")` : la demande est **abandonnée** avec une trace `warn` à message fixe (la source se redéclenchera) ; session fermée ou absente → `NotFound` et `forget`. Un tour automatique répond dans le flux de la session, nulle part ailleurs (le pont Matrix ne le relaie pas, ../chat/bridge.sdd).
+    `send` et `send_auto` partagent un même chemin interne (`start_turn`) : seule l'origine du jeton et l'assemblage diffèrent.
 
 Must not:
   Attendre la fin d'un tour dans `send` ; lier un tour à la vie d'un client HTTP ou Matrix ; persister ou journaliser `token` ; révéler l'existence
@@ -122,6 +128,11 @@ Tasks:
     reste, et vaut `subscribe_from(.., None)`. `Scenario` : « un abonné reprend après un curseur ». Tests d'abord, puis ./manager.rs. Après la tâche « journal » de ./hub.sdd.
   [x] Lot 6, case A7 (tour en échec d'assemblage visible, arbitré le 2026-12-03) : test d'abord (`Scenario` « un échec d'assemblage termine le tour en échec visible »), puis la publication dans ./manager.rs. Vérifier que le pont Matrix rend l'échec à l'utilisateur comme tout `TurnEnded` `Failed`.
     Validé le 2026-12-03 (validator PASS : sur échec d'assemble_session, warn! avec le détail puis TurnEnded { rang du runner (identique à lymaille 0.5.2 runtime/turn.rs:733-738), Failed, "session assembly failed" } émis sur le hub, permis libérés au retour de la tâche ; Scenario asserté (rang 1, texte exact, second envoi accepté, fournisseur jamais appelé) ; mutations publication retirée, détail dans la réponse, permis conservés toutes rouges ; pont Matrix : Failed rendu par format_error, la réponse n'est pas lue, aucune fuite (vérifié par lecture, accepté) ; course étroite sur le rang (état lu avant le permis) acceptée ; batterie complète verte.)
+  [ ] Littéraux `AssembleDeps` (lot 9, run G-a, DSD `DEC-1`) : dans les tests de ./manager.rs, chaque littéral `AssembleDeps { … }` gagne `#[cfg(feature = "workflow")] delegation: None,` — mécanique, aucun comportement ne change ; même changement que la case « Champ `delegation` » de ../interactive/assemble.sdd (la compilation l'exige : le champ et tous les littéraux vont dans le même commit de run). Test d'abord : la suite existante de ce fichier reste verte, sans modification de ses assertions.
+  [ ] Épinglage et déchargement (lot 9, run H-a, cases H1, H2, H5) : `Must` (a) et (b) — `end_turn` et rafraîchissement de l'épinglage en fin de tour, `is_pinned`, `sweep` qui exempte les épinglées et `forget` des déchargées, `close` qui `forget` ; tests d'abord (`Scenario` « une session armée est épinglée en fin de tour », « une session épinglée n'est pas déchargée par l'inactivité », « sans état armé, elle l'est », « le plafond refuse sans rien casser », « close libère le pilote »), puis ./manager.rs. Après ../driver/sessions.sdd (case « Épinglage », même run) et ./assemble.sdd (run G-d).
+  [ ] Boucle d'avance (lot 9, run H-b, case H3) : `Must` (c) — la tâche unique, `tick_once` (expiration, avance, `WatcherDisarmed`, désépinglage d'un pilote qui n'est plus armé) **sans** démarrer de tour (`send_auto` arrive à la case suivante : `auto_turn` est consommé et ignoré à cette case) ; tests d'abord (`Scenario` « la tâche s'arrête avec le dernier clone », « une expiration désépingle », « un watcher désarmé est publié », « tick_once avance les pilotes épinglés seulement »), puis ./manager.rs. Horloge de `tokio` en pause pour la tâche ; aucun `sleep` réel ; **aucun subscriber `tracing` de test** (`CON-6`). Après la case précédente.
+  [ ] Tour automatique (lot 9, run H-b, case H4) : `Must` (d) — `send_auto`, `start_turn` partagé, `AutoTurnStarted`, branchement de `auto_turn` dans `tick_once` ; tests d'abord (`Scenario` « un minuteur échu lance un tour sous le sujet de la session », « un tour actif diffère puis démarre », « le plafond horaire désarme avec événement », « une course avec un humain est abandonnée », « session fermée »), puis ./manager.rs. Retire les `#[allow(dead_code)]` de `../driver/{guard,delegation,limits}.rs` qui citent cette case. Après la case précédente.
+  [ ] Tour lancé par un watcher, de bout en bout (lot 9, run H-c, case H9) : test d'abord (`Scenario` « un watcher d'une session épinglée relance le tour de l'agent »), puis ./manager.rs seulement si le test révèle un trou. Après H3 et H4.
 
 Done when:
   Les `Scenario` sont verts sous `lymaille` ; la spec est relue et approuvée avant ./manager.rs.
@@ -246,3 +257,68 @@ Scenario: un échec d'assemblage termine le tour en échec visible
   Given une session ouverte dont l'agent a un prompt au gabarit invalide, et un abonné au hub de cette session
   When un message est envoyé
   Then l'abonné reçoit un `TurnEnded` d'issue `failed` et de réponse `session assembly failed`, sans détail d'erreur ; un message suivant peut être envoyé (le tour est libéré)
+
+Scenario: une session armée est épinglée en fin de tour (2026-12-07)
+  Given `delegation: Some(table)`, une session ouverte dont le pilote reçoit un minuteur d'échéance lointaine pendant le premier tour
+  When le tour se termine
+  Then `is_pinned(id)` est vrai ; après un second tour pendant lequel le minuteur est retiré, `is_pinned(id)` est faux
+
+Scenario: une session épinglée n'est pas déchargée par l'inactivité (2026-12-07)
+  Given une session épinglée et une session non armée, toutes deux inactives depuis plus de `idle_ttl`
+  When un accès déclenche `sweep`
+  Then la première reste chargée (pilote conservé), la seconde est déchargée et son pilote est `forget` ; un tour actif n'est jamais déchargé (inchangé)
+
+Scenario: le plafond d'épinglage refuse sans rien casser (2026-12-07)
+  Given des limites à 1 session épinglée et deux sessions armées `s1` puis `s2`
+  When leurs tours se terminent
+  Then `s1` est épinglée et `s2` ne l'est pas ; `s2` fonctionne normalement et se décharge à l'inactivité ; son état persisté porte son minuteur (`FR-4`)
+
+Scenario: close libère le pilote et l'épinglage (2026-12-07)
+  Given une session épinglée
+  When `close` est appelée
+  Then `is_pinned` est faux, la table ne porte plus son pilote, un `send` rend `NotFound`
+
+Scenario: la tâche d'avance s'arrête avec le dernier clone (2026-12-07)
+  Given un gestionnaire avec délégation créé sous un runtime `tokio` à horloge en pause et un clone
+  When le gestionnaire et son clone sont lâchés et le temps avance de `tick_interval`
+  Then la tâche est terminée (son `JoinHandle` est fini) ; sans délégation ou sans runtime courant, aucune tâche n'a jamais été lancée
+
+Scenario: tick_once n'avance que les pilotes épinglés (2026-12-07)
+  Given deux sessions portant chacune un minuteur échu, dont une seule est épinglée
+  When `tick_once` est appelée
+  Then seul le pilote épinglé a vu un tick (son minuteur est tiré, l'autre reste armé)
+
+Scenario: une expiration désépingle sans décharger (2026-12-07)
+  Given une session épinglée à `t0` et l'horloge à `t0 + 4 h`
+  When `tick_once` est appelée
+  Then `is_pinned` est faux et le pilote est toujours dans la table jusqu'au prochain déchargement
+
+Scenario: un watcher désarmé est publié (2026-12-07)
+  Given un watcher `LaunchTurn` dont le plafond horaire est atteint (60 tours dans l'heure) et un abonné
+  When `tick_once` est appelée
+  Then l'abonné reçoit `WatcherDisarmed { watcher }`, le watcher est retiré du pilote, aucun tour ne démarre
+
+Scenario: un minuteur échu lance un tour sous le sujet de la session (2026-12-07)
+  Given une session épinglée dont le minuteur est échu et un fournisseur scripté
+  When `tick_once` est appelée
+  Then elle rend 1 ; l'abonné reçoit `auto_turn_started` (watchers du rapport) puis `turn_started`, `turn_ended` ; le tour s'est assemblé par `assemble_auto_session` (jeton `None`) sous le **sujet de la session** ; le texte du tour est le message fixe du watcher
+
+Scenario: un tour actif diffère le tour automatique puis le démarre (2026-12-07)
+  Given une session épinglée dont un tour humain est actif et dont un watcher `LaunchTurn` vient de se déclencher
+  When `tick_once` est appelée pendant le tour, puis après sa fin
+  Then la première rend 0 et ne lance rien ; la seconde rend 1 ; deux déclenchements pendant le tour fusionnent en un seul tour
+
+Scenario: une course avec un humain abandonne la demande (2026-12-07)
+  Given `send_auto` appelée pendant qu'un tour est actif
+  When elle s'exécute
+  Then `Conflict("turn active")`, aucun `auto_turn_started` publié, aucun second tour, et la trace `warn` est à message fixe (fonction pure testée à part)
+
+Scenario: un compte retiré arrête l'automatisme (2026-12-07)
+  Given une session épinglée dont l'utilisateur a été supprimé et un minuteur échu
+  When `tick_once` est appelée
+  Then aucun tour ne démarre, la session est désépinglée et son pilote `forget`
+
+Scenario: un watcher d'une session épinglée relance le tour de l'agent (2026-12-07)
+  Given une session `Work` dont l'agent déclare un sous-agent, un watcher `LaunchTurn` armé au premier tour sur la fin d'un run, un fournisseur scripté
+  When le run se termine puis `tick_once` est appelée
+  Then un tour automatique se déroule avec le texte fixe du watcher, `auto_turn_started` précède `turn_started`, ni la tâche du run ni son résultat n'apparaissent dans le flux, et la session reste épinglée si un autre watcher est armé

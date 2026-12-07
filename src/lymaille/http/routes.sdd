@@ -36,6 +36,7 @@ Must:
     avec code `MRD-LYMAILLE-*` ; message à texte fixe, jamais le contenu d'un message, d'un jeton, d'un prompt ni d'une URL.
   **Amendement du 2026-11-13 (issue #72)** : les structs de corps de requête et de réponse que ./routes.rs possède (ouverture, message, historique, reprise, événements d'histoire) dérivent `ts_rs::TS` sans changer leur sérialisation (champs `u64` annotés `#[ts(type = "number")]`, dates `string`) ; ils sont exportés par `export_typescript` de ../interactive/event.sdd. Les types déjà exportés (`SessionEvent`…) ne sont pas dupliqués. Arbitré par Sébastien le 2026-11-16 : `CancelledBody`, `ListBody`/`SessionItem` et `ActivationBody` dérivent `TS` de la même façon (`SessionItem` sans `&'static str`, JSON inchangé) ; `CreateBody.agent` s'exporte `agent?: string` (`#[ts(optional)]`, serde inchangé) ; `mod routes` est `pub(crate)` dans ./mod.rs et les cinq structs de corps sont `pub(crate)` (visibilité seule, requise par `export_typescript` ; aucune exposition publique).
   Compiler sous `#[cfg(feature = "lymaille")]`.
+  **Amendement du 2026-12-07 (lot 9, DSD `miryad-core/delegation-sessions` `FR-6`, `AC-6`)** : chaque ligne de `GET /conversations` porte `armed: boolean` — vrai si la session est **épinglée dans ce processus** (`SessionManager::is_pinned`, ../interactive/manager.sdd) ; faux sans délégation, sans état armé, ou si le plafond a refusé l'épinglage. Aucune autre information sur l'état de délégation (ni watcher, ni minuteur, ni run) n'est exposée. `SessionItem.ts` porte `armed: boolean`.
 
 Must not:
   Attendre la fin d'un tour ; renvoyer le texte d'un message utilisateur dans une erreur ou une trace ; distinguer « absent » et « d'un autre » ;
@@ -102,6 +103,8 @@ Tasks:
     d'assistant qui porte l'appel. Test d'abord : un état dont les messages portent trois instants distincts rend trois `at` distincts dans l'ordre ;
     un état sans instant rend la création de session pour tous. Le doc-comment de la limite `DEC-30` est retiré de ./routes.rs. Après M0a.
     Validé le 2026-12-02 (validator, PASS : at = Message::at() avec repli sur la création de session, ToolCallSummary daté de son message d'assistant, doc-comment DEC-30 retiré ; 2 tests (instants distincts dans l'ordre, repli) ; mutations « at = création », « ToolCallSummary = message suivant » et « ToolCallSummary = création » toutes rouges ; fmt, test/clippy --all-features (2199 passés) et défaut (631 passés), clippy lymaille seul verts ; seul ./routes.rs touché).
+  [ ] Littéraux `AssembleDeps` (lot 9, run G-a, DSD `DEC-1`) : dans les tests de ./routes.rs, chaque littéral `AssembleDeps { … }` gagne `#[cfg(feature = "workflow")] delegation: None,` — mécanique, aucun comportement ne change ; même changement que la case « Champ `delegation` » de ../interactive/assemble.sdd (la compilation l'exige : le champ et tous les littéraux vont dans le même commit de run). Test d'abord : la suite existante de ce fichier reste verte, sans modification de ses assertions.
+  [ ] Indicateur `armed` (lot 9, run H-c, case H7) : tests d'abord (`Scenario` ci-dessous ; `EXPECTED_EXPORTS` de ../interactive/event.rs inchangé, le contenu de `SessionItem.ts` change), puis ./routes.rs. Après ../interactive/manager.sdd (`is_pinned`, run H-a).
 
 Done when:
   Les `Scenario` sont verts sous `lymaille` ; la spec est relue et approuvée avant ./routes.rs.
@@ -157,3 +160,8 @@ Scenario: les corps de la surface de session sont typés pour TypeScript
   Given les corps d'ouverture (`{ context, agent? }`), de message (`{ text }`) et les réponses de session, sérialisés en JSON
   When l'export de ../interactive/event.sdd est appelé et les déclarations lues
   Then chaque clé du JSON est une propriété de la déclaration du corps, sans changement de sérialisation (champs `u64` en `number`)
+
+Scenario: la liste dit si une session est épinglée (2026-12-07)
+  Given deux sessions de l'appelante, dont une épinglée dans ce processus
+  When `GET /conversations` est appelé
+  Then `armed` vaut `true` pour la première et `false` pour la seconde ; sans délégation, `armed` vaut `false` partout ; `SessionItem.ts` déclare `armed: boolean`

@@ -1,0 +1,105 @@
+Spec: sessions — la table des pilotes de délégation des sessions et leur épinglage
+
+Purpose:
+  Tenir, **par processus**, le pilote de délégation de chaque session interactive qui en a un (DSD `miryad-core/delegation-sessions`, `FR-6`, `DEC-2`, `DEC-7`, `DEC-8` (a)) : l'assemblage (`../interactive/assemble.sdd`) est refait à chaque tour et le gestionnaire (`../interactive/manager.sdd`) charge et décharge les sessions, alors que le pilote (./delegation.sdd) doit survivre entre les tours tant que la session est armée. Cette table est l'**unique** champ que le lot 9 ajoute à `AssembleDeps` (`DEC-1`). Elle tient aussi l'**épinglage** : une session armée (watcher, minuteur ou run en cours) est exemptée du déchargement `idle_ttl`, dans la limite de `DelegationLimits::max_pinned_sessions` sessions et de `max_pin_duration` par épinglage. Elle ne lance aucune tâche, ne lit aucune horloge et ne parle ni à la base ni au fournisseur : l'appelant lui donne l'instant. Fichier neuf, conception.
+
+Owns:
+  ./sessions.rs
+
+References:
+  /dsd/miryad-core/delegation-sessions.md — `FR-6`, `DEC-1`, `DEC-2`, `DEC-8`, `CON-3`, `AC-6`
+  ./delegation.sdd — @DelegationDriver ; ./launcher.sdd — @LauncherScope, @SessionSubagentLauncher ; ./pump.sdd — @McpPump ; ./limits.sdd — @DelegationLimits ; ./mod.sdd — enfant
+  ../../workflow/subagent_step.sdd — @SubagentStep ; ../interactive/assemble.sdd, ../interactive/manager.sdd — les consommateurs
+  `lymaille` 0.6.0 : `SessionId`, `Timestamp`
+
+Exposes:
+  `SessionDelegation` — `pub(crate) struct`, `Debug` manuel (jamais le sujet ni un contenu) : champs `pub(crate)` `driver: Arc<DelegationDriver<SessionSubagentLauncher>>`, `scope: LauncherScope`, `pump: McpPump` (un clone de celui du pilote : les clones partagent leurs sources), `subject: String`, `fingerprint: String` (empreinte des sous-agents déclarés au montage, `DEC-8` (c)).
+  `PinOutcome` — `pub(crate) enum`, `Debug`, `PartialEq`, `Eq`, `Clone`, `Copy` : `Pinned`, `AlreadyPinned`, `Refused`.
+  `DelegationSessions` — `pub struct`, `Clone` (l'état est partagé par un `Arc`), `Debug` manuel (nombres de pilotes et d'épinglés seulement) :
+    `DelegationSessions::new(limits: DelegationLimits, step: Arc<SubagentStep>) -> Result<Self, LymailleError>` (`limits` validées par `DelegationLimits::validate`) ;
+    `limits(&self) -> DelegationLimits` ; `step(&self) -> Arc<SubagentStep>` (ces trois-là `pub`, **toutes les autres méthodes `pub(crate)`** : elles portent `SessionDelegation`, `pub(crate)`) ;
+    `get(&self, id: &SessionId) -> Option<Arc<SessionDelegation>>` ;
+    `get_or_insert(&self, id: &SessionId, entry: Arc<SessionDelegation>) -> Arc<SessionDelegation>` — rend l'entrée **déjà présente** si elle existe (celle fournie est alors ignorée), sinon insère et rend la fournie ;
+    `replace(&self, id: &SessionId, entry: Arc<SessionDelegation>) -> Option<Arc<SessionDelegation>>` — remplace (reconstruction, `DEC-8` (c)), l'épinglage de la session est **conservé** ;
+    `forget(&self, id: &SessionId) -> bool` — retire le pilote **et** l'épinglage ;
+    `pin(&self, id: &SessionId, now: Timestamp) -> PinOutcome` ; `unpin(&self, id: &SessionId) -> bool` ; `is_pinned(&self, id: &SessionId) -> bool` ;
+    `expire(&self, now: Timestamp) -> Vec<SessionId>` ; `pinned(&self) -> Vec<(SessionId, Arc<SessionDelegation>)>` (ordre croissant de l'identifiant).
+
+Accepts:
+  `pin`/`expire` : l'instant courant fourni par l'appelant (jamais lu ici). `limits` : validées à `new`.
+
+Returns:
+  `pin` : `Pinned` (nouvel épinglage), `AlreadyPinned` (déjà épinglée : la date d'épinglage **n'est pas** renouvelée, les 4 h comptent depuis le premier), `Refused` (le plafond est atteint par d'autres sessions, ou la session n'a aucun pilote dans la table). `expire` : les sessions dont l'épinglage a atteint `max_pin_duration`, **déjà désépinglées** (leur pilote reste dans la table : le gestionnaire décide du déchargement).
+
+Raises:
+  `LymailleError::InvalidDefinition` (`MRD-LYMAILLE-004`) à `new` : `limits` invalides. Rien d'autre : un verrou interne empoisonné rend la valeur neutre (`None`, `false`, `Refused`, vide) avec une trace `tracing::warn!` à message fixe.
+
+Must:
+  Les clones de `DelegationSessions` partagent le même état. `get_or_insert` est atomique : deux assemblages concurrents de la même session obtiennent le même pilote.
+  `pin` ne dépasse jamais `max_pinned_sessions` épinglées en même temps ; une session déjà épinglée n'est jamais `Refused`.
+  `expire(now)` compare `now − épinglée_à` à `max_pin_duration` en arithmétique saturée (une horloge qui recule n'expire rien).
+  `forget` retire le pilote ; un pilote retiré n'est plus rendu par `get`, `pinned` ni compté dans le plafond.
+  Aucune trace ne porte un identifiant de session, un sujet ou un contenu de watcher.
+
+Must not:
+  Lancer une tâche, lire une horloge, ouvrir la base, appeler le fournisseur ou persister quoi que ce soit : la persistance est ./store.sdd. Décider du déchargement d'une session (c'est ../interactive/manager.sdd). Conserver un jeton.
+
+Depends on:
+  ./delegation.rs, ./launcher.rs, ./pump.rs, ./limits.rs, ../../workflow/subagent_step.rs, ../error.rs, `lymaille::{SessionId, Timestamp}`, @tracing.
+
+Tasks:
+  [ ] Table des pilotes (lot 9, run G-a) : `new`, `limits`, `step`, `get`, `get_or_insert`, `replace`, `forget` et `SessionDelegation` ; tests d'abord (un pilote à lanceur factice, comme les tests de ./store.sdd), puis ./sessions.rs. Les `#[allow(dead_code)]` provisoires citent cette spec et `../interactive/assemble.sdd` (consommateur).
+  [ ] Épinglage (lot 9, run H-a) : `pin`, `unpin`, `is_pinned`, `expire`, `pinned` et le plafond ; tests d'abord (instants construits par `Timestamp`), puis ./sessions.rs. Les allows provisoires de cette partie citent `../interactive/manager.sdd`.
+
+Done when:
+  Les `Scenario` sont verts sous `workflow` et `lymaille` ; la spec est relue et approuvée avant ./sessions.rs.
+
+Scenario: un assemblage concurrent rend le même pilote
+  Given une table et deux entrées distinctes `a` et `b` pour la session `s1`
+  When `get_or_insert(s1, a)` puis `get_or_insert(s1, b)` sont appelées
+  Then le second appel rend `a` (même `Arc`), la table ne porte qu'un pilote et `get(s1)` rend `a`
+
+Scenario: forget retire le pilote et l'épinglage
+  Given `s1` avec un pilote, épinglée
+  When `forget(s1)` est appelée
+  Then `true`, `get(s1)` rend `None`, `is_pinned(s1)` est faux et `pinned()` est vide ; un second `forget` rend `false`
+
+Scenario: replace conserve l'épinglage
+  Given `s1` épinglée avec le pilote `a`
+  When `replace(s1, b)` est appelée
+  Then elle rend `Some(a)`, `get(s1)` rend `b` et `is_pinned(s1)` reste vrai
+
+Scenario: des limites invalides sont refusées
+  Given des limites dont `max_pinned_sessions` vaut 0
+  When `new` est appelée
+  Then `InvalidDefinition`
+
+Scenario: le plafond d'épinglage est tenu
+  Given des limites à 2 sessions épinglées et trois sessions `s1`, `s2`, `s3` portant un pilote
+  When `pin` est appelée pour chacune à `t0`, puis de nouveau pour `s1`
+  Then `Pinned`, `Pinned`, `Refused`, puis `AlreadyPinned` ; `pinned()` rend `s1` et `s2`
+
+Scenario: épingler une session sans pilote est refusé
+  Given une table vide
+  When `pin(s9, t0)` est appelée
+  Then `Refused` et `is_pinned(s9)` est faux
+
+Scenario: la durée d'épinglage est comptée depuis le premier épinglage
+  Given `s1` épinglée à `t0`, des limites à 4 h
+  When `pin(s1, t0 + 3 h)` est appelée, puis `expire(t0 + 3 h 59 min)`, puis `expire(t0 + 4 h)`
+  Then `AlreadyPinned`, un vecteur vide, puis `[s1]` ; `is_pinned(s1)` est faux ensuite et `get(s1)` rend encore le pilote
+
+Scenario: une horloge qui recule n'expire rien
+  Given `s1` épinglée à `t0`
+  When `expire(t0 − 1 h)` est appelée
+  Then un vecteur vide et `s1` reste épinglée
+
+Scenario: libérer une place permet un nouvel épinglage
+  Given le plafond atteint par `s1` et `s2`, et `s3` refusée
+  When `unpin(s1)` est appelée puis `pin(s3, t1)`
+  Then `unpin` rend `true` et `pin` rend `Pinned`
+
+Scenario: les Debug ne révèlent rien
+  Given une table portant une session de sujet `alice`
+  When elle et son entrée sont formatées par `{:?}`
+  Then `alice` n'y figure pas et le nombre de pilotes y figure

@@ -29,6 +29,7 @@ Must:
   Une erreur de sérialisation d'un événement → l'événement est remplacé par `event: error` `data: {"code":"MRD-LYMAILLE-…"}`, le flux continue.
   Aucune donnée n'est ajoutée aux événements : ni secret, ni jeton, ni prompt.
   Compiler sous `#[cfg(feature = "lymaille")]`.
+  **Amendement du 2026-12-07 (lot 9, DSD `FR-7`, `AC-7`)** : les événements de délégation (`run_interrupted`, `auto_turn_started`, `watcher_disarmed`, ainsi que `run_ended` déjà existant) sortent sous leur nom de variante en `snake_case` et leur JSON typé de ../interactive/event.sdd, **sans** interprétation ; le flux reste ouvert **entre** les tours, donc un tour lancé par un watcher (`auto_turn_started`, puis `turn_started`…`turn_ended`) y arrive sans qu'aucun message utilisateur ne l'ait précédé.
 
 Must not:
   Annuler un tour à la déconnexion ; garder la connexion de base de données ouverte pendant le flux (le flux ne touche pas la base) ; rejouer
@@ -63,6 +64,9 @@ Tasks:
     Validé 2026-11-16 (batterie COMPLÈTE verte `BATTERY_FAIL=0`, 17 combinaisons tests + clippy, fmt, `cargo tree` ; relecture `spec-dd` + batterie tenue par le primary). Avec journal : `id:` = curseur (jamais mélangé au compteur de connexion ; sans journal : compteur, comportement actuel) ; `Last-Event-ID` entier décimal → `subscribe_from(Some(n))`, le reste ignoré (jamais 400) ; `Lagged(m)` en tête après trou ; curseur au-delà du dernier → rien ne rejoue ; sans journal, `Last-Event-ID` sans effet. Sept Scenario verrouillés (reprise/trous/invalides/404).
     Tests d'abord (flux lu en mémoire, journal SQLite mémoire, horloge tokio en pause) : les `Scenario` de reprise ci-dessous ; puis ./sse.rs. Après ./../interactive/hub.sdd (tâche « journal ») et ./../interactive/manager.sdd (`subscribe_from`).
     Arbitré le 2026-11-14 : un client sans curseur (premier abonnement) reçoit le **flux en direct seul** (comportement actuel : il relit l'historique par la route d'historique puis s'abonne) ; seule la **reprise** déclarée (`Last-Event-ID`) rejoue le journal. Pas de paramètre `?since=`.
+  [ ] Événements de délégation sur le flux (lot 9, run F-b, `FR-7`) : test d'abord (un abonné reçoit `event: auto_turn_started` et `event: watcher_disarmed` avec leur `data:` typé, `event: run_interrupted` après un `emit` amont ; ni tâche ni texte de watcher dans les `data:`), puis ./sse.rs seulement si le nom d'événement n'est pas déjà dérivé de la sérialisation. Après ./../interactive/hub.sdd (case `publish_delegation`).
+  [ ] Tour automatique de bout en bout sur le flux (lot 9, run H-c) : test d'abord (voir le `Scenario` « un tour lancé par un watcher arrive sur le flux »), puis ./sse.rs si besoin. Après la case « boucle d'avance » de ../interactive/manager.sdd.
+  [ ] Littéraux `AssembleDeps` (lot 9, run G-a, DSD `DEC-1`) : dans les tests de ./sse.rs, chaque littéral `AssembleDeps { … }` gagne `#[cfg(feature = "workflow")] delegation: None,` — mécanique, aucun comportement ne change ; même changement que la case « Champ `delegation` » de ../interactive/assemble.sdd (la compilation l'exige : le champ et tous les littéraux vont dans le même commit de run). Test d'abord : la suite existante de ce fichier reste verte, sans modification de ses assertions.
 
 Done when:
   Les `Scenario` sont verts sous `lymaille` ; la spec est relue et approuvée avant ./sse.rs.
@@ -141,3 +145,13 @@ Scenario: la reprise d'une session d'un autre est un 404 (issue #81, lot 3)
   Given une session de `alice` et `Last-Event-ID: 3` envoyé par `bob`
   When `bob` ouvre le flux
   Then `404` sans en-tête `text/event-stream` et aucune lecture du journal n'a eu lieu
+
+Scenario: les événements de délégation sortent sous leur nom (2026-12-07)
+  Given une connexion ouverte sur une session et le hub qui publie `AutoTurnStarted { watchers: ["w1"] }`, `WatcherDisarmed { watcher: "w1" }` puis un `RunInterrupted` amont
+  When le flux est lu
+  Then les trois événements arrivent dans l'ordre sous `event: auto_turn_started`, `event: watcher_disarmed`, `event: run_interrupted`, avec un `data:` JSON dont `type` vaut le même nom ; aucun ne porte de texte de tâche ou de watcher
+
+Scenario: un tour lancé par un watcher arrive sur le flux sans message préalable (2026-12-07)
+  Given une session épinglée dont un minuteur arrive à échéance, une connexion SSE ouverte sur elle, et le gestionnaire avancé d'un pas
+  When le tour automatique se déroule (fournisseur scripté)
+  Then le flux reçoit `auto_turn_started`, `turn_started` puis `turn_ended` (issue `valid`) ; aucun événement `user_message` n'est fabriqué par le flux ; le flux reste ouvert après `turn_ended`
