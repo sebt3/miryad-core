@@ -13,7 +13,7 @@ References:
   `lymaille` 0.6.0 : `SessionId`, `Timestamp`
 
 Exposes:
-  `SessionDelegation` — `pub(crate) struct`, `Debug` manuel (jamais le sujet ni un contenu) : champs `pub(crate)` `driver: Arc<DelegationDriver<SessionSubagentLauncher>>`, `scope: LauncherScope`, `pump: McpPump` (un clone de celui du pilote : les clones partagent leurs sources), `subject: String`, `fingerprint: String` (empreinte des sous-agents déclarés au montage, `DEC-8` (c)).
+  `SessionDelegation` — `pub(crate) struct`, `Debug` manuel (jamais le sujet ni un contenu) : champs `pub(crate)` `driver: Arc<DelegationDriver<SessionSubagentLauncher>>`, `scope: LauncherScope`, `pump: McpPump` (un clone de celui du pilote : les clones partagent leurs sources), `subject: String`, `fingerprint: String` (empreinte des sous-agents déclarés au montage, `DEC-8` (c)), `preserve_state: bool` (amendement du 2026-12-07 : la restauration a été refusée, l'état persisté ne doit pas être réécrit, ../interactive/assemble.sdd `Must` (e2)).
   `PinOutcome` — `pub(crate) enum`, `Debug`, `PartialEq`, `Eq`, `Clone`, `Copy` : `Pinned`, `AlreadyPinned`, `Refused`.
   `DelegationSessions` — `pub struct`, `Clone` (l'état est partagé par un `Arc`), `Debug` manuel (nombres de pilotes et d'épinglés seulement) :
     `DelegationSessions::new(limits: DelegationLimits, step: Arc<SubagentStep>) -> Result<Self, LymailleError>` (`limits` validées par `DelegationLimits::validate`) ;
