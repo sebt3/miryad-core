@@ -47,6 +47,16 @@ impl fmt::Debug for TurnScope {
     }
 }
 
+impl TurnScope {
+    /// Construit la portée de tour : le contexte de toolsets de la session et le jeton
+    /// interactif du tour — posée par l'assemblage à chaque montage
+    /// (`./../interactive/assemble.sdd`, lot 9 run G-b).
+    #[must_use]
+    pub(crate) const fn new(context: ToolsetContext, token: Option<Zeroizing<String>>) -> Self {
+        Self { context, token }
+    }
+}
+
 /// Porteur de la portée de tour (`./launcher.sdd`) : partagé par clone (`Arc<Mutex<…>>`) — deux
 /// clones partagent la même portée. `set` remplace la portée précédente ; `clear` l'efface.
 #[derive(Clone, Default, Debug)]
@@ -74,6 +84,15 @@ impl LauncherScope {
     /// Whether a scope is set.
     pub(crate) fn is_set(&self) -> bool {
         lock(&self.inner).is_some()
+    }
+
+    /// Whether the current scope carries a token — test accessor only (`./../interactive/assemble.sdd`,
+    /// lot 9 run G-b, trou B1) : it shows the presence of the token, never its value.
+    #[cfg(test)]
+    pub(crate) fn token_pose(&self) -> bool {
+        lock(&self.inner)
+            .as_ref()
+            .is_some_and(|scope| scope.token.is_some())
     }
 
     /// Un **clone** de la portée courante : le run en garde sa propre copie — effacer la portée à

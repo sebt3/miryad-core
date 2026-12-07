@@ -89,17 +89,18 @@ use ::lymaille::rhai_pad_definition;
 use ::lymaille::session_context_registration;
 use ::lymaille::skill_definition;
 
+use crate::lymaille::driver::NotificationSource;
 #[cfg(feature = "workflow")]
 use crate::lymaille::driver::{
     DelegationDriver, DelegationSessions, DriverDeps, LauncherScope, McpPump, SessionDelegation,
-    SessionSubagentLauncher,
+    SessionSubagentLauncher, TurnScope,
 };
 use crate::lymaille::error::LymailleError;
 use crate::lymaille::host::SharedHost;
 use crate::lymaille::host_module::{HostCall, HostModules, HostSelect, mount_host_modules};
 use crate::lymaille::identity::{ADMIN_ONLY_MODULES, CallerPrincipal, check_grants};
 use crate::lymaille::install_crypto_provider;
-use crate::lymaille::mcp_mount::{McpConnectorFactory, MountDeps, RmcpConnectorFactory, mount_role};
+use crate::lymaille::mcp_mount::{McpConnectorFactory, MountDeps, RmcpConnectorFactory, mount_role_watched};
 use crate::lymaille::natives::{
     MEMORY_MODULE_NAMES, MemoryEnv, SessionSkills, memory_modules, register_modules,
 };
@@ -109,7 +110,7 @@ use crate::lymaille::store::LymailleStores;
 use crate::lymaille::store::SeaSessionStore;
 use crate::lymaille::upstream::UpstreamModules;
 #[cfg(feature = "workflow")]
-use ::lymaille::{InferenceLimiter, LocalCounter, RunRegistry, TimerSource, UserInbox, WatcherSet};
+use ::lymaille::{InferenceLimiter, LocalCounter, RunRegistry, TimerSource, TodoList, UserInbox, WatcherSet};
 
 use super::hub::EventHub;
 
@@ -257,13 +258,22 @@ pub struct AssembledSession {
     toolset_versions: BTreeMap<String, String>,
     /// Le moteur de la session — conservé pour l'introspection de test (modules montés).
     engine: Arc<ScratchpadEngine>,
-    /// Le pilote de la session (lot 9, `Must` (b)) : tenu ici jusqu'à la portée de tour (case G4,
-    /// run G-b) ; la table (`deps.delegation`) reste la référence entre les tours.
-    // Allow provisoire : consommateur ../interactive/assemble.sdd G4, run G-b ; l'allow
-    // disparaît avec lui.
+    /// Le pilote de la session (lot 9, `Must` (b)) : la portée de tour et la pompe y sont posées
+    /// à chaque assemblage (case G4, run G-b) ; `end_turn` efface la portée ; la table
+    /// (`deps.delegation`) reste la référence entre les tours.
+    // Allow provisoire : le champ est lu par `end_turn` (run H-a, ../interactive/manager.sdd) et
+    // par les tests ; l'allow disparaît avec le consommateur du gestionnaire.
     #[cfg(feature = "workflow")]
     #[allow(dead_code)]
     delegation: Option<Arc<SessionDelegation>>,
+    /// La liste de tâches de la session (lot 9, run G-b, case G3, `Must` (c)) : la liste relue
+    /// de l'état persisté, partagée avec le module `todo` monté sur le registre. Sa persistence
+    /// dans l'état de session est la case G7 (run G-c).
+    // Allow provisoire : consommateur ../interactive/assemble.sdd G7, run G-c ; l'allow
+    // disparaît avec lui.
+    #[cfg(feature = "workflow")]
+    #[allow(dead_code)]
+    todo: Option<TodoList>,
 }
 
 impl std::fmt::Debug for AssembledSession {
@@ -307,6 +317,19 @@ impl AssembledSession {
     #[must_use]
     pub fn engine(&self) -> Arc<ScratchpadEngine> {
         Arc::clone(&self.engine)
+    }
+
+    /// Efface la portée de tour du pilote de la session (`Must` (d), lot 9 run G-b) : le
+    /// gestionnaire l'appelle à la fin du tour, quelle qu'en soit l'issue. Sans pilote, il ne
+    /// fait rien.
+    // Allow provisoire : consommateur ../interactive/manager.sdd (run H-a) ; l'allow
+    // disparaît avec lui. ./assemble.sdd, amendement du 2026-12-07 (d).
+    #[cfg(feature = "workflow")]
+    #[allow(dead_code)]
+    pub(crate) fn end_turn(&self) {
+        if let Some(entry) = self.delegation.as_ref() {
+            entry.scope.clear();
+        }
     }
 }
 
@@ -401,11 +424,11 @@ fn strategie_de_session(
 // s'ajoute à une signature-contract ; `assemble_session` reste l'entrée publique à 7.
 #[allow(clippy::too_many_arguments)]
 // Spec `assemble.sdd` (`Must`, étapes 1 à 6) : le corps suit l'ordre des étapes de la spec et le
-// pilote du lot 9 (`Must` amendé du 2026-12-07 (b)) s'insère entre les étapes 4 et 4 bis — le
-// découper délayerait le contrat étape par étape.
+// pilote du lot 9 (`Must` amendé du 2026-12-07 (b) à (d)) s'insère entre les étapes 4 et 4 bis —
+// le découper délayerait le contrat étape par étape.
 #[allow(
     clippy::too_many_lines,
-    reason = "assemble.sdd : le corps suit les étapes 1 à 6 de la spec, le pilote du lot 9 (b) s'y insère"
+    reason = "assemble.sdd : le corps suit les étapes 1 à 6 de la spec, le pilote du lot 9 (b à d) s'y insère"
 )]
 async fn assemble_with(
     deps: &AssembleDeps,
@@ -427,17 +450,33 @@ async fn assemble_with(
     // restreints pour un sous-agent par `select_toolsets` ; les noms ignorés de la restriction
     // sont des avis, jamais des toolsets ajoutés.
     let scope = resolve_scope(&resolved.stores, &resolved.definition, session).await?;
+    // L'annulation racine de la session est créée avant les montages `delegate`/`todo` du lot 9
+    // (case G3, `Must` (c)) — déplacement en amont sans changement de comportement.
+    let cancel = CancelHandle::new();
     // Lot 9, run G-a (`Must` (b), DSD `miryad-core/delegation-sessions` `DEC-8` (a)) : pilote de
     // la session — créé au premier tour, retrouvé ensuite (`delegation.get`). Sans table
     // (`deps.delegation` = `None`), session `Config` ou sous-agent : rien, le comportement reste
     // celui de l'avant-lot. Les avis du pilote rejoignent ceux de l'assemblage.
     #[cfg(feature = "workflow")]
     let (delegation_entry, delegation_notices) =
-        session_delegation(deps, caller, kind, session, &resolved, &scope, token.as_ref()).await?;
+        session_delegation(deps, caller, kind, session, &resolved, &scope).await?;
+    // Lot 9, run G-b (case G3, `Must` (c)) : les modules `delegate` et `todo` entrent dans le
+    // registre brut avant `assemble(...)`, leurs noms rejoignent la garde `taken` avant tout
+    // montage MCP. Sans pilote, aucun module — le comportement reste celui de l'avant-lot.
+    #[cfg(feature = "workflow")]
+    let (delegation_modules, delegation_todo, modules_notices) = modules_delegation(
+        deps,
+        &resolved,
+        session,
+        delegation_entry.as_deref(),
+        &cancel,
+        token.as_ref(),
+    )
+    .await?;
     // Étapes 4 bis, 4 ter et 5 (jusqu'au montage des rôles) : droit sur les dépendances, registre
     // brut des capacités, modules MCP — aucune capacité n'est présentée telle quelle, seul
     // `assemble` produit la `Presentation`.
-    let (capabilities, mut notices) = gather_capabilities(
+    let (capabilities, sources, mut notices) = gather_capabilities(
         deps,
         caller,
         kind,
@@ -446,10 +485,15 @@ async fn assemble_with(
         &resolved,
         token.as_ref(),
         reserved,
+        #[cfg(feature = "workflow")]
+        delegation_modules,
     )
     .await?;
     #[cfg(feature = "workflow")]
-    notices.extend(delegation_notices);
+    {
+        notices.extend(delegation_notices);
+        notices.extend(modules_notices);
+    }
     // Fin d'étape 5 : `assemble` des toolsets actifs sur le registre brut, puis le moteur sur la
     // présentation — un toolset en échec d'assemblage est omis et signalé en avis, jamais fatal.
     let (engine, assembly_notices, skills) = build_engine(
@@ -528,7 +572,6 @@ async fn assemble_with(
         vec![rhai_pad_definition(), skill_definition()],
         ModelSnapshot::new(resolved.profile.model(), resolved.profile.replay()),
     );
-    let cancel = CancelHandle::new();
     let provider = DynProvider(resolved.client);
     let strategy = strategie_de_session(&provider, &resolved.profile);
     let mut runner = TurnRunner::new(
@@ -542,6 +585,17 @@ async fn assemble_with(
         turn_config,
     );
     runner.with_native_tool(skill_tool).map_err(from_session)?;
+    // Lot 9, run G-b (case G4, `Must` (d)) : la portée de tour du pilote porte le contexte résolu
+    // et un clone du jeton du tour ; la pompe suit les rôles montés à ce tour (remplacement,
+    // `DEC-8` (d)) ; la boîte du pilote est donnée au coureur. Sans pilote, rien ne change.
+    #[cfg(feature = "workflow")]
+    if let Some(entry) = delegation_entry.as_ref() {
+        entry.scope.set(delegation_du_tour(&scope, token.as_ref())?);
+        entry.pump.set_sources(sources);
+        runner.with_inbox(entry.driver.inbox());
+    }
+    #[cfg(not(feature = "workflow"))]
+    let _ = sources;
     Ok(AssembledSession {
         runner,
         cancel,
@@ -550,6 +604,8 @@ async fn assemble_with(
         engine,
         #[cfg(feature = "workflow")]
         delegation: delegation_entry,
+        #[cfg(feature = "workflow")]
+        todo: delegation_todo,
     })
 }
 
@@ -708,12 +764,13 @@ async fn resolve_scope(
 }
 
 /// Clients MCP par rôle (étape 5) : la boucle sur les rôles requis puis optionnels, et la
-/// **politique** de l'assemblage. Le montage d'un rôle (liaison, auth, connecteur, module) est
-/// `mcp_mount::mount_role` — il rend le `rhai::Module` brut du rôle, que l'appelant enregistre
-/// dans le registre `Capabilities` (jamais présenté tel quel). Un rôle **requis** refusé fait
-/// échouer la session ; un rôle optionnel refusé par le serveur (`"mcp server unavailable"`)
-/// n'émet qu'un avis, toute autre erreur de montage reste fatale. Une session `Config`
-/// n'assemble aucun client MCP.
+/// **politique** de l'assemblage. Le montage d'un rôle (liaison, auth, connecteur, module,
+/// source de notifications sur le même connecteur) est `mcp_mount::mount_role_watched` — le
+/// `rhai::Module` brut du rôle est enregistré par l'appelant dans le registre `Capabilities`
+/// (jamais présenté tel quel), la source rejoint la pompe du pilote (lot 9, run G-b, `Must` (d)).
+/// Un rôle **requis** refusé fait échouer la session ; un rôle optionnel refusé par le serveur
+/// (`"mcp server unavailable"`) n'émet qu'un avis, toute autre erreur de montage reste fatale.
+/// Une session `Config` n'assemble aucun client MCP.
 #[allow(clippy::too_many_arguments)] // Signature fixée par ./mcp_mount.sdd (garde de collision, `taken`, amendement 2026-11-07).
 async fn mount_mcp_roles(
     deps: &AssembleDeps,
@@ -724,11 +781,19 @@ async fn mount_mcp_roles(
     resolved: &Resolved,
     token: Option<&Zeroizing<String>>,
     registry_names: &[&str],
-) -> Result<(Vec<(String, rhai::Module)>, Vec<String>), LymailleError> {
+) -> Result<
+    (
+        Vec<(String, rhai::Module)>,
+        Vec<Arc<dyn NotificationSource>>,
+        Vec<String>,
+    ),
+    LymailleError,
+> {
     let mut granted: Vec<(String, rhai::Module)> = Vec::new();
+    let mut sources: Vec<Arc<dyn NotificationSource>> = Vec::new();
     let mut notices: Vec<String> = Vec::new();
     if kind == SessionKind::Config {
-        return Ok((granted, notices));
+        return Ok((granted, sources, notices));
     }
     let mounts = MountDeps {
         db: &deps.db,
@@ -746,7 +811,7 @@ async fn mount_mcp_roles(
             session.clone(),
             McpRetryPolicy::default(),
         );
-        match mount_role(
+        match mount_role_watched(
             &mounts,
             caller,
             &scope.context_name,
@@ -761,14 +826,22 @@ async fn mount_mcp_roles(
             // Un nom invalide échoue déjà dans `mcp_module` (erreur `Store`), un nom pris dans la
             // garde `taken` en amont — un nom rendu disponible entre-temps est la même `Config`
             // que la garde (`Capabilities::with_module`).
-            Ok(module) => granted.push((role.clone(), module)),
+            Ok(mounted) => {
+                granted.push((role.clone(), mounted.module));
+                // `None` = le connecteur porte le jeton interactif de l'utilisateur (amendement
+                // du 2026-12-07, DSD `DEC-6` amendé, `DEC-8` (d)) : il n'est pas donné à la pompe
+                // — le jeton ne survit pas au tour, ses notifications ne sont pas relayées.
+                if let Some(source) = mounted.source {
+                    sources.push(source);
+                }
+            }
             Err(LymailleError::Forbidden(message)) if !is_required && message == "mcp server unavailable" => {
                 notices.push(format!("role {role} omitted: mcp server unavailable"));
             }
             Err(error) => return Err(error),
         }
     }
-    Ok((granted, notices))
+    Ok((granted, sources, notices))
 }
 
 /// Les capacités brutes de la session, remplies jusqu'au montage des rôles MCP (`Must` étapes
@@ -780,16 +853,19 @@ async fn mount_mcp_roles(
 ///   amendement du 2026-12-06) — un toolset qui dépend d'un module réservé pour un non-admin
 ///   est un `Forbidden` nommant le module, jamais la source (défense en profondeur : l'enrobage de
 ///   `../host_module.rs` revalide à chaque appel) ;
-/// - étape 5 (première moitié) : le registre brut (`build_capabilities`) ;
+/// - étape 5 (première moitié) : le registre brut (`build_capabilities`), puis les modules
+///   `delegate` et `todo` du pilote (lot 9, run G-b, case G3, `Must` (c)) — leurs noms rejoignent
+///   la garde de collision **avant** tout montage MCP ;
 /// - étape 4 ter : la garde de collision de `../mcp_mount.rs` reçoit en `registry_names` les noms
 ///   du registre déjà rempli — un rôle MCP du nom d'un tel module est refusé comme un rôle du nom
 ///   d'un module de base, avant tout montage (même garde que `../script_runner.rs`) ;
 /// - les modules des rôles montés entrent dans le registre (`with_module`), jamais dans la
-///   présentation.
+///   présentation ; leurs sources de notifications (un connecteur par rôle, `FR-10`) sont rendues
+///   à l'appelant pour la pompe du pilote (case G4, `Must` (d)).
 ///
 /// Les avis rendus : les noms hors liste de la restriction (`Selection::ignored()`), puis les
 /// rôles optionnels omis.
-// Spec `assemble.sdd` (tâche migration `lymaille` 0.4.0, DEC-32) : les huit paramètres portent la
+// Spec `assemble.sdd` (tâche migration `lymaille` 0.4.0, DEC-32) : les neuf paramètres portent la
 // même séparation d'étapes que `mount_mcp_roles` (garde de collision, `taken`).
 #[allow(clippy::too_many_arguments)]
 async fn gather_capabilities(
@@ -801,7 +877,8 @@ async fn gather_capabilities(
     resolved: &Resolved,
     token: Option<&Zeroizing<String>>,
     reserved: &[&str],
-) -> Result<(Capabilities, Vec<String>), LymailleError> {
+    #[cfg(feature = "workflow")] delegation_modules: Vec<(String, rhai::Module)>,
+) -> Result<(Capabilities, Vec<Arc<dyn NotificationSource>>, Vec<String>), LymailleError> {
     let mut reserved: Vec<&str> = reserved.to_vec();
     reserved.extend(deps.host_modules.admin_only_names());
     // Amendement du 2026-12-06 (`../upstream.sdd`, DSD `DEC-34`) : les modules amont dont la
@@ -813,10 +890,22 @@ async fn gather_capabilities(
         check_grants(caller, &dependencies, &reserved)?;
     }
     let mut capabilities = build_capabilities(deps, caller, session)?;
+    // Lot 9, run G-b (case G3, `Must` (c)) : `delegate` et `todo` sont dans le registre brut
+    // **avant** `assemble(...)` ; leurs noms rejoignent `taken` avant tout montage MCP — un rôle
+    // de ce nom est refusé comme tout nom pris.
+    #[cfg(feature = "workflow")]
+    for (name, module) in delegation_modules {
+        let Some(next) = capabilities.with_module(&name, Arc::new(module)) else {
+            return Err(LymailleError::InvalidDefinition(format!(
+                "invalid module name: {name}"
+            )));
+        };
+        capabilities = next;
+    }
     let mut registry_names: Vec<&str> = capabilities.modules().map(|(name, _)| name).collect();
     // Amendement du 2026-12-01 (a) : les noms des modules de Memory sont pris avant tout montage.
     registry_names.extend(MEMORY_MODULE_NAMES);
-    let (mcp_modules, mut notices) = mount_mcp_roles(
+    let (mcp_modules, sources, mut notices) = mount_mcp_roles(
         deps,
         caller,
         kind,
@@ -841,7 +930,7 @@ async fn gather_capabilities(
             .iter()
             .map(|name| format!("restricted toolset not listed by the context: {name}")),
     );
-    Ok((capabilities, notices))
+    Ok((capabilities, sources, notices))
 }
 
 /// Les capacités brutes de la session (`Must` étape 5, `DEC-32`) : le registre des modules des
@@ -1167,7 +1256,6 @@ async fn session_delegation(
     session: &SessionId,
     resolved: &Resolved,
     scope: &Scope,
-    token: Option<&Zeroizing<String>>,
 ) -> Result<(Option<Arc<SessionDelegation>>, Vec<String>), LymailleError> {
     let Some(table) = deps.delegation.as_ref() else {
         return Ok((None, Vec::new()));
@@ -1206,9 +1294,13 @@ async fn session_delegation(
         )
         .map_err(|error| map_driver_error(&error))?,
     );
+    // La pompe vit plus que le tour : son masqueur ne reçoit **aucun** jeton du tour
+    // (amendement du 2026-12-07, DSD `DEC-6` amendé) — la clé du fournisseur seule. Les
+    // connecteurs porteurs du jeton interactif ne donnent d'ailleurs aucune source
+    // (`mount_role_watched`, `source: None`).
     let pump = McpPump::new(
         Vec::new(),
-        Arc::new(configured_redactor(resolved.api_key.as_ref(), token)),
+        Arc::new(configured_redactor(resolved.api_key.as_ref(), None)),
     );
     let driver = DelegationDriver::new(DriverDeps {
         registry,
@@ -1233,6 +1325,82 @@ async fn session_delegation(
     // Atomique : si la session a déjà un pilote (assemblage concurrent), c'est le sien qui est
     // rendu (`Must` de `./../driver/sessions.sdd`).
     Ok((Some(table.get_or_insert(session, Arc::new(entree))), notices))
+}
+
+/// Avis fixe d'une liste de tâches relue illisible (lot 9, run G-b, case G3, `Must` (c)) : la
+/// session continue avec une liste neuve — jamais le contenu de l'état ni la cause.
+#[cfg(feature = "workflow")]
+const TODO_LIST_IGNORED: &str = "todo list ignored";
+
+/// Les modules `delegate` et `todo` de la session (lot 9, run G-b, case G3, `Must` (c)) : sous
+/// pilote, `delegate` (le principal, le registre et le limiteur du pilote, l'annulation racine du
+/// tour, le redactor de session) et `todo` (la liste relue de l'état persisté, la session, le hub
+/// en `EventSink`, l'horloge — `FR-8`). Une liste relue illisible vaut une liste neuve et **un**
+/// avis fixe, jamais l'échec de la session. Sans pilote, aucun module, aucune liste. Le module
+/// `result` n'est **pas** monté ici (il appartient aux sous-agents, `../../workflow/subagent_step.sdd`).
+///
+/// # Errors
+///
+/// [`LymailleError::Store`] sur panne du store de session (la relecture de la liste), à message
+/// fixe.
+#[cfg(feature = "workflow")]
+async fn modules_delegation(
+    deps: &AssembleDeps,
+    resolved: &Resolved,
+    session: &SessionId,
+    entry: Option<&SessionDelegation>,
+    cancel: &CancelHandle,
+    token: Option<&Zeroizing<String>>,
+) -> Result<(Vec<(String, rhai::Module)>, Option<TodoList>, Vec<String>), LymailleError> {
+    let Some(entry) = entry else {
+        return Ok((Vec::new(), None, Vec::new()));
+    };
+    // La preuve du principal est celle que `session_delegation` a contrôlée ; une définition
+    // devenue incompatible entre-temps ne monte aucun module (défense, pas un chemin de session).
+    let Some(main) = ::lymaille::MainAgent::from_definition(&resolved.definition) else {
+        return Ok((Vec::new(), None, Vec::new()));
+    };
+    let delegate = ::lymaille::delegate_module(
+        main,
+        entry.driver.registry(),
+        entry.driver.limiter(),
+        cancel.clone(),
+        Arc::new(configured_redactor(resolved.api_key.as_ref(), token)),
+    );
+    // La liste de tâches est relue de l'état persisté (l'état de l'étape 6 n'existe pas encore
+    // ici — les modules montent avant `assemble(...)`) : une lecture ou une forme impossible vaut
+    // une liste neuve et un avis fixe.
+    let (list, notices) = match resolved.stores.sessions().load(session).await {
+        Ok(Some(state)) => match TodoList::from_values(state.todo()) {
+            Ok(list) => (list, Vec::new()),
+            Err(_error) => (TodoList::new(), vec![TODO_LIST_IGNORED.to_owned()]),
+        },
+        Ok(None) => (TodoList::new(), Vec::new()),
+        Err(error) => return Err(from_session(error)),
+    };
+    let todo = ::lymaille::todo_module(
+        list.clone(),
+        session.clone(),
+        Arc::clone(&deps.hub) as Arc<dyn EventSink>,
+        Arc::clone(&deps.clock),
+    );
+    Ok((
+        vec![("delegate".to_owned(), delegate), ("todo".to_owned(), todo)],
+        Some(list),
+        notices,
+    ))
+}
+
+/// La portée de tour posée sur le pilote à chaque assemblage (lot 9, run G-b, case G4,
+/// `Must` (d)) : le contexte résolu de la session (clone) et un clone du jeton du tour. Une
+/// session sans contexte lié porte le contexte de secours (liste vide).
+#[cfg(feature = "workflow")]
+fn delegation_du_tour(scope: &Scope, token: Option<&Zeroizing<String>>) -> Result<TurnScope, LymailleError> {
+    let context = match &scope.context {
+        Some(context) => context.clone(),
+        None => empty_context()?,
+    };
+    Ok(TurnScope::new(context, token.cloned()))
 }
 
 /// Les sous-agents déclarés (`Must` (b), lot 9) : ceux que `delegable_subagents` de `lymaille`
@@ -1394,11 +1562,17 @@ mod tests {
     };
     use ::lymaille::{BoundaryKind, ManualClock, Presentation, Skill, ToolCall, builtin_rhai_pad_skill};
     use ::lymaille::{McpConnector, McpError, McpLister, McpTool};
+    #[cfg(feature = "workflow")]
+    use ::lymaille::{McpNotification, SubagentStatus, Watcher, WatcherAction};
     use sea_orm::ActiveModelTrait;
     use sea_orm::ActiveValue::{NotSet, Set};
     use sea_orm::ConnectionTrait;
     use serde_json::json;
+    #[cfg(feature = "workflow")]
+    use std::collections::VecDeque;
     use std::sync::Mutex;
+    #[cfg(feature = "workflow")]
+    use std::sync::Weak;
     use std::time::Duration;
     use vynil_core::Semver;
 
@@ -1796,11 +1970,13 @@ mod tests {
             .expect("etat de session sauve");
     }
 
-    /// Dépendances de test : provider scripté partagé, factory MCP espionne.
+    /// Dépendances de test : provider scripté partagé, fabrique MCP donnée (espion par défaut
+    /// chez les appelants existants ; amendement du 2026-12-07, lot 9 run G-b : la fabrique à
+    /// files de notifications du `Scenario` des sources en a besoin).
     fn deps_with(
         db: DatabaseConnection,
         provider: Arc<ScriptedProvider>,
-        spy: Arc<SpyFactory>,
+        mcp: Arc<dyn McpConnectorFactory>,
     ) -> AssembleDeps {
         AssembleDeps {
             db,
@@ -1816,7 +1992,7 @@ mod tests {
             #[cfg(feature = "workflow")]
             delegation: None,
             inference: Arc::new(ScriptFactory(provider)),
-            mcp: spy,
+            mcp,
         }
     }
 
@@ -2087,8 +2263,9 @@ mod tests {
     }
 
     /// Scenario « une session Config n'a pas de pilote » (lot 9, G2) : la table reste vide,
-    /// l'assemblage ne porte aucun pilote et aucun client MCP n'est monté. Les modules
-    /// `delegate`/`todo` que le Scenario refuse sont la case G3 (run G-b) — non assertés ici.
+    /// l'assemblage ne porte aucun pilote et aucun client MCP n'est monté. Amendement du
+    /// 2026-12-07 (lot 9, run G-b, case G3) : les modules `delegate`/`todo` que le `Scenario`
+    /// refuse sont assertés ici — aucun n'est accordé à une session Config.
     #[cfg(feature = "workflow")]
     #[tokio::test(flavor = "multi_thread")]
     async fn une_session_config_n_a_pas_de_pilote() {
@@ -2101,7 +2278,7 @@ mod tests {
         let mut deps = deps_with(
             db.clone(),
             Arc::new(ScriptedProvider::new(Vec::new())),
-            Arc::clone(&spy),
+            spy.clone(),
         );
         deps.delegation = Some(Arc::clone(&table));
         let session = SessionId::new("s-pilote-config").expect("identifiant de session de test");
@@ -2123,6 +2300,31 @@ mod tests {
             "la table est vide : {table:?}"
         );
         assert_eq!(spy.calls(), 0, "aucun client MCP n'est monté pour Config");
+        // Case G3 (run G-b) : `delegate` et `todo` ne sont accordés à aucune session Config —
+        // le module brut n'est pas enregistré dans le moteur (DEC-32 : seul un toolset qui les
+        // déclare les atteindrait, et aucun pilote — donc aucune capacité — n'existe ici).
+        let pad = Scratchpad::new(assembled.engine());
+        let clock = SystemClock::new();
+        let redactor = Redactor::default();
+        let env = RunEnv::new("cfg", &redactor, &clock);
+        let delegate = pad.run("delegate::agents()", &CancelHandle::new(), &env).await;
+        assert!(
+            matches!(
+                delegate.status(),
+                RunStatus::Failed(::lymaille::ScriptErrorClass::NotFound)
+            ),
+            "une session Config n'a pas de module `delegate` : {:?}",
+            delegate.status()
+        );
+        let todo = pad.run("todo::list()", &CancelHandle::new(), &env).await;
+        assert!(
+            matches!(
+                todo.status(),
+                RunStatus::Failed(::lymaille::ScriptErrorClass::NotFound)
+            ),
+            "une session Config n'a pas de module `todo` : {:?}",
+            todo.status()
+        );
     }
 
     /// Scenario « les sous-agents déclarés sont ceux que la définition autorise » (lot 9, G2) :
@@ -2200,6 +2402,1389 @@ mod tests {
         assert_ne!(
             pilote_neuf.fingerprint, empreinte_avant,
             "l'empreinte change si le schéma de `reviewer` change"
+        );
+    }
+
+    // ── Lot 9, run G-b, case G3 (`Must` (c)) : modules `delegate` et `todo` ────────────────
+
+    /// Source du toolset de test qui déclare `delegate` et `todo` en dépendances (DEC-32 : le
+    /// pad n'atteint ces modules que par un jeu d'outils qui les déclare). `lancer` sert au trou
+    /// B4 (l'annulation racine annule un run lancé par `delegate`).
+    #[cfg(feature = "workflow")]
+    fn toolset_delegation() -> Toolset {
+        toolset_depends(
+            "G_del",
+            "import \"delegate\" as d;\nimport \"todo\" as t;\nfn agents() { d::agents().len() }\nfn ajouter(texte) { t::add(texte) }\nfn todos() { t::list().len() }\nfn lancer(texte) { d::start(\"reviewer\", texte) }",
+            &["delegate", "todo"],
+        )
+    }
+
+    /// Scenario « une session Work expose delegate et todo » (lot 9, G3) : sous pilote, un
+    /// script de la session atteint les deux modules par le toolset qui les déclare ; le module
+    /// brut n'est jamais présenté au pad (DEC-32).
+    #[cfg(feature = "workflow")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn une_session_work_expose_delegate_et_todo() {
+        let db = db_test().await;
+        wire_catalog(&db).await;
+        let alice = compte(&db, "alice", false).await;
+        put_active_toolset(&db, &toolset("G_ping", "1.0.0", None), None).await;
+        put_active_toolset(&db, &toolset_delegation(), None).await;
+        inserer_contexte(&db, alice.user_id, "moncontexte", &["G_ping", "G_del"], &[]).await;
+        put_agent(&db, &alice, &agent_deleguant("dev", &["reviewer"])).await;
+        put_agent(
+            &db,
+            &alice,
+            &sous_agent_avec_schema("reviewer", json!({"type": "object"})),
+        )
+        .await;
+        let table = table_pilotes().await;
+        let mut deps = deps_with(
+            db.clone(),
+            Arc::new(ScriptedProvider::new(Vec::new())),
+            SpyFactory::new(),
+        );
+        deps.delegation = Some(Arc::clone(&table));
+        let session = SessionId::new("s-g3-expose").expect("identifiant de session de test");
+        inserer_session(&deps, &alice, &session, "moncontexte", SessionKind::Work).await;
+
+        let assembled = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("la session Work s'assemble");
+        assert!(
+            assembled.delegation.is_some(),
+            "le pilote est construit — les modules ne montent que sous pilote"
+        );
+        assert!(
+            !assembled
+                .notices()
+                .iter()
+                .any(|notice| notice.contains("toolset omitted")),
+            "le toolset qui déclare `delegate`/`todo` s'assemble : {:?}",
+            assembled.notices()
+        );
+        let pad = Scratchpad::new(assembled.engine());
+        let clock = SystemClock::new();
+        let redactor = Redactor::default();
+        let env = RunEnv::new("dev", &redactor, &clock);
+        // DEC-32 : les modules bruts ne sont jamais présentés au pad — l'appel direct échoue,
+        // le module n'est pas enregistré dans le moteur de la session.
+        let brut_delegate = pad.run("delegate::agents()", &CancelHandle::new(), &env).await;
+        assert!(
+            matches!(
+                brut_delegate.status(),
+                RunStatus::Failed(::lymaille::ScriptErrorClass::NotFound)
+            ),
+            "le module brut `delegate` n'est pas présenté au pad (DEC-32) : {:?}",
+            brut_delegate.status()
+        );
+        let brut_todo = pad.run("todo::list()", &CancelHandle::new(), &env).await;
+        assert!(
+            matches!(
+                brut_todo.status(),
+                RunStatus::Failed(::lymaille::ScriptErrorClass::NotFound)
+            ),
+            "le module brut `todo` n'est pas présenté au pad (DEC-32) : {:?}",
+            brut_todo.status()
+        );
+        // Le jeu d'outils qui déclare les dépendances les atteint : les deux modules répondent
+        // (appel direct du module présenté — l'`import` de la session est fermé, DEC-32).
+        let ajoute = pad
+            .run(
+                "G_del::ajouter(\"tache\") + G_del::todos()",
+                &CancelHandle::new(),
+                &env,
+            )
+            .await;
+        assert!(
+            matches!(ajoute.status(), RunStatus::Ok),
+            "`todo` répond via le toolset : {:?}",
+            ajoute.status()
+        );
+        assert_eq!(
+            ajoute.text().trim(),
+            "2",
+            "l'ajout rend l'identifiant (1) et le compteur vaut 1 : {}",
+            ajoute.text()
+        );
+        let agents = pad.run("G_del::agents()", &CancelHandle::new(), &env).await;
+        assert!(
+            matches!(agents.status(), RunStatus::Ok),
+            "`delegate` répond via le toolset : {:?}",
+            agents.status()
+        );
+    }
+
+    /// Tâche G3 : « un sous-agent … n'expose pas delegate » — une session assemblée sur une
+    /// définition `Sub` n'a jamais de pilote (`Must` (b)), donc aucune capacité `delegate`/`todo` :
+    /// le toolset qui les déclare est omis avec un avis, et le module brut n'est pas enregistré
+    /// dans le moteur (DEC-32). L'échec « unknown module » d'un run de sous-agent porté par
+    /// `../../workflow/subagent_step.rs` est la même absence, du côté du step.
+    #[cfg(feature = "workflow")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn un_sous_agent_nexpose_pas_delegate() {
+        let db = db_test().await;
+        wire_catalog(&db).await;
+        let alice = compte(&db, "alice", false).await;
+        put_active_toolset(&db, &toolset_delegation(), None).await;
+        inserer_contexte(&db, alice.user_id, "moncontexte", &["G_del"], &[]).await;
+        put_agent(&db, &alice, &agent_sous_agent("reviewer", &["G_del"])).await;
+        let table = table_pilotes().await;
+        let mut deps = deps_with(
+            db.clone(),
+            Arc::new(ScriptedProvider::new(Vec::new())),
+            SpyFactory::new(),
+        );
+        deps.delegation = Some(Arc::clone(&table));
+        let session = SessionId::new("s-g3-sous-agent").expect("identifiant de session de test");
+        inserer_session(&deps, &alice, &session, "moncontexte", SessionKind::Work).await;
+
+        let assembled = assemble_session(&deps, &alice, SessionKind::Work, "reviewer", &session, None, None)
+            .await
+            .expect("la session du sous-agent s'assemble, le toolset omis n'est jamais fatal");
+        assert!(
+            assembled.delegation.is_none(),
+            "un sous-agent n'a pas de pilote — aucune capacité `delegate`/`todo`"
+        );
+        assert!(
+            assembled
+                .notices()
+                .iter()
+                .any(|notice| notice.contains("toolset omitted")),
+            "le toolset qui déclare `delegate` est omis avec un avis : {:?}",
+            assembled.notices()
+        );
+        let pad = Scratchpad::new(assembled.engine());
+        let clock = SystemClock::new();
+        let redactor = Redactor::default();
+        let env = RunEnv::new("reviewer", &redactor, &clock);
+        let refus = pad.run("delegate::agents()", &CancelHandle::new(), &env).await;
+        assert!(
+            matches!(
+                refus.status(),
+                RunStatus::Failed(::lymaille::ScriptErrorClass::NotFound)
+            ),
+            "le moteur du sous-agent n'a pas de module brut `delegate` : {:?}",
+            refus.status()
+        );
+    }
+
+    /// Scenario « un rôle nommé delegate ou todo est refusé » (lot 9, G3) : chaque rôle porte
+    /// l'un ou l'autre nom, lié à un serveur valide — l'assemblage refuse en `Config` avant tout
+    /// montage (la garde `taken` reçoit les noms des modules de délégation).
+    #[cfg(feature = "workflow")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn un_role_nomme_delegate_ou_todo_est_refuse() {
+        let db = db_test().await;
+        wire_catalog(&db).await;
+        let alice = compte(&db, "alice", false).await;
+        put_type(&db, "T_del", &[("delegate", false)]).await;
+        put_type(&db, "T_todo", &[("todo", false)]).await;
+        inserer_serveur(&db, "srv_g3", "http://espion.invalid/g3", "none", json!(["all"])).await;
+        put_active_toolset(&db, &toolset("G_req_del", "1.0.0", Some("T_del")), None).await;
+        put_active_toolset(&db, &toolset("G_req_todo", "1.0.0", Some("T_todo")), None).await;
+        put_agent(&db, &alice, &agent_deleguant("dev", &["reviewer"])).await;
+        put_agent(
+            &db,
+            &alice,
+            &sous_agent_avec_schema("reviewer", json!({"type": "object"})),
+        )
+        .await;
+        inserer_contexte(
+            &db,
+            alice.user_id,
+            "ctx_del",
+            &["G_req_del"],
+            &[("delegate", "srv_g3")],
+        )
+        .await;
+        inserer_contexte(
+            &db,
+            alice.user_id,
+            "ctx_todo",
+            &["G_req_todo"],
+            &[("todo", "srv_g3")],
+        )
+        .await;
+        let table = table_pilotes().await;
+        let spy = SpyFactory::new();
+        let mut deps = deps_with(
+            db.clone(),
+            Arc::new(ScriptedProvider::new(Vec::new())),
+            spy.clone(),
+        );
+        deps.delegation = Some(Arc::clone(&table));
+
+        for (contexte, identifiant, role) in [
+            ("ctx_del", "s-g3-role-del", "delegate"),
+            ("ctx_todo", "s-g3-role-todo", "todo"),
+        ] {
+            let session = SessionId::new(identifiant).expect("identifiant de session de test");
+            inserer_session(&deps, &alice, &session, contexte, SessionKind::Work).await;
+            match assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None).await {
+                Err(LymailleError::Config(message)) => assert!(
+                    message.contains("mcp role name collides with a module:") && message.contains(role),
+                    "le rôle `{role}` est refusé comme nom pris : {message}"
+                ),
+                Ok(_) => panic!("le rôle `{role}` doit être refusé à l'assemblage"),
+                Err(erreur) => panic!("le rôle `{role}` doit être refusé en Config : {erreur:?}"),
+            }
+        }
+        assert_eq!(
+            spy.calls(),
+            0,
+            "la garde précède tout montage : aucun connecteur n'est rendu"
+        );
+    }
+
+    // ── Lot 9, run G-b, case G4 (`Must` (d)) : portée de tour, sources et boîte ────────────
+
+    /// Fabrique d'inférence du step de la table portée sur la base du test : le provider scripté
+    /// du test reçoit les requêtes des runs de sous-agent (le trait du step se nomme par son
+    /// chemin complet — même raison que [`JamaisFabrique`]).
+    #[cfg(feature = "workflow")]
+    struct FabriqueScriptee(Arc<ScriptedProvider>);
+
+    #[cfg(feature = "workflow")]
+    impl crate::workflow::subagent_step::InferenceFactory for FabriqueScriptee {
+        fn make(
+            &self,
+            _address: String,
+            _api_key: Option<String>,
+        ) -> Arc<dyn crate::workflow::subagent_step::DynInference> {
+            let provider: Arc<dyn crate::workflow::subagent_step::DynInference> = self.0.clone();
+            provider
+        }
+    }
+
+    /// Le step de la table des pilotes porté sur la base du test (les runs de sous-agent y
+    /// lisent leur définition) et le provider scripté du test.
+    #[cfg(feature = "workflow")]
+    fn table_step_sur(db: DatabaseConnection, provider: Arc<ScriptedProvider>) -> Arc<SubagentStep> {
+        let step = SubagentStep::with_inference(
+            SubagentDeps {
+                db,
+                secrets: Arc::new(FixedSecret("cle-fixe")),
+                registry: Arc::new(ResourceRegistry::new()),
+                host: None,
+                upstream: Arc::default(),
+                #[cfg(feature = "embedding")]
+                embedding: None,
+            },
+            Arc::new(FabriqueScriptee(provider)),
+        );
+        Arc::new(step)
+    }
+
+    /// La table des pilotes portée sur un step donné (même patron que [`table_pilotes`]).
+    #[cfg(feature = "workflow")]
+    fn table_pilotes_avec(step: Arc<SubagentStep>) -> Arc<DelegationSessions> {
+        Arc::new(
+            DelegationSessions::new(DelegationLimits::default(), step)
+                .expect("la table de test se construit"),
+        )
+    }
+
+    /// Réponse appelant l'outil `rhai_pad` avec `script` (les runs de sous-agent des Scenario de
+    /// la portée de tour).
+    #[cfg(feature = "workflow")]
+    fn pad_call(script: &str) -> InferenceResponse {
+        InferenceResponse::new(
+            ::lymaille::Message::assistant(
+                String::new(),
+                None,
+                vec![ToolCall::new(
+                    "call-1",
+                    ::lymaille::RHAI_PAD_TOOL,
+                    json!({ "script": script }),
+                )],
+            ),
+            None,
+        )
+    }
+
+    /// Scenario « la portée de tour est posée puis effacée » (lot 9, G4) : la portée du pilote
+    /// porte le contexte résolu et le jeton du tour, posés à l'assemblage ; un run lancé sous
+    /// elle se mène à son terme (le lanceur lit la portée posée à l'assemblage — mutation
+    /// « portée neuve » tuée) ; `end_turn` l'efface et un lancement après effacement échoue à
+    /// sa raison fixe.
+    #[cfg(feature = "workflow")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn la_portee_de_tour_est_posée_puis_effacee() {
+        let db = db_test().await;
+        wire_catalog(&db).await;
+        let alice = compte(&db, "alice", false).await;
+        put_active_toolset(&db, &toolset("G_ping", "1.0.0", None), None).await;
+        inserer_contexte(&db, alice.user_id, "moncontexte", &["G_ping"], &[]).await;
+        put_agent(&db, &alice, &agent_deleguant("dev", &["reviewer"])).await;
+        // Le sous-agent restreint à `G_ping` : son run ne se mène à son terme que si la portée
+        // posée à l'assemblage porte le contexte résolu de la session (qui liste `G_ping`).
+        put_agent(
+            &db,
+            &alice,
+            &agent_sous_agent("reviewer", &["G_ping"]).with_output_schema(json!({"type": "object"})),
+        )
+        .await;
+        let provider = Arc::new(ScriptedProvider::new(vec![Ok(pad_call(
+            "G_ping::ping(); result::submit(#{ verdict: \"ok\" })",
+        ))]));
+        let table = table_pilotes_avec(table_step_sur(db.clone(), Arc::clone(&provider)));
+        let mut deps = deps_with(db.clone(), Arc::clone(&provider), SpyFactory::new());
+        deps.delegation = Some(Arc::clone(&table));
+        let session = SessionId::new("s-g4-portee").expect("identifiant de session de test");
+        inserer_session(&deps, &alice, &session, "moncontexte", SessionKind::Work).await;
+        let jeton = Some(Zeroizing::new("JETON-G4-TEST".to_owned()));
+
+        let assembled = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, jeton, None)
+            .await
+            .expect("la session Work s'assemble avec un jeton");
+        let pilote = assembled.delegation.as_ref().expect("le pilote est construit");
+        assert!(
+            pilote.scope.is_set(),
+            "la portée de tour est posée à l'assemblage"
+        );
+        // Trous de mutation B1 : la portée porte BIEN un clone du jeton du tour — l'accesseur
+        // de test ne montre que sa présence, jamais sa valeur.
+        assert!(
+            pilote.scope.token_pose(),
+            "la portée porte un clone du jeton du tour"
+        );
+
+        // Le lanceur lit la portée posée à l'assemblage : le run se mène à son terme sous le
+        // contexte résolu de la session.
+        let registre = pilote.driver.registry();
+        let handle = registre
+            .start("reviewer", "inspecter", &CancelHandle::new())
+            .expect("le run démarre");
+        let outcome = registre.wait(handle.run()).await.expect("le run se conclut");
+        assert!(
+            matches!(outcome.status(), SubagentStatus::Valid),
+            "le run lancé sous la portée posée à l'assemblage se mène à son terme : {outcome:?}"
+        );
+
+        // `end_turn` efface la portée ; un lancement après effacement échoue à sa raison fixe.
+        assembled.end_turn();
+        assert!(
+            !pilote.scope.is_set(),
+            "end_turn efface la portée de tour du pilote"
+        );
+        assert!(
+            !pilote.scope.token_pose(),
+            "la portée effacée ne porte plus de jeton"
+        );
+        let handle = registre
+            .start("reviewer", "inspecter", &CancelHandle::new())
+            .expect("le run démarre");
+        let outcome = registre.wait(handle.run()).await.expect("le run se conclut");
+        assert!(
+            matches!(outcome.status(), SubagentStatus::Failed),
+            "un lancement après end_turn échoue : {outcome:?}"
+        );
+        assert_eq!(
+            outcome.reason(),
+            Some("the host failed to launch the sub-agent"),
+            "le registre rapporte l'échec de lancement à sa raison fixe"
+        );
+    }
+
+    /// File de notifications d'un connecteur à file propre (lot 9, run G-b) : chaque connecteur
+    /// rendu draine **sa propre** file.
+    #[cfg(feature = "workflow")]
+    type FileNotifications = Arc<Mutex<VecDeque<McpNotification>>>;
+
+    /// Fabrique MCP à files de notifications par URL (lot 9, run G-b, case G4) : le test pousse
+    /// la notification du serveur voulu (« le serveur émet »). Amendement du 2026-12-07 (jeton
+    /// interactif, Scenario « le jeton interactif n'est jamais retenu après le tour ») : elle
+    /// note en plus un `Weak` de l'authentification qu'elle reçoit pour chaque connecteur —
+    /// [`FileFactory::auth_vivante`] prouve qu'aucune référence vivante ne reste à l'auth d'un
+    /// rôle dont le connecteur doit mourir avec le tour.
+    #[cfg(feature = "workflow")]
+    #[derive(Default)]
+    struct FileFactory {
+        files: Arc<Mutex<BTreeMap<String, FileNotifications>>>,
+        auths: Arc<Mutex<AuthesFaibles>>,
+    }
+
+    /// Auths surveillées par [`FileFactory`] : un `Weak` par URL de connecteur rendu.
+    #[cfg(feature = "workflow")]
+    type AuthesFaibles = Vec<(String, Weak<dyn DynMcpAuth>)>;
+
+    #[cfg(feature = "workflow")]
+    impl FileFactory {
+        fn file(&self, url: &str) -> FileNotifications {
+            self.files
+                .lock()
+                .expect("verrou des files")
+                .entry(url.to_owned())
+                .or_insert_with(|| Arc::new(Mutex::new(VecDeque::new())))
+                .clone()
+        }
+
+        /// Pousse une notification dans la file du connecteur de `url`.
+        fn push(&self, url: &str, notification: McpNotification) {
+            self.file(url)
+                .lock()
+                .expect("verrou de la file")
+                .push_back(notification);
+        }
+
+        /// L'authentification rendue au connecteur de `url` est-elle encore référencée ?
+        /// (accesseur de test du Scenario « le jeton interactif n'est jamais retenu après le tour »)
+        fn auth_vivante(&self, url: &str) -> bool {
+            self.auths
+                .lock()
+                .expect("verrou des auths")
+                .iter()
+                .any(|(notee, weak)| notee == url && weak.upgrade().is_some())
+        }
+    }
+
+    #[cfg(feature = "workflow")]
+    impl McpConnectorFactory for FileFactory {
+        fn make(
+            &self,
+            url: &str,
+            _request_timeout: Duration,
+            _connect_timeout: Duration,
+            auth: Option<Arc<dyn DynMcpAuth>>,
+        ) -> Arc<dyn DynMcpConnector> {
+            if let Some(auth) = &auth {
+                self.auths
+                    .lock()
+                    .expect("verrou des auths")
+                    .push((url.to_owned(), Arc::downgrade(auth)));
+            }
+            Arc::new(FileConnector {
+                queue: self.file(url),
+                auth,
+            })
+        }
+    }
+
+    /// Connecteur à file propre : sans réseau, rend un outil unique et draine sa file. Il retient
+    /// l'auth qu'il reçoit — c'est elle que le `Weak` de la fabrique surveille.
+    #[cfg(feature = "workflow")]
+    struct FileConnector {
+        queue: FileNotifications,
+        // Le champ ne sert qu'à « tenir » l'auth vivante tant que le connecteur vit (le `Weak`
+        // de la fabrique la surveille) ; il n'est jamais lu — Scenario « le jeton interactif
+        // n'est jamais retenu après le tour » (./interactive/assemble.sdd, 2026-12-07).
+        #[allow(dead_code)]
+        auth: Option<Arc<dyn DynMcpAuth>>,
+    }
+
+    #[cfg(feature = "workflow")]
+    impl McpLister for FileConnector {
+        fn list_tools(&self) -> impl Future<Output = Result<Vec<McpTool>, McpError>> + Send {
+            std::future::ready(Ok(vec![McpTool::new(
+                "ping",
+                "le ping",
+                json!({"type": "object"}),
+            )]))
+        }
+    }
+
+    #[cfg(feature = "workflow")]
+    impl McpConnector for FileConnector {
+        fn call_tool(
+            &self,
+            _name: &str,
+            _arguments: &serde_json::Value,
+        ) -> impl Future<Output = Result<serde_json::Value, McpError>> + Send {
+            std::future::ready(Ok(json!({"pong": true})))
+        }
+
+        fn reconnect(&self) -> impl Future<Output = ()> + Send {
+            std::future::ready(())
+        }
+
+        fn try_next_notification(&self) -> Option<McpNotification> {
+            self.queue.lock().expect("verrou de la file").pop_front()
+        }
+    }
+
+    /// Réécrit le contexte `moncontexte` : le toolset `G_src` avec les liaisons de rôle données
+    /// (Scenario « les sources de la pompe suivent les rôles du tour », trou de mutation B6,
+    /// run G-b).
+    #[cfg(feature = "workflow")]
+    async fn ecrire_contexte_src(db: &DatabaseConnection, roles: &[(&str, &str)]) {
+        let mut contexte = ToolsetContext::new("moncontexte".to_owned(), ContextLevel::User)
+            .expect("le contexte de réécriture se construit")
+            .with_toolset("G_src".to_owned())
+            .expect("la liste du contexte accepte le toolset");
+        for (role, serveur) in roles {
+            contexte = contexte
+                .with_role((*role).to_owned(), (*serveur).to_owned())
+                .expect("la liaison de réécriture est acceptée");
+        }
+        LymailleStores::new(db.clone(), "alice".to_owned())
+            .contexts()
+            .put_context(&contexte)
+            .await
+            .expect("le contexte est réécrit");
+    }
+
+    /// Scenario « les sources de la pompe suivent les rôles du tour » (lot 9, G4) : le premier
+    /// tour monte deux rôles, le second n'en monte qu'un ; la notification d'un connecteur du
+    /// premier tour n'est plus lue après le second, celle du connecteur monté à ce tour l'est.
+    #[cfg(feature = "workflow")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn les_sources_de_la_pompe_suivent_les_roles_du_tour() {
+        let db = db_test().await;
+        wire_catalog(&db).await;
+        let alice = compte(&db, "alice", false).await;
+        put_type(&db, "T_src", &[("role_a", false), ("role_b", false)]).await;
+        put_active_toolset(&db, &toolset("G_src", "1.0.0", Some("T_src")), None).await;
+        inserer_serveur(&db, "srv_a", "http://espion.invalid/a", "none", json!(["all"])).await;
+        inserer_serveur(&db, "srv_b", "http://espion.invalid/b", "none", json!(["all"])).await;
+        inserer_contexte(
+            &db,
+            alice.user_id,
+            "moncontexte",
+            &["G_src"],
+            &[("role_a", "srv_a"), ("role_b", "srv_b")],
+        )
+        .await;
+        put_agent(&db, &alice, &agent_deleguant("dev", &["reviewer"])).await;
+        put_agent(
+            &db,
+            &alice,
+            &sous_agent_avec_schema("reviewer", json!({"type": "object"})),
+        )
+        .await;
+        let files = Arc::new(FileFactory::default());
+        let mut deps = deps_with(
+            db.clone(),
+            Arc::new(ScriptedProvider::new(Vec::new())),
+            files.clone(),
+        );
+        deps.delegation = Some(table_pilotes().await);
+        let session = SessionId::new("s-g4-sources").expect("identifiant de session de test");
+        inserer_session(&deps, &alice, &session, "moncontexte", SessionKind::Work).await;
+
+        // Tour 1 : les deux rôles sont montés — la pompe compte deux sources.
+        let premier = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("le premier tour s'assemble");
+        let pilote = premier.delegation.as_ref().expect("le pilote est construit");
+        assert!(
+            format!("{:?}", pilote.pump).contains("source_count: 2"),
+            "le tour 1 monte deux rôles : {pilote:?}"
+        );
+
+        // « Le serveur émet » : une notification en file chez le connecteur de `role_b`.
+        files.push(
+            "http://espion.invalid/b",
+            McpNotification::new("srv_b", "methode-b", json!({})),
+        );
+
+        // Le contexte est réécrit : seul `role_a` reste lié (`role_b` devient sans liaison).
+        ecrire_contexte_src(&db, &[("role_a", "srv_a")]).await;
+
+        // Tour 2 : seul `role_a` est monté — la pompe compte une source, `role_b` est omis en
+        // avis, et la notification du connecteur du premier tour n'est plus lue.
+        let second = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("le second tour s'assemble");
+        let pilote = second.delegation.as_ref().expect("le pilote est retrouvé");
+        assert!(
+            format!("{:?}", pilote.pump).contains("source_count: 1"),
+            "le tour 2 ne monte qu'un rôle : {pilote:?}"
+        );
+        assert!(
+            second
+                .notices()
+                .contains(&"role role_b omitted: mcp server unavailable".to_owned()),
+            "le rôle sans liaison est omis en avis : {:?}",
+            second.notices()
+        );
+        let livre = pilote.pump.drain(&pilote.driver.hub(), deps.clock.now());
+        assert_eq!(
+            livre, 0,
+            "la notification d'un connecteur du premier tour n'est plus lue"
+        );
+        assert!(
+            pilote
+                .driver
+                .hub()
+                .poll()
+                .expect("le concentrateur sonde")
+                .is_empty(),
+            "aucun événement MCP n'atteint le concentrateur"
+        );
+
+        // Contrôle : une notification du connecteur monté à ce tour est lue.
+        files.push(
+            "http://espion.invalid/a",
+            McpNotification::new("srv_a", "methode-a", json!({})),
+        );
+        let livre = pilote.pump.drain(&pilote.driver.hub(), deps.clock.now());
+        assert_eq!(livre, 1, "la notification du connecteur monté à ce tour est lue");
+        let events = pilote.driver.hub().poll().expect("le concentrateur sonde");
+        assert_eq!(events.len(), 1, "un seul événement MCP atteint le concentrateur");
+
+        // Trous de mutation B6 : `set_sources` ne doit rien ignorer sur une liste vide — un tour
+        // sans aucun rôle monté vide la pompe (comptage 0).
+        ecrire_contexte_src(&db, &[]).await;
+        let troisieme = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("le troisième tour s'assemble");
+        let pilote = troisieme.delegation.as_ref().expect("le pilote est retrouvé");
+        assert!(
+            format!("{:?}", pilote.pump).contains("source_count: 0"),
+            "un tour sans aucun rôle vide la pompe : {pilote:?}"
+        );
+    }
+
+    /// Texte fixe versé dans la boîte du pilote par le watcher du Scenario (jamais le contenu
+    /// de l'événement déclencheur).
+    #[cfg(feature = "workflow")]
+    const FIN_DEPLOIEMENT: &str = "le déploiement est fini";
+
+    /// Les textes de tous les messages d'une requête, joints (Scenario de la boîte du pilote).
+    #[cfg(feature = "workflow")]
+    fn textes_requete(requete: &InferenceRequest) -> String {
+        requete
+            .messages()
+            .iter()
+            .map(|message| match message {
+                ::lymaille::Message::System { content, .. }
+                | ::lymaille::Message::User { content, .. }
+                | ::lymaille::Message::Assistant { content, .. }
+                | ::lymaille::Message::ToolResult { content, .. } => content.clone(),
+                _ => String::new(),
+            })
+            .collect::<Vec<String>>()
+            .join("\n")
+    }
+
+    /// Scenario « la boîte du pilote atteint le tour » (lot 9, G4) : un watcher dont la
+    /// notification fixe a été versée dans la boîte du pilote — le tour suivant porte ce texte,
+    /// jamais le contenu de l'événement déclencheur.
+    #[cfg(feature = "workflow")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn la_boite_du_pilote_atteint_le_tour() {
+        let db = db_test().await;
+        wire_catalog(&db).await;
+        let alice = compte(&db, "alice", false).await;
+        put_active_toolset(&db, &toolset("G_ping", "1.0.0", None), None).await;
+        inserer_contexte(&db, alice.user_id, "moncontexte", &["G_ping"], &[]).await;
+        put_agent(&db, &alice, &agent_deleguant("dev", &["reviewer"])).await;
+        put_agent(
+            &db,
+            &alice,
+            &sous_agent_avec_schema("reviewer", json!({"type": "object"})),
+        )
+        .await;
+        let provider = Arc::new(ScriptedProvider::new(vec![Ok(final_text("tres bien"))]));
+        let mut deps = deps_with(db.clone(), Arc::clone(&provider), SpyFactory::new());
+        deps.delegation = Some(table_pilotes().await);
+        let session = SessionId::new("s-g4-boite").expect("identifiant de session de test");
+        inserer_session(&deps, &alice, &session, "moncontexte", SessionKind::Work).await;
+
+        let mut assembled = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("la session Work s'assemble");
+        let pilote = assembled.delegation.as_ref().expect("le pilote est construit");
+
+        // Le watcher observe la source intégrée `workspace` ; l'événement déclencheur porte un
+        // contenu qui ne doit jamais atteindre la requête.
+        let watcher = Watcher::new(
+            "w1",
+            "workspace",
+            "true",
+            WatcherAction::Inject(FIN_DEPLOIEMENT.to_owned()),
+        )
+        .expect("le watcher de test se construit");
+        pilote
+            .driver
+            .watchers()
+            .add(watcher)
+            .expect("le watcher est armé");
+        let maintenant = deps.clock.now();
+        pilote
+            .driver
+            .hub()
+            .notify(
+                "workspace",
+                "fin",
+                json!({"leak": "CONTENU-EVENEMENT-INTERDIT"}),
+                maintenant,
+            )
+            .expect("l'événement parvient au concentrateur");
+        pilote
+            .driver
+            .tick(maintenant, false)
+            .expect("l'avance du pilote réussit");
+
+        let sortie = assembled
+            .run_turn("bonjour")
+            .await
+            .expect("le tour se joue sous l'annulation racine");
+        assert!(
+            sortie.response().contains("tres bien"),
+            "le tour rend la réponse scriptée : {:?}",
+            sortie.response()
+        );
+        let requetes = provider.requests();
+        assert!(!requetes.is_empty(), "au moins une requête au fournisseur");
+        for requete in &requetes {
+            let textes = textes_requete(requete);
+            assert!(
+                textes.contains(FIN_DEPLOIEMENT),
+                "la requête porte le texte fixe du watcher : {textes}"
+            );
+            assert!(
+                !textes.contains("CONTENU-EVENEMENT-INTERDIT"),
+                "la requête ne porte aucun contenu de l'événement déclencheur : {textes}"
+            );
+            assert!(
+                !requete.system_prompt().contains("CONTENU-EVENEMENT-INTERDIT"),
+                "le prompt système ne porte aucun contenu de l'événement déclencheur"
+            );
+        }
+    }
+
+    // ── Amendement du 2026-12-07 : le jeton interactif ne survit pas au tour ────────────────
+
+    /// Le jeton interactif des Scenario « le jeton interactif n'est jamais retenu après le tour »
+    /// et « un jeton émis par l'hôte garde la source » (./interactive/assemble.sdd).
+    #[cfg(feature = "workflow")]
+    const JETON_TEST: &str = "s3cr3t-token";
+
+    /// Ligne de `miryad_lymaille_mcp_servers` avec une référence d'authentification (le mode
+    /// `static` exige une référence — `build_auth`).
+    #[cfg(feature = "workflow")]
+    async fn inserer_serveur_avec_ref(
+        db: &DatabaseConnection,
+        name: &str,
+        url: &str,
+        auth_mode: &str,
+        auth_ref: &str,
+        groupes: serde_json::Value,
+    ) {
+        let actif = mcp_server::ActiveModel {
+            id: NotSet,
+            name: Set(name.to_owned()),
+            url: Set(url.to_owned()),
+            request_timeout_secs: Set(30),
+            connect_timeout_secs: Set(5),
+            auth_mode: Set(auth_mode.to_owned()),
+            auth_ref: Set(Some(auth_ref.to_owned())),
+            allowed_groups: Set(groupes),
+            created_at: Set(chrono::Utc::now()),
+        };
+        actif.insert(db).await.expect("ligne mcp_servers de test");
+    }
+
+    /// Hôte fixture du Scenario « un jeton émis par l'hôte garde la source » : `forward_token`
+    /// rend le jeton posé ; `resolve_mcp` garde son défaut (`Unprovided`, repli sur la table).
+    #[cfg(feature = "workflow")]
+    struct HoteJetton {
+        rendu: Option<String>,
+    }
+
+    #[cfg(feature = "workflow")]
+    #[::async_trait::async_trait]
+    impl crate::lymaille::host::LymailleHost for HoteJetton {
+        async fn forward_token(
+            &self,
+            _request: &crate::lymaille::host::McpRequest<'_>,
+            _caller: &CallerPrincipal,
+        ) -> Result<Option<Zeroizing<String>>, crate::lymaille::host::HostError> {
+            Ok(self.rendu.clone().map(Zeroizing::new))
+        }
+    }
+
+    /// Scenario « le jeton interactif n'est jamais retenu après le tour » (amendement du
+    /// 2026-12-07, DSD `DEC-6` amendé, `DEC-8` (d)) : un rôle `static` et un rôle `forward`
+    /// assemblés avec le jeton `s3cr3t-token` — la pompe ne compte que la source du rôle
+    /// `static`, l'authentification du connecteur `forward` n'est plus référencée après le
+    /// lâcher de la session assemblée, et le masqueur de la pompe ne masque pas le jeton.
+    #[cfg(feature = "workflow")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn le_jeton_interactif_n_est_jamais_retenu_apres_le_tour() {
+        let db = db_test().await;
+        wire_catalog(&db).await;
+        let alice = compte(&db, "alice", false).await;
+        put_type(&db, "T_jeton", &[("role_stat", false), ("role_fwd", false)]).await;
+        put_active_toolset(&db, &toolset("G_jeton", "1.0.0", Some("T_jeton")), None).await;
+        inserer_serveur_avec_ref(
+            &db,
+            "srv_stat",
+            "http://espion.invalid/stat",
+            "static",
+            "REF_STAT",
+            json!(["all"]),
+        )
+        .await;
+        inserer_serveur(
+            &db,
+            "srv_fwd",
+            "http://espion.invalid/fwd",
+            "forward",
+            json!(["all"]),
+        )
+        .await;
+        inserer_contexte(
+            &db,
+            alice.user_id,
+            "moncontexte",
+            &["G_jeton"],
+            &[("role_stat", "srv_stat"), ("role_fwd", "srv_fwd")],
+        )
+        .await;
+        put_agent(&db, &alice, &agent_deleguant("dev", &["reviewer"])).await;
+        put_agent(
+            &db,
+            &alice,
+            &sous_agent_avec_schema("reviewer", json!({"type": "object"})),
+        )
+        .await;
+        let files = Arc::new(FileFactory::default());
+        let mut deps = deps_with(
+            db.clone(),
+            Arc::new(ScriptedProvider::new(Vec::new())),
+            files.clone(),
+        );
+        deps.delegation = Some(table_pilotes().await);
+        let session = SessionId::new("s-jeton-interactif").expect("identifiant de session de test");
+        inserer_session(&deps, &alice, &session, "moncontexte", SessionKind::Work).await;
+
+        let assembled = assemble_session(
+            &deps,
+            &alice,
+            SessionKind::Work,
+            "dev",
+            &session,
+            Some(Zeroizing::new(JETON_TEST.to_owned())),
+            None,
+        )
+        .await
+        .expect("la session s'assemble avec le jeton interactif");
+        let pilote = assembled.delegation.clone().expect("le pilote est construit");
+        // Les deux rôles sont montés ; seul le `static` donne une source à la pompe.
+        assert!(
+            files
+                .files
+                .lock()
+                .expect("verrou des files")
+                .contains_key("http://espion.invalid/stat"),
+            "le rôle static est monté"
+        );
+        assert!(
+            format!("{:?}", pilote.pump).contains("source_count: 1"),
+            "seul le rôle static donne une source : {pilote:?}"
+        );
+
+        assembled.end_turn();
+        drop(assembled);
+
+        // La pompe compte toujours la source du rôle `static` ; l'authentification du
+        // connecteur `forward` n'est plus référencée par la table ni par le pilote — celle du
+        // `static` vit, tenue par sa source.
+        assert!(
+            format!("{:?}", pilote.pump).contains("source_count: 1"),
+            "après le tour la pompe ne compte que la source du rôle static : {pilote:?}"
+        );
+        assert!(
+            !files.auth_vivante("http://espion.invalid/fwd"),
+            "l'authentification forward n'est plus référencée après le lâcher de la session"
+        );
+        assert!(
+            files.auth_vivante("http://espion.invalid/stat"),
+            "l'authentification du rôle static vit, tenue par sa source"
+        );
+
+        // Le masqueur de la pompe ne connaît pas le jeton : une notification du connecteur
+        // `static` dont les paramètres portent la chaîne arrive telle quelle au concentrateur.
+        files.push(
+            "http://espion.invalid/stat",
+            McpNotification::new("srv_stat", "methode", json!({"jeton": JETON_TEST})),
+        );
+        let livre = pilote.pump.drain(&pilote.driver.hub(), deps.clock.now());
+        assert_eq!(livre, 1, "la notification du rôle static est lue");
+        let events = pilote.driver.hub().poll().expect("le concentrateur sonde");
+        let event = events
+            .first()
+            .expect("un seul événement MCP atteint le concentrateur");
+        assert!(
+            event.data().to_string().contains(JETON_TEST),
+            "le masqueur de la pompe ne masque pas le jeton interactif : {}",
+            event.data()
+        );
+    }
+
+    /// Scenario « un jeton émis par l'hôte garde la source » (amendement du 2026-12-07, DSD
+    /// `DEC-6` amendé, `DEC-5` (e)) : un rôle `forward` assemblé sans jeton interactif avec un
+    /// hôte dont `forward_token` rend un jeton — la pompe compte la source de ce rôle et relaye
+    /// ses notifications.
+    #[cfg(feature = "workflow")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn un_jeton_emis_par_lhote_garde_la_source() {
+        let db = db_test().await;
+        wire_catalog(&db).await;
+        let alice = compte(&db, "alice", false).await;
+        put_type(&db, "T_hote", &[("role_fwd", false)]).await;
+        put_active_toolset(&db, &toolset("G_hote", "1.0.0", Some("T_hote")), None).await;
+        inserer_serveur(
+            &db,
+            "srv_fwd2",
+            "http://espion.invalid/fwd2",
+            "forward",
+            json!(["all"]),
+        )
+        .await;
+        inserer_contexte(
+            &db,
+            alice.user_id,
+            "moncontexte",
+            &["G_hote"],
+            &[("role_fwd", "srv_fwd2")],
+        )
+        .await;
+        put_agent(&db, &alice, &agent_deleguant("dev", &["reviewer"])).await;
+        put_agent(
+            &db,
+            &alice,
+            &sous_agent_avec_schema("reviewer", json!({"type": "object"})),
+        )
+        .await;
+        let files = Arc::new(FileFactory::default());
+        let mut deps = deps_with(
+            db.clone(),
+            Arc::new(ScriptedProvider::new(Vec::new())),
+            files.clone(),
+        );
+        deps.delegation = Some(table_pilotes().await);
+        deps.host = Some(Arc::new(HoteJetton {
+            rendu: Some("jeton-hote".to_owned()),
+        }));
+        let session = SessionId::new("s-jeton-hote").expect("identifiant de session de test");
+        inserer_session(&deps, &alice, &session, "moncontexte", SessionKind::Work).await;
+
+        let assembled = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("le rôle forward au jeton de l'hôte est monté");
+        let pilote = assembled.delegation.clone().expect("le pilote est construit");
+        assert!(
+            format!("{:?}", pilote.pump).contains("source_count: 1"),
+            "le jeton émis par l'hôte garde la source : {pilote:?}"
+        );
+        assembled.end_turn();
+        drop(assembled);
+
+        // Contrôle : la notification du connecteur est relayée — la source vit dans la pompe.
+        files.push(
+            "http://espion.invalid/fwd2",
+            McpNotification::new("srv_fwd2", "methode", json!({})),
+        );
+        let livre = pilote.pump.drain(&pilote.driver.hub(), deps.clock.now());
+        assert_eq!(livre, 1, "la notification du rôle forward est relayée");
+    }
+
+    /// État de session persisté avec la liste de tâches donnée (trou de mutation B3, run G-b) :
+    /// le module `todo` relit sa liste de l'état persisté — la fixture pose cette liste avant
+    /// l'assemblage.
+    #[cfg(feature = "workflow")]
+    async fn inserer_session_avec_todo(
+        deps: &AssembleDeps,
+        caller: &CallerPrincipal,
+        session: &SessionId,
+        context: &str,
+        kind: SessionKind,
+        todo: Vec<serde_json::Value>,
+    ) {
+        let stores = LymailleStores::new(deps.db.clone(), caller.subject.clone());
+        let mut state = SessionState::new(
+            session.clone(),
+            AgentRef::new("dev", "empreinte"),
+            context,
+            BTreeMap::new(),
+            deps.clock.now(),
+        )
+        .with_kind(kind);
+        state.set_todo(todo);
+        stores
+            .sessions()
+            .save(&state)
+            .await
+            .expect("etat de session sauve");
+    }
+
+    /// Trous de mutation B2 (run G-b) : une session Config n'a pas de pilote, donc aucun module
+    /// `delegate`/`todo` — un toolset qui les déclare en dépendances est omis avec un avis fixe
+    /// (« a dependency is not available »), l'assemblage n'est pas fatal et aucun connecteur MCP
+    /// n'est rendu. La mutation « les modules de délégation sont au registre brut même sans
+    /// pilote » ferait assembler `G_del` et faire disparaître l'avis.
+    #[cfg(feature = "workflow")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn un_toolset_delegation_est_omis_pour_une_session_config() {
+        let db = db_test().await;
+        wire_catalog(&db).await;
+        let alice = compte(&db, "alice", false).await;
+        put_agent(&db, &alice, &agent("cfg", AgentKind::Config)).await;
+        put_active_toolset(&db, &toolset_delegation(), None).await;
+        inserer_contexte(&db, alice.user_id, "ctx_del_config", &["G_del"], &[]).await;
+        let spy = SpyFactory::new();
+        let mut deps = deps_with(
+            db.clone(),
+            Arc::new(ScriptedProvider::new(Vec::new())),
+            spy.clone(),
+        );
+        deps.delegation = Some(table_pilotes().await);
+        let session = SessionId::new("s-gb-config-omis").expect("identifiant de session de test");
+        inserer_session(&deps, &alice, &session, "ctx_del_config", SessionKind::Config).await;
+
+        let assembled = assemble_session(&deps, &alice, SessionKind::Config, "cfg", &session, None, None)
+            .await
+            .expect("l'omission d'un toolset n'est jamais fatale");
+        assert!(
+            assembled.delegation.is_none(),
+            "une session Config n'a pas de pilote"
+        );
+        assert!(
+            assembled
+                .notices()
+                .iter()
+                .any(|notice| notice.contains("toolset omitted")
+                    && notice.contains("a dependency is not available")),
+            "le toolset qui déclare `delegate`/`todo` est omis à sa raison fixe : {:?}",
+            assembled.notices()
+        );
+        assert_eq!(spy.calls(), 0, "aucun connecteur MCP n'est rendu pour Config");
+    }
+
+    /// Trous de mutation B3 (run G-b) : la liste `todo` du pilote est relue de l'état persisté —
+    /// une tâche persistée est là à l'assemblage (`G_del::todos()` vaut 1) et le prochain
+    /// identifiant suit le plus grand lu (`ajouter` rend 2, pas 1). La mutation « liste neuve à
+    /// chaque assemblage » rendrait 0 puis 1.
+    #[cfg(feature = "workflow")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn la_todo_est_relue_de_l_etat() {
+        let db = db_test().await;
+        wire_catalog(&db).await;
+        let alice = compte(&db, "alice", false).await;
+        put_active_toolset(&db, &toolset("G_ping", "1.0.0", None), None).await;
+        put_active_toolset(&db, &toolset_delegation(), None).await;
+        inserer_contexte(&db, alice.user_id, "moncontexte", &["G_ping", "G_del"], &[]).await;
+        put_agent(&db, &alice, &agent_deleguant("dev", &["reviewer"])).await;
+        put_agent(
+            &db,
+            &alice,
+            &sous_agent_avec_schema("reviewer", json!({"type": "object"})),
+        )
+        .await;
+        let mut deps = deps_with(
+            db.clone(),
+            Arc::new(ScriptedProvider::new(Vec::new())),
+            SpyFactory::new(),
+        );
+        deps.delegation = Some(table_pilotes().await);
+        let session = SessionId::new("s-gb-todo-reprise").expect("identifiant de session de test");
+        inserer_session_avec_todo(
+            &deps,
+            &alice,
+            &session,
+            "moncontexte",
+            SessionKind::Work,
+            vec![json!({"id": 1, "text": "tache persistee", "status": "pending"})],
+        )
+        .await;
+
+        let assembled = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("la session Work s'assemble");
+        let pad = Scratchpad::new(assembled.engine());
+        let clock = SystemClock::new();
+        let redactor = Redactor::default();
+        let env = RunEnv::new("dev", &redactor, &clock);
+        let relue = pad.run("G_del::todos()", &CancelHandle::new(), &env).await;
+        assert!(
+            matches!(relue.status(), RunStatus::Ok),
+            "le module `todo` répond via le toolset : {:?}",
+            relue.status()
+        );
+        assert_eq!(
+            relue.text().trim(),
+            "1",
+            "la tâche persistée est relue de l'état : {}",
+            relue.text()
+        );
+        let ajoute = pad
+            .run("G_del::ajouter(\"nouvelle\")", &CancelHandle::new(), &env)
+            .await;
+        assert_eq!(
+            ajoute.text().trim(),
+            "2",
+            "le prochain identifiant suit le plus grand lu : {}",
+            ajoute.text()
+        );
+    }
+
+    /// Trous de mutation B3 (run G-b) : une liste relue illisible vaut une liste neuve **et un
+    /// avis fixe** (`todo list ignored`), jamais l'échec de la session.
+    #[cfg(feature = "workflow")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn une_todo_illisible_est_ignoree_avec_un_avis() {
+        let db = db_test().await;
+        wire_catalog(&db).await;
+        let alice = compte(&db, "alice", false).await;
+        put_active_toolset(&db, &toolset("G_ping", "1.0.0", None), None).await;
+        put_active_toolset(&db, &toolset_delegation(), None).await;
+        inserer_contexte(&db, alice.user_id, "moncontexte", &["G_ping", "G_del"], &[]).await;
+        put_agent(&db, &alice, &agent_deleguant("dev", &["reviewer"])).await;
+        put_agent(
+            &db,
+            &alice,
+            &sous_agent_avec_schema("reviewer", json!({"type": "object"})),
+        )
+        .await;
+        let mut deps = deps_with(
+            db.clone(),
+            Arc::new(ScriptedProvider::new(Vec::new())),
+            SpyFactory::new(),
+        );
+        deps.delegation = Some(table_pilotes().await);
+        let session = SessionId::new("s-gb-todo-illisible").expect("identifiant de session de test");
+        inserer_session_avec_todo(
+            &deps,
+            &alice,
+            &session,
+            "moncontexte",
+            SessionKind::Work,
+            vec![json!({"id": "pas-un-id", "text": "tache", "status": "pending"})],
+        )
+        .await;
+
+        let assembled = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("une liste illisible n'est jamais fatale");
+        assert!(
+            assembled
+                .notices()
+                .iter()
+                .any(|notice| notice.contains("todo list ignored")),
+            "l'avis fixe accompagne la liste neuve : {:?}",
+            assembled.notices()
+        );
+        let pad = Scratchpad::new(assembled.engine());
+        let clock = SystemClock::new();
+        let redactor = Redactor::default();
+        let env = RunEnv::new("dev", &redactor, &clock);
+        let relue = pad.run("G_del::todos()", &CancelHandle::new(), &env).await;
+        assert_eq!(
+            relue.text().trim(),
+            "0",
+            "la liste illisible est ignorée au profit d'une liste neuve : {}",
+            relue.text()
+        );
+    }
+
+    /// Trous de mutation B4 (run G-b, `Must` (c)) : le module `delegate` monte sous l'annulation
+    /// racine du tour — annuler la session annule un run déjà lancé. Le run est lancé **après**
+    /// l'annulation racine : un run sous un enfant déjà annulé se conclut `Cancelled` de façon
+    /// déterministe (le `settle` du registre lit d'abord `entry.cancel.is_cancelled()`). La
+    /// mutation « un handle neuf au lieu du clone de l'annulation racine » laisserait le run vivre.
+    #[cfg(feature = "workflow")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn annuler_le_tour_annule_un_run_delegate() {
+        let db = db_test().await;
+        wire_catalog(&db).await;
+        let alice = compte(&db, "alice", false).await;
+        put_active_toolset(&db, &toolset("G_ping", "1.0.0", None), None).await;
+        put_active_toolset(&db, &toolset_delegation(), None).await;
+        inserer_contexte(&db, alice.user_id, "moncontexte", &["G_ping", "G_del"], &[]).await;
+        put_agent(&db, &alice, &agent_deleguant("dev", &["reviewer"])).await;
+        put_agent(
+            &db,
+            &alice,
+            &sous_agent_avec_schema("reviewer", json!({"type": "object"})),
+        )
+        .await;
+        let provider = Arc::new(ScriptedProvider::new(vec![Ok(pad_call(
+            "G_ping::ping(); result::submit(#{ verdict: \"ok\" })",
+        ))]));
+        let mut deps = deps_with(db.clone(), Arc::clone(&provider), SpyFactory::new());
+        deps.delegation = Some(table_pilotes_avec(table_step_sur(
+            db.clone(),
+            Arc::clone(&provider),
+        )));
+        let session = SessionId::new("s-gb-annulation").expect("identifiant de session de test");
+        inserer_session(&deps, &alice, &session, "moncontexte", SessionKind::Work).await;
+
+        let assembled = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("la session Work s'assemble");
+        let pilote = assembled.delegation.as_ref().expect("le pilote est construit");
+        let pad = Scratchpad::new(assembled.engine());
+        let clock = SystemClock::new();
+        let redactor = Redactor::default();
+        let env = RunEnv::new("dev", &redactor, &clock);
+
+        // L'annulation racine du tour tombe avant le lancement : le run démarre déjà annulé.
+        assembled.cancel().cancel();
+        let lance = pad
+            .run("G_del::lancer(\"inspecter\")", &CancelHandle::new(), &env)
+            .await;
+        assert!(
+            matches!(lance.status(), RunStatus::Ok),
+            "le lancement sous annulation racine déjà annulée démarre le run : {:?}",
+            lance.status()
+        );
+        let run = ::lymaille::RunId::new(lance.text().trim()).expect("l'identifiant de run est rendu");
+        let outcome = pilote
+            .driver
+            .registry()
+            .wait(&run)
+            .await
+            .expect("le run se conclut");
+        assert!(
+            matches!(outcome.status(), SubagentStatus::Cancelled),
+            "l'annulation de la session annule le run lancé par `delegate` : {outcome:?}"
+        );
+    }
+
+    /// Trou de mutation M11 (validation du run G-b) : le seul texte libre que `delegate` rend au
+    /// script est la raison d'un échec (`result::fail`) ; le masqueur donné au module est la seule
+    /// barrière entre la clé ou le jeton du tour et le script de l'agent principal.
+    #[cfg(feature = "workflow")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn la_raison_dun_echec_delegue_est_masquee() {
+        let db = db_test().await;
+        wire_catalog(&db).await;
+        let alice = compte(&db, "alice", false).await;
+        put_active_toolset(&db, &toolset("G_ping", "1.0.0", None), None).await;
+        put_active_toolset(
+            &db,
+            &toolset_depends(
+                "G_raison",
+                "import \"delegate\" as d;\nfn raison(texte) { let id = d::start(\"reviewer\", texte); d::wait(id).reason }",
+                &["delegate"],
+            ),
+            None,
+        )
+        .await;
+        inserer_contexte(&db, alice.user_id, "moncontexte", &["G_ping", "G_raison"], &[]).await;
+        put_agent(&db, &alice, &agent_deleguant("dev", &["reviewer"])).await;
+        put_agent(
+            &db,
+            &alice,
+            &sous_agent_avec_schema("reviewer", json!({"type": "object"})),
+        )
+        .await;
+        let provider = Arc::new(ScriptedProvider::new(vec![Ok(pad_call(
+            "result::fail(\"echec avec jeton-de-tour-masque\")",
+        ))]));
+        let mut deps = deps_with(db.clone(), Arc::clone(&provider), SpyFactory::new());
+        deps.delegation = Some(table_pilotes_avec(table_step_sur(
+            db.clone(),
+            Arc::clone(&provider),
+        )));
+        let session = SessionId::new("s-gb-raison").expect("identifiant de session de test");
+        inserer_session(&deps, &alice, &session, "moncontexte", SessionKind::Work).await;
+
+        let assembled = assemble_session(
+            &deps,
+            &alice,
+            SessionKind::Work,
+            "dev",
+            &session,
+            Some(Zeroizing::new("jeton-de-tour-masque".to_owned())),
+            None,
+        )
+        .await
+        .expect("la session Work s'assemble");
+        let pad = Scratchpad::new(assembled.engine());
+        let clock = SystemClock::new();
+        let redactor = Redactor::default();
+        let env = RunEnv::new("dev", &redactor, &clock);
+        let lu = pad
+            .run("G_raison::raison(\"x\")", &CancelHandle::new(), &env)
+            .await;
+
+        assert!(
+            matches!(lu.status(), RunStatus::Ok),
+            "la raison est lue : {:?}",
+            lu.status()
+        );
+        assert!(
+            lu.text().contains("echec avec"),
+            "la raison arrive au script : {}",
+            lu.text()
+        );
+        assert!(
+            !lu.text().contains("jeton-de-tour-masque"),
+            "le jeton du tour est masqué avant le script : {}",
+            lu.text()
+        );
+    }
+
+    /// Trous de mutation B5 (run G-b, case G3) : sans pilote, aucun module `delegate`/`todo` ne
+    /// monte — leurs noms ne rejoignent **pas** la garde de collision. Un rôle MCP nommé
+    /// `delegate`, lié à un serveur valide, est monté normalement. La mutation « les noms sont
+    /// réservés inconditionnellement » refuserait l'assemblage en `Config`.
+    #[cfg(feature = "workflow")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn sans_table_un_role_nomme_delegate_est_monte() {
+        let db = db_test().await;
+        wire_catalog(&db).await;
+        let alice = compte(&db, "alice", false).await;
+        put_type(&db, "T_del_seul", &[("delegate", false)]).await;
+        inserer_serveur(
+            &db,
+            "srv_del_seul",
+            "http://espion.invalid/del-seul",
+            "none",
+            json!(["all"]),
+        )
+        .await;
+        put_active_toolset(&db, &toolset("G_del_seul", "1.0.0", Some("T_del_seul")), None).await;
+        put_agent(&db, &alice, &agent_deleguant("dev", &["reviewer"])).await;
+        put_agent(
+            &db,
+            &alice,
+            &sous_agent_avec_schema("reviewer", json!({"type": "object"})),
+        )
+        .await;
+        inserer_contexte(
+            &db,
+            alice.user_id,
+            "ctx_del_seul",
+            &["G_del_seul"],
+            &[("delegate", "srv_del_seul")],
+        )
+        .await;
+        let spy = SpyFactory::new();
+        let deps = deps_with(
+            db.clone(),
+            Arc::new(ScriptedProvider::new(Vec::new())),
+            spy.clone(),
+        );
+        // Pas de table : `deps.delegation` reste `None` — aucun pilote, aucun module.
+        let session = SessionId::new("s-gb-role-sans-table").expect("identifiant de session de test");
+        inserer_session(&deps, &alice, &session, "ctx_del_seul", SessionKind::Work).await;
+
+        let assembled = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("sans pilote, le rôle nommé `delegate` est monté");
+        assert!(
+            assembled.delegation.is_none(),
+            "sans table, aucun pilote ne monte"
+        );
+        assert!(
+            !assembled
+                .notices()
+                .iter()
+                .any(|notice| notice.contains("collides")),
+            "le rôle nommé `delegate` ne heurte aucune garde : {:?}",
+            assembled.notices()
+        );
+        assert_eq!(
+            spy.calls(),
+            1,
+            "le connecteur du rôle est rendu : {:?}",
+            spy.log()
         );
     }
 
@@ -2417,7 +4002,7 @@ mod tests {
         let deps = deps_with(
             db.clone(),
             Arc::new(ScriptedProvider::new(Vec::new())),
-            Arc::clone(&spy),
+            spy.clone(),
         );
         let session = SessionId::new("s-optional").expect("identifiant de session de test");
         inserer_session(&deps, &alice, &session, "moncontexte", SessionKind::Work).await;
@@ -2486,7 +4071,7 @@ mod tests {
         let deps = deps_with(
             db.clone(),
             Arc::new(ScriptedProvider::new(vec![Ok(final_text("config"))])),
-            Arc::clone(&spy),
+            spy.clone(),
         );
         let session = SessionId::new("s-config").expect("identifiant de session de test");
         inserer_session(&deps, &alice, &session, "", SessionKind::Config).await;
@@ -2547,7 +4132,7 @@ mod tests {
         let deps = deps_with(
             db.clone(),
             Arc::new(ScriptedProvider::new(Vec::new())),
-            Arc::clone(&spy),
+            spy.clone(),
         );
         let session = SessionId::new("s-token").expect("identifiant de session de test");
         inserer_session(&deps, &alice, &session, "moncontexte", SessionKind::Work).await;
@@ -2618,7 +4203,7 @@ mod tests {
         let deps = deps_with(
             db.clone(),
             Arc::new(ScriptedProvider::new(Vec::new())),
-            Arc::clone(&spy),
+            spy.clone(),
         );
         let session = SessionId::new("s-autre").expect("identifiant de session de test");
         inserer_session(&deps, &alice, &session, "commun", SessionKind::Work).await;
@@ -2928,7 +4513,7 @@ mod tests {
         let deps = deps_with(
             db.clone(),
             Arc::new(ScriptedProvider::new(Vec::new())),
-            Arc::clone(&spy),
+            spy.clone(),
         );
         let session = SessionId::new("s-collision").expect("identifiant de session de test");
         inserer_session(&deps, &alice, &session, "moncontexte", SessionKind::Work).await;
@@ -2990,7 +4575,7 @@ mod tests {
         let mut deps = deps_with(
             db.clone(),
             Arc::new(ScriptedProvider::new(Vec::new())),
-            Arc::clone(&spy),
+            spy.clone(),
         );
         deps.host_modules = Arc::new(registry);
         let session = SessionId::new("s-collision-hote").expect("identifiant de session de test");
@@ -3403,7 +4988,7 @@ mod tests {
         let deps = deps_with(
             db.clone(),
             Arc::new(ScriptedProvider::new(Vec::new())),
-            Arc::clone(&spy),
+            spy.clone(),
         );
         let session = SessionId::new("s-collision-memoire").expect("identifiant de session de test");
         inserer_session(&deps, &alice, &session, "moncontexte", SessionKind::Work).await;

@@ -228,10 +228,16 @@ pub(crate) struct MountDeps<'a> {
     pub(crate) mcp: &'a dyn McpConnectorFactory,
 }
 
-/// Connecteur du rôle selon sa liaison (étapes 2 et 3 de `mount_role`). Une liaison `Host` sans
-/// hôte dans les dépendances est un échec fermé (`Config`) : aucun connecteur n'est créé. Pour un
-/// serveur `forward` de la table, le jeton est celui de la session interactive, sinon celui que
-/// fournit l'hôte (`forward_token`, amendement du 2026-11-13, issue #82) — d'où l'`async`.
+/// Connecteur du rôle selon sa liaison (étapes 2 et 3 de `mount_role`), et le drapeau « le
+/// connecteur porte le jeton interactif de l'utilisateur » (amendement du 2026-12-07, DSD
+/// `DEC-6` amendé). Une liaison `Host` sans hôte dans les dépendances est un échec fermé
+/// (`Config`) : aucun connecteur n'est créé. Pour un serveur `forward` de la table, le jeton est
+/// celui de la session interactive, sinon celui que fournit l'hôte (`forward_token`, amendement
+/// du 2026-11-13, issue #82) — d'où l'`async`. Le drapeau vaut `true` uniquement pour une liaison
+/// de la table en mode `forward` montée avec un jeton interactif : `forward_token` rend le jeton
+/// interactif prioritaire, donc ce cas est exactement celui où le connecteur porte le jeton de
+/// l'utilisateur (aucune logique de résolution n'est dupliquée ici — le mode et la présence du
+/// jeton suffisent).
 async fn connector_for(
     deps: &MountDeps<'_>,
     caller: &CallerPrincipal,
@@ -239,7 +245,7 @@ async fn connector_for(
     role: &str,
     binding: RoleBinding,
     interactive_token: Option<&Zeroizing<String>>,
-) -> Result<Arc<dyn DynMcpConnector>, LymailleError> {
+) -> Result<(Arc<dyn DynMcpConnector>, bool), LymailleError> {
     match binding {
         RoleBinding::Host(grant) => {
             let host = deps
@@ -253,17 +259,21 @@ async fn connector_for(
                 context.to_owned(),
                 role.to_owned(),
             ));
-            Ok(deps.mcp.make(
-                &grant.url,
-                DEFAULT_REQUEST_TIMEOUT,
-                DEFAULT_CONNECT_TIMEOUT,
-                Some(auth),
+            Ok((
+                deps.mcp.make(
+                    &grant.url,
+                    DEFAULT_REQUEST_TIMEOUT,
+                    DEFAULT_CONNECT_TIMEOUT,
+                    Some(auth),
+                ),
+                false,
             ))
         }
         RoleBinding::Table(model) => {
             // `forward` : jeton interactif prioritaire, sinon celui de l'hôte (issue #82). Les
             // autres modes ne consultent ni l'un ni l'autre fournisseur.
-            let token = if auth_mode(&model.auth_mode) == McpAuthMode::Forward {
+            let forward = auth_mode(&model.auth_mode) == McpAuthMode::Forward;
+            let token = if forward {
                 forward_token(
                     deps.host.map(|host| &**host),
                     caller,
@@ -277,11 +287,18 @@ async fn connector_for(
             };
             let auth = build_auth(&model, Arc::clone(deps.secrets), token)?
                 .map(|sea_auth| Arc::new(sea_auth) as Arc<dyn DynMcpAuth>);
-            Ok(deps.mcp.make(
-                &model.url,
-                timeout(model.request_timeout_secs),
-                timeout(model.connect_timeout_secs),
-                auth,
+            // Le connecteur porte le jeton interactif seulement en mode `forward` avec ce jeton :
+            // un `static` porte le secret résolu, un `none` aucune auth, et un `forward` sans
+            // jeton interactif porte le jeton émis par l'hôte (`forward_token`).
+            let porte_jeton_interactif = forward && interactive_token.is_some();
+            Ok((
+                deps.mcp.make(
+                    &model.url,
+                    timeout(model.request_timeout_secs),
+                    timeout(model.connect_timeout_secs),
+                    auth,
+                ),
+                porte_jeton_interactif,
             ))
         }
     }
@@ -290,11 +307,16 @@ async fn connector_for(
 /// Rôle monté avec sa source de notifications (amendement du 2026-12-07, DSD `FR-10`, `DEC-6`,
 /// `DEC-8` (d)) : le module et la source partagent le **même** connecteur — un seul connecteur par
 /// rôle, jamais un second client. La source ne porte ni le jeton, ni l'URL, ni le sujet.
-#[allow(dead_code)] // provisoire : consommateur ../interactive/assemble.sdd, run G-b.
+///
+/// `source` vaut `None` quand le connecteur porte le **jeton interactif de l'utilisateur**
+/// (amendement du 2026-12-07, arbitré après la validation de G4) : liaison de la table en auth
+/// `forward` avec `interactive_token` `Some` — la crate ne garde jamais un jeton d'utilisateur
+/// au-delà du tour, donc ce connecteur n'est pas donné à la pompe et ses notifications ne sont
+/// pas relayées. Toute autre liaison — hôte, `static`, `none`, `forward` au jeton émis par l'hôte
+/// — rend `Some`.
 pub(crate) struct MountedRole {
     pub(crate) module: rhai::Module,
-    #[allow(dead_code)] // provisoire : consommateur ../interactive/assemble.sdd, run G-b.
-    pub(crate) source: Arc<dyn NotificationSource>,
+    pub(crate) source: Option<Arc<dyn NotificationSource>>,
 }
 
 /// Monte le rôle `role` du contexte `context` : résolution de la liaison, connecteur, module Rhai
@@ -307,7 +329,6 @@ pub(crate) struct MountedRole {
 /// par `mcp_module`, une notification émise ensuite est reçue sans autre appel. Aucune connexion
 /// n'est ouverte pour un rôle refusé.
 #[allow(clippy::too_many_arguments)] // Signature fixée par ./mcp_mount.sdd (amendement 2026-11-07, paramètre `taken`).
-#[allow(dead_code)] // provisoire : consommateur ../interactive/assemble.sdd, run G-b.
 pub(crate) async fn mount_role_watched(
     deps: &MountDeps<'_>,
     caller: &CallerPrincipal,
@@ -334,18 +355,22 @@ pub(crate) async fn mount_role_watched(
         bound_server,
     )
     .await?;
-    let connector = connector_for(deps, caller, context, role, binding, interactive_token).await?;
+    let (connector, porte_jeton_interactif) =
+        connector_for(deps, caller, context, role, binding, interactive_token).await?;
     // Un seul connecteur par rôle : une copie va au module (`DynConnector`), l'autre à la source
-    // (`ConnectorSource`). `lymaille` 0.4.0 (`DEC-32`) : `mcp_module` rend le `rhai::Module` du
-    // rôle ; un nom de rôle invalide le fait échouer ici même — l'erreur `Store` est celle d'avant
-    // la migration, conservée telle quelle. L'appelant enregistre le module
-    // (`Capabilities::with_module`) ; un nom déjà pris est sa garde, la même `Config`.
+    // (`ConnectorSource`) — sauf si le connecteur porte le jeton interactif de l'utilisateur
+    // (amendement du 2026-12-07, DSD `DEC-6` amendé) : la source vaut alors `None`, la crate ne
+    // garde aucun jeton d'utilisateur au-delà du tour. `lymaille` 0.4.0 (`DEC-32`) : `mcp_module`
+    // rend le `rhai::Module` du rôle ; un nom de rôle invalide le fait échouer ici même — l'erreur
+    // `Store` est celle d'avant la migration, conservée telle quelle. L'appelant enregistre le
+    // module (`Capabilities::with_module`) ; un nom déjà pris est sa garde, la même `Config`.
     let module = mcp_module(role, Arc::new(DynConnector(Arc::clone(&connector))), env)
         .await
         .map_err(|error| LymailleError::Store(error.to_string()))?;
     Ok(MountedRole {
         module,
-        source: Arc::new(ConnectorSource(connector)),
+        source: (!porte_jeton_interactif)
+            .then(|| Arc::new(ConnectorSource(connector)) as Arc<dyn NotificationSource>),
     })
 }
 
@@ -989,8 +1014,11 @@ mod tests {
             vec!["https://sbx/mcp".to_string()],
             "l'espion n'est créé qu'une fois : module et source partagent le connecteur"
         );
-        let notification = monte
+        // Liaison hôte : la source est rendue (`Some`) — seul le jeton interactif la retire.
+        let source = monte
             .source
+            .expect("la source d'un rôle servi par l'hôte est rendue");
+        let notification = source
             .try_next()
             .expect("la source rend la notification du connecteur");
         assert_eq!(
@@ -999,7 +1027,7 @@ mod tests {
             "c'est la notification poussée sur la file du connecteur"
         );
         assert!(
-            monte.source.try_next().is_none(),
+            source.try_next().is_none(),
             "puis la source rend None, sans appel intermédiaire d'outil"
         );
         // Le module rendu est bien le module accordé : enregistré sous le nom du rôle, son outil
@@ -1101,7 +1129,7 @@ mod tests {
         )
         .await
         .expect("la liaison du rôle servi par l'hôte est résolue");
-        let connecteur = connector_for(&deps, &alice, "G_prod", "sandbox", binding, None)
+        let (connecteur, _porte) = connector_for(&deps, &alice, "G_prod", "sandbox", binding, None)
             .await
             .expect("le connecteur du rôle est construit");
         let source = ConnectorSource(connecteur);
@@ -1158,10 +1186,11 @@ mod tests {
             "notifications/resources/updated",
             json!({}),
         ));
-        let notification = monte
+        // Liaison hôte : la source est rendue (`Some`).
+        let source = monte
             .source
-            .try_next()
-            .expect("la notification émise ensuite est lue");
+            .expect("la source d'un rôle servi par l'hôte est rendue");
+        let notification = source.try_next().expect("la notification émise ensuite est lue");
         assert_eq!(
             notification.method(),
             "notifications/resources/updated",
@@ -1171,6 +1200,97 @@ mod tests {
             spy.listages(),
             listages_avant,
             "lire la notification ne déclenche aucun autre appel"
+        );
+    }
+
+    /// Scenario « un rôle forward au jeton interactif n'a pas de source » (amendement du
+    /// 2026-12-07, DSD `DEC-6` amendé, `DEC-8` (d)) : `forward` monté avec le jeton interactif →
+    /// `source: None` (le module est accordé) ; `static` → `Some` ; `forward` au jeton émis par
+    /// l'hôte, sans jeton interactif → `Some`.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn un_role_forward_au_jeton_interactif_na_pas_de_source() {
+        let db = db_migre().await;
+        let alice = compte(&db, "alice").await;
+        inserer_serveur(&db, "fwd2", "forward", None).await;
+        inserer_serveur(&db, "stat2", "static", Some("REF_STAT2")).await;
+        let spy = SpyFactory::default();
+        let secrets: Arc<dyn SecretResolver> = Arc::new(FixedSecret);
+        let jeton = Zeroizing::new("s3cr3t-token".to_owned());
+        let sans_hote = MountDeps {
+            db: &db,
+            secrets: &secrets,
+            host: None,
+            mcp: &spy,
+        };
+
+        // `forward` avec le jeton interactif : le module est accordé, mais aucune source — le
+        // connecteur porteur du jeton de l'utilisateur n'est jamais gardé.
+        let monte = mount_role_watched(
+            &sans_hote,
+            &alice,
+            "G_prod",
+            "fwd2",
+            Some("fwd2"),
+            Some(&jeton),
+            &[],
+            env(),
+        )
+        .await
+        .expect("le rôle forward est monté avec le jeton du tour");
+        assert!(
+            monte.source.is_none(),
+            "le connecteur porteur du jeton interactif n'a pas de source"
+        );
+        // Le module accordé reste appelable : le connecteur vit dans le module.
+        let mut moteur = rhai::Engine::new();
+        let _enregistre = moteur.register_static_module("fwd2", Arc::new(monte.module));
+        let _pong = moteur
+            .eval::<rhai::Dynamic>("fwd2::ping(#{})")
+            .expect("le module accordé appelle son outil");
+
+        // `static` : la source est rendue.
+        let monte_stat = mount_role_watched(
+            &sans_hote,
+            &alice,
+            "G_prod",
+            "stat2",
+            Some("stat2"),
+            None,
+            &[],
+            env(),
+        )
+        .await
+        .expect("le serveur static est monté");
+        assert!(
+            monte_stat.source.is_some(),
+            "le rôle static garde sa source, quel que soit le jeton interactif"
+        );
+
+        // `forward` au jeton émis par l'hôte, sans jeton interactif : la source est rendue.
+        let avec_jeton: SharedHost = Arc::new(HoteForward {
+            rendu: Ok(Some("jeton-hote".to_owned())),
+        });
+        let deps_hote = MountDeps {
+            db: &db,
+            secrets: &secrets,
+            host: Some(&avec_jeton),
+            mcp: &spy,
+        };
+        let monte_hote = mount_role_watched(
+            &deps_hote,
+            &alice,
+            "G_prod",
+            "fwd2",
+            Some("fwd2"),
+            None,
+            &[],
+            env(),
+        )
+        .await
+        .expect("le rôle forward au jeton de l'hôte est monté");
+        assert!(
+            monte_hote.source.is_some(),
+            "le jeton émis par l'hôte (décision de l'hôte, `DEC-5` (e)) garde la source"
         );
     }
 }
