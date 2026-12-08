@@ -3426,9 +3426,9 @@ checksum = "112b39cec0b298b6c1999fee3e31427f74f676e4cb9879ed1a121b43661a4154"
 
 [[package]]
 name = "lymaille"
-version = "0.6.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c91f81463598827d79813c63e3d3a09eaaabab3b51a2a31d19d4d0f7d3841f76"
+checksum = "df5138b716fe17dcba7c3c9b69e2decf99819ea426ee78ab982ae7cbbd64d01c"
 dependencies = [
  "base64 0.23.1",
  "futures-core",
@@ -6295,9 +6295,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.154"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",

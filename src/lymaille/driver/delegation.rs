@@ -292,21 +292,21 @@ impl<L: SubagentLauncher> DelegationDriver<L> {
         Arc::clone(&self.deps.hub)
     }
 
-    /// L'ensemble des watchers de la session — accesseur de test, lu seulement par les tests de
-    /// `./delegation.rs` et du montage interactif.
-    // Gatingué test : aucun consommateur de production — seuls les tests de ./delegation.rs et
-    // du montage interactif l'empruntent (amendement du 2026-12-08). ./delegation.sdd.
-    #[cfg(test)]
+    /// L'ensemble des watchers de la session — accesseur de production, lu par le montage du
+    /// module `watch` de `../interactive/assemble.sdd` (`Must` (c2), lot 9 run W).
+    // Allow conservé : consommateur l'assemblage interactif, gatingué `workflow` ; sous
+    // `lymaille` seule, aucun appelant de production. ./delegation.sdd.
+    #[allow(dead_code)]
     #[must_use]
     pub(crate) fn watchers(&self) -> Arc<WatcherSet> {
         Arc::clone(&self.deps.watchers)
     }
 
-    /// La source des minuteurs de la session — accesseur de test du montage interactif.
-    // Gatingué test : aucun consommateur de production — seuls les tests du montage interactif
-    // l'empruntent, gatingués `workflow` ; sous `lymaille` seule, aucun appelant (le gate porte
-    // `workflow` pour cela). Amendement du 2026-12-08. ./delegation.sdd.
-    #[cfg(all(test, feature = "workflow"))]
+    /// La source des minuteurs de la session — accesseur de production, lu par le montage du
+    /// module `watch` de `../interactive/assemble.sdd` (`Must` (c2), lot 9 run W).
+    // Allow conservé : consommateur l'assemblage interactif, gatingué `workflow` ; sous
+    // `lymaille` seule, aucun appelant de production. ./delegation.sdd.
+    #[allow(dead_code)]
     #[must_use]
     pub(crate) fn timers(&self) -> Arc<TimerSource> {
         Arc::clone(&self.deps.timers)

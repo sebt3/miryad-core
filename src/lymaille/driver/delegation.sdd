@@ -50,7 +50,8 @@ Tasks:
     Validé 2026-12-06 (synthèse validator PASS, aucun écart bloquant : `run_handles: Option<…>`, `Debug` « comptes seulement » (`None` compte 0), `handles_of` pure, `Err` → `None` + trace `warn` à message fixe, `Ok` → `Some` ; test sans `#[ignore]` des deux branches ; 42 tests `lymaille::driver` sur `complet`, `vanyline`, `lymaille` seule, clippy `--all-targets -D warnings` rc 0 sur les cinq profils, `cargo doc`, `specdd lint`. Non bloquants consignés : le test ne provoque pas un vrai registre illisible (verrou privé à `lymaille`), la trace `warn` n'est pas capturée.)
   [x] Accesseurs sans consommateur (lot 9, run G-d, 2026-12-08) : `hub()`, `watchers()`, `timers()` passent sous `cfg(test)`, sans `#[allow(dead_code)]` ; ./delegation.rs.
     Validé 2026-12-08 (run G-d, validator PASS ; fmt ; `lymaille::` complet 746, vanyline 730, `workflow,lymaille` 671, `lymaille` 622 ; `workflow::` 309 ; clippy `-D warnings` rc 0 sur ces quatre profils, `defaut` et `socle` ; `cargo hack --each-feature clippy` rc 0 ; `specdd lint` 0/0). `timers()` est sous `cfg(all(test, feature = "workflow"))`.
-  [ ] `watchers()` et `timers()` de production (lot 9, run W) : leur `cfg(test)` tombe ; ./delegation.rs, avec la case « module `watch` » de ../interactive/assemble.sdd.
+  [x] `watchers()` et `timers()` de production (lot 9, run W) : leur `cfg(test)` tombe ; ./delegation.rs, avec la case « module `watch` » de ../interactive/assemble.sdd.
+    Validé 2026-12-08 (validator PASS ; fmt ; `lymaille::` complet 750, vanyline 734, `workflow,lymaille` 675, `lymaille` 622 ; `workflow::` 309 ; clippy `-D warnings` rc 0 sur six profils ; `cargo hack --each-feature` ; `specdd lint` 0/0).
 
 Done when:
   Les `Scenario` sont verts sous `lymaille` ; la spec est relue et approuvée avant ./delegation.rs.

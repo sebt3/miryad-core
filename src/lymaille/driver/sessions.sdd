@@ -53,7 +53,8 @@ Tasks:
   [x] Retrait de `replace` (lot 9, run G-d, 2026-12-08 : sans consommateur depuis le registre figé, DSD `DEC-8` (c)) : la méthode et son test disparaissent de ./sessions.rs ; la mention de `replace` dans la case ci-dessus est historique.
     Validé 2026-12-08 (run G-d, validator PASS ; fmt ; `lymaille::` complet 746, vanyline 730, `workflow,lymaille` 671, `lymaille` 622 ; `workflow::` 309 ; clippy `-D warnings` rc 0 sur ces quatre profils, `defaut` et `socle` ; `cargo hack --each-feature clippy` rc 0 ; `specdd lint` 0/0).
   [ ] Épinglage (lot 9, run H-a) : `pin`, `unpin`, `is_pinned`, `expire`, `pinned` et le plafond ; tests d'abord (instants construits par `Timestamp`), puis ./sessions.rs. Les allows provisoires de cette partie citent `../interactive/manager.sdd`.
-  [ ] Réglages de `watch` (lot 9, run W, 2026-12-08) : `with_watch`, `watch_settings` ; test d'abord (défaut, puis valeur posée vue par un clone), puis ./sessions.rs.
+  [x] Réglages de `watch` (lot 9, run W, 2026-12-08) : `with_watch`, `watch_settings` ; test d'abord (défaut, puis valeur posée vue par un clone), puis ./sessions.rs.
+    Validé 2026-12-08 (validator PASS ; fmt ; `lymaille::` complet 750, vanyline 734, `workflow,lymaille` 675, `lymaille` 622 ; `workflow::` 309 ; clippy `-D warnings` rc 0 sur six profils ; `cargo hack --each-feature` ; `specdd lint` 0/0).
 
 Done when:
   Les `Scenario` sont verts sous `workflow` et `lymaille` ; la spec est relue et approuvée avant ./sessions.rs.

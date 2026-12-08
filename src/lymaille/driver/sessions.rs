@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use ::lymaille::SessionId;
+use ::lymaille::{SessionId, WatchSettings};
 
 use crate::lymaille::driver::delegation::DelegationDriver;
 use crate::lymaille::driver::launcher::{LauncherScope, SessionSubagentLauncher};
@@ -56,6 +56,7 @@ impl fmt::Debug for SessionDelegation {
 pub struct DelegationSessions {
     limits: DelegationLimits,
     step: Arc<SubagentStep>,
+    watch_settings: WatchSettings,
     inner: Arc<Mutex<HashMap<SessionId, Arc<SessionDelegation>>>>,
 }
 
@@ -64,6 +65,7 @@ impl Clone for DelegationSessions {
         Self {
             limits: self.limits,
             step: Arc::clone(&self.step),
+            watch_settings: self.watch_settings.clone(),
             inner: Arc::clone(&self.inner),
         }
     }
@@ -91,8 +93,27 @@ impl DelegationSessions {
         Ok(Self {
             limits,
             step,
+            watch_settings: WatchSettings::default(),
             inner: Arc::new(Mutex::new(HashMap::new())),
         })
+    }
+
+    /// Pose les réglages du module `watch` que l'assemblage monte
+    /// (`./sessions.sdd`, amendement du 2026-12-08, lot 9 run W) : sans cet appel,
+    /// [`WatchSettings::default`] — tours automatiques refusés à l'agent.
+    #[must_use]
+    pub fn with_watch(self, settings: WatchSettings) -> Self {
+        Self {
+            watch_settings: settings,
+            ..self
+        }
+    }
+
+    /// Les réglages du module `watch` (`./sessions.sdd`, amendement du 2026-12-08), rendus en
+    /// clone.
+    #[must_use]
+    pub fn watch_settings(&self) -> WatchSettings {
+        self.watch_settings.clone()
     }
 
     /// Les bornes de la délégation (`Copy`).
@@ -364,6 +385,36 @@ mod tests {
         assert!(
             matches!(error, LymailleError::InvalidDefinition(_)),
             "le refus est une définition invalide, obtenu `{error}`"
+        );
+    }
+
+    // Scenario « Réglages de watch » (lot 9, run W, 2026-12-08, ./sessions.sdd) : sans
+    // `with_watch`, les réglages par défaut (tours automatiques refusés à l'agent) ; la valeur
+    // posée est vue par un clone et la table d'origine conserve les siens.
+    #[tokio::test]
+    async fn les_reglages_de_watch_sont_partages_par_les_clones() {
+        let step = step().await;
+        let table = DelegationSessions::new(DelegationLimits::default(), Arc::clone(&step))
+            .expect("la table se construit sur des bornes valides");
+        assert_eq!(
+            table.watch_settings(),
+            ::lymaille::WatchSettings::default(),
+            "sans with_watch, les réglages par défaut"
+        );
+        let reglee = table
+            .clone()
+            .with_watch(::lymaille::WatchSettings::default().allow_turn_launch(true));
+        assert!(
+            reglee.watch_settings().turn_launch_allowed(),
+            "with_watch pose l'autorisation des tours automatiques"
+        );
+        assert!(
+            reglee.clone().watch_settings().turn_launch_allowed(),
+            "un clone partage les réglages"
+        );
+        assert!(
+            !table.watch_settings().turn_launch_allowed(),
+            "la table sans with_watch garde les réglages par défaut"
         );
     }
 
