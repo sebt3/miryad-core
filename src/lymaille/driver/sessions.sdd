@@ -20,7 +20,6 @@ Exposes:
     `limits(&self) -> DelegationLimits` ; `step(&self) -> Arc<SubagentStep>` (ces trois-là `pub`, **toutes les autres méthodes `pub(crate)`** : elles portent `SessionDelegation`, `pub(crate)`) ;
     `get(&self, id: &SessionId) -> Option<Arc<SessionDelegation>>` ;
     `get_or_insert(&self, id: &SessionId, entry: Arc<SessionDelegation>) -> Arc<SessionDelegation>` — rend l'entrée **déjà présente** si elle existe (celle fournie est alors ignorée), sinon insère et rend la fournie ;
-    `replace(&self, id: &SessionId, entry: Arc<SessionDelegation>) -> Option<Arc<SessionDelegation>>` — remplace (reconstruction, `DEC-8` (c)), l'épinglage de la session est **conservé** ;
     `forget(&self, id: &SessionId) -> bool` — retire le pilote **et** l'épinglage ;
     `pin(&self, id: &SessionId, now: Timestamp) -> PinOutcome` ; `unpin(&self, id: &SessionId) -> bool` ; `is_pinned(&self, id: &SessionId) -> bool` ;
     `expire(&self, now: Timestamp) -> Vec<SessionId>` ; `pinned(&self) -> Vec<(SessionId, Arc<SessionDelegation>)>` (ordre croissant de l'identifiant).
@@ -50,6 +49,7 @@ Depends on:
 Tasks:
   [x] Table des pilotes (lot 9, run G-a) : `new`, `limits`, `step`, `get`, `get_or_insert`, `replace`, `forget` et `SessionDelegation` ; tests d'abord (un pilote à lanceur factice, comme les tests de ./store.sdd), puis ./sessions.rs. Les `#[allow(dead_code)]` provisoires citent cette spec et `../interactive/assemble.sdd` (consommateur).
     Validé 2026-12-07 (synthèse validator PASS, aucun écart bloquant ; fmt ; suite `lymaille::` entière sur `complet` 708, `vanyline` 692, `workflow,lymaille` 633, `lymaille` 616 ; `workflow::` 309 ; `defaut` 623 et `socle` 183 ; clippy `-D warnings` rc 0 sur `complet`, `vanyline`, `workflow,lymaille`, `lymaille`, `defaut`, `socle` ; `specdd lint` 0/0). `new`, `limits`, `step`, `get`, `get_or_insert` (atomique, rend l'entrée existante), `replace`, `forget` ; `pin`, `unpin`, `is_pinned`, `expire`, `pinned` restent à écrire (case « Épinglage », run H-a). Mutations rouges (`get_or_insert` qui remplace).
+  [ ] Retrait de `replace` (lot 9, run G-d, 2026-12-08 : sans consommateur depuis le registre figé, DSD `DEC-8` (c)) : la méthode et son test disparaissent de ./sessions.rs ; la mention de `replace` dans la case ci-dessus est historique.
   [ ] Épinglage (lot 9, run H-a) : `pin`, `unpin`, `is_pinned`, `expire`, `pinned` et le plafond ; tests d'abord (instants construits par `Timestamp`), puis ./sessions.rs. Les allows provisoires de cette partie citent `../interactive/manager.sdd`.
 
 Done when:
@@ -64,11 +64,6 @@ Scenario: forget retire le pilote et l'épinglage
   Given `s1` avec un pilote, épinglée
   When `forget(s1)` est appelée
   Then `true`, `get(s1)` rend `None`, `is_pinned(s1)` est faux et `pinned()` est vide ; un second `forget` rend `false`
-
-Scenario: replace conserve l'épinglage
-  Given `s1` épinglée avec le pilote `a`
-  When `replace(s1, b)` est appelée
-  Then elle rend `Some(a)`, `get(s1)` rend `b` et `is_pinned(s1)` reste vrai
 
 Scenario: des limites invalides sont refusées
   Given des limites dont `max_pinned_sessions` vaut 0
