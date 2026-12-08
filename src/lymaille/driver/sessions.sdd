@@ -17,6 +17,7 @@ Exposes:
   `PinOutcome` — `pub(crate) enum`, `Debug`, `PartialEq`, `Eq`, `Clone`, `Copy` : `Pinned`, `AlreadyPinned`, `Refused`.
   `DelegationSessions` — `pub struct`, `Clone` (l'état est partagé par un `Arc`), `Debug` manuel (nombres de pilotes et d'épinglés seulement) :
     `DelegationSessions::new(limits: DelegationLimits, step: Arc<SubagentStep>) -> Result<Self, LymailleError>` (`limits` validées par `DelegationLimits::validate`) ;
+    `with_watch(self, settings: lymaille::WatchSettings) -> Self` (`pub`, 2026-12-08 : les réglages du module `watch` que l'assemblage monte ; sans lui, `WatchSettings::default()`, tours automatiques refusés à l'agent) ; `watch_settings(&self) -> lymaille::WatchSettings` ;
     `limits(&self) -> DelegationLimits` ; `step(&self) -> Arc<SubagentStep>` (ces trois-là `pub`, **toutes les autres méthodes `pub(crate)`** : elles portent `SessionDelegation`, `pub(crate)`) ;
     `get(&self, id: &SessionId) -> Option<Arc<SessionDelegation>>` ;
     `get_or_insert(&self, id: &SessionId, entry: Arc<SessionDelegation>) -> Arc<SessionDelegation>` — rend l'entrée **déjà présente** si elle existe (celle fournie est alors ignorée), sinon insère et rend la fournie ;
@@ -52,6 +53,7 @@ Tasks:
   [x] Retrait de `replace` (lot 9, run G-d, 2026-12-08 : sans consommateur depuis le registre figé, DSD `DEC-8` (c)) : la méthode et son test disparaissent de ./sessions.rs ; la mention de `replace` dans la case ci-dessus est historique.
     Validé 2026-12-08 (run G-d, validator PASS ; fmt ; `lymaille::` complet 746, vanyline 730, `workflow,lymaille` 671, `lymaille` 622 ; `workflow::` 309 ; clippy `-D warnings` rc 0 sur ces quatre profils, `defaut` et `socle` ; `cargo hack --each-feature clippy` rc 0 ; `specdd lint` 0/0).
   [ ] Épinglage (lot 9, run H-a) : `pin`, `unpin`, `is_pinned`, `expire`, `pinned` et le plafond ; tests d'abord (instants construits par `Timestamp`), puis ./sessions.rs. Les allows provisoires de cette partie citent `../interactive/manager.sdd`.
+  [ ] Réglages de `watch` (lot 9, run W, 2026-12-08) : `with_watch`, `watch_settings` ; test d'abord (défaut, puis valeur posée vue par un clone), puis ./sessions.rs.
 
 Done when:
   Les `Scenario` sont verts sous `workflow` et `lymaille` ; la spec est relue et approuvée avant ./sessions.rs.
