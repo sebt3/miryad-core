@@ -693,11 +693,6 @@ impl SubagentStep {
     ///
     /// [`StepError`] quand le sous-agent n'a pas pu être assemblé ou mené — son message ne porte ni
     /// le jeton, ni le sujet, ni le nom du sous-agent, ni la tâche.
-    // Allow provisoire : son seul consommateur, le lanceur de session
-    // (`./../lymaille/driver/launcher.sdd`), est lui-même sans consommateur tant que l'assemblage
-    // interactif (`./../lymaille/interactive/assemble.sdd`, lot d'intégration) ne le construit pas —
-    // amendement 2026-12-06 de `./subagent_step.sdd`. Il disparaît avec lui.
-    #[allow(dead_code)]
     pub(crate) async fn run_delegated(&self, req: DelegatedRun) -> Result<SubagentOutcome, StepError> {
         let DelegatedRun {
             agent,
@@ -1417,11 +1412,6 @@ struct AgentRun {
 /// Requête d'un run délégué d'un sous-agent (amendement 2026-12-06, case 2/4, DSD
 /// `miryad-core/delegation-sessions` `FR-1`, `FR-2`) : ce que `./../lymaille/driver/launcher.sdd`
 /// adapte d'une `LaunchRequest` de `lymaille` pour appeler [`SubagentStep::run_delegated`].
-// Allow provisoire : son seul consommateur, le lanceur de session
-// (`./../lymaille/driver/launcher.sdd`), est lui-même sans consommateur tant que l'assemblage
-// interactif (`./../lymaille/interactive/assemble.sdd`, lot d'intégration) ne le construit pas —
-// amendement 2026-12-06 de `./subagent_step.sdd`. Il disparaît avec lui.
-#[allow(dead_code)]
 pub(crate) struct DelegatedRun {
     /// Nom du sous-agent, tel que la définition de l'agent principal le déclare.
     pub(crate) agent: String,

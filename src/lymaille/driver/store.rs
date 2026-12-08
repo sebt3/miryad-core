@@ -33,8 +33,8 @@ pub(crate) struct SharedExtras(Option<Arc<dyn StateExtras>>);
 impl SharedExtras {
     /// Les extras du tour, construits depuis `extras`.
     // Allow conservé : le constructeur n'est consommé que sous `workflow` (`TurnExtras`,
-    // ./../interactive/assemble.sdd, case G7, amendement du 2026-12-07) ; sous `lymaille` seule
-    // il n'a pas d'appelant de production. ./store.sdd.
+    // l'assemblage interactif) ; sous `lymaille` seule il n'a pas d'appelant de production.
+    // ./store.sdd.
     #[allow(dead_code)]
     #[must_use]
     pub(crate) fn new(extras: Arc<dyn StateExtras>) -> Self {

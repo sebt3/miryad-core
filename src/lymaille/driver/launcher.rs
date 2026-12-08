@@ -31,9 +31,6 @@ use crate::workflow::subagent_step::{DelegatedRun, SubagentStep};
 /// interactif du tour, posés par l'assemblage à chaque montage. Le `Debug` est manuel — jamais le
 /// jeton, jamais le contexte.
 #[derive(Clone)]
-// Allow provisoire : consommateur ./../interactive/assemble.sdd (lot d'intégration) ; l'allow
-// disparaît avec lui. ./launcher.sdd.
-#[allow(dead_code)]
 pub(crate) struct TurnScope {
     /// Le contexte de toolsets de la session, lu seul.
     context: ToolsetContext,
@@ -60,16 +57,10 @@ impl TurnScope {
 /// Porteur de la portée de tour (`./launcher.sdd`) : partagé par clone (`Arc<Mutex<…>>`) — deux
 /// clones partagent la même portée. `set` remplace la portée précédente ; `clear` l'efface.
 #[derive(Clone, Default, Debug)]
-// Allow provisoire : consommateur ./../interactive/assemble.sdd (lot d'intégration) ; l'allow
-// disparaît avec lui. ./launcher.sdd.
-#[allow(dead_code)]
 pub(crate) struct LauncherScope {
     inner: Arc<Mutex<Option<TurnScope>>>,
 }
 
-// Allow provisoire : consommateur ./../interactive/assemble.sdd (lot d'intégration) ; l'allow
-// disparaît avec lui. ./launcher.sdd.
-#[allow(dead_code)]
 impl LauncherScope {
     /// Pose la portée, en remplace la précédente.
     pub(crate) fn set(&self, scope: TurnScope) {
@@ -82,6 +73,10 @@ impl LauncherScope {
     }
 
     /// Whether a scope is set.
+    // Allow conservé : méthode contractuelle de ./launcher.sdd sans appelant de production —
+    // empruntée par les tests du montage interactif ; l'allow disparaît avec son premier
+    // consommateur de production. ./launcher.sdd.
+    #[allow(dead_code)]
     pub(crate) fn is_set(&self) -> bool {
         lock(&self.inner).is_some()
     }
@@ -111,9 +106,6 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// Lanceur de sous-agents d'une session interactive (`./launcher.sdd`) : il implémente
 /// `lymaille::SubagentLauncher` en déléguant à [`SubagentStep::run_delegated`], sous le sujet de la
 /// session. Le `Debug` est manuel — jamais le sujet, jamais le jeton.
-// Allow provisoire : consommateur ./../interactive/assemble.sdd (lot d'intégration) ; l'allow
-// disparaît avec lui. ./launcher.sdd.
-#[allow(dead_code)]
 pub(crate) struct SessionSubagentLauncher {
     step: Arc<SubagentStep>,
     subject: String,
@@ -127,9 +119,6 @@ impl fmt::Debug for SessionSubagentLauncher {
     }
 }
 
-// Allow provisoire : consommateur ./../interactive/assemble.sdd (lot d'intégration) ; l'allow
-// disparaît avec lui. ./launcher.sdd.
-#[allow(dead_code)]
 impl SessionSubagentLauncher {
     /// Construit le lanceur sur le step, le sujet de la session, la session parente et la portée de
     /// tour partagée avec l'assemblage.
@@ -153,9 +142,6 @@ impl SessionSubagentLauncher {
 /// (`StepError` : définition introuvable, droit réservé refusé, serveur MCP refusé…) ne remonte
 /// nulle part. Fonction à part pour que les Scenario en prouvent le contenu sans capture de trace
 /// (un subscriber installerait un test global susceptible de bloquer la suite).
-// Allow provisoire : consommateur ./../interactive/assemble.sdd (lot d'intégration) ; l'allow
-// disparaît avec lui. ./launcher.sdd.
-#[allow(dead_code)]
 fn warn_launch_failed() {
     tracing::warn!("delegated sub-agent launch failed");
 }
@@ -169,6 +155,12 @@ impl SubagentLauncher for SessionSubagentLauncher {
         let Some(current) = self.scope.current() else {
             return Err(DelegationError::Launch);
         };
+        // Identifiant de session du run (`./launcher.sdd`, `Must`, amendement du 2026-12-08) :
+        // **celui de la requête**, tel quel — neuf comme reprise. Le registre en dérive tout
+        // (`<parent de registre>-run-N`) sur un parent unique par pilote
+        // (`./../interactive/assemble.sdd`, `Must` (b)) : l'unicité après un redémarrage, un
+        // déchargement ou une reconstruction est celle du parent, et l'identifiant employé est
+        // toujours celui que le registre connaît (`records`, `RunInterrupted`, `resume`).
         let run = DelegatedRun {
             agent: request.subagent().to_owned(),
             task: request.task().to_owned(),
@@ -203,6 +195,7 @@ mod tests {
 
     use sea_orm::ConnectionTrait as _;
     use sea_orm::DatabaseConnection;
+    use sea_orm::sea_query::ExprTrait;
     use serde_json::json;
     use vynil_core::Semver;
 
@@ -466,10 +459,13 @@ mod tests {
     const SUBMIT_OK: &str = r#"result::submit(#{ verdict: "ok" })"#;
 
     /// La session parente des runs délégués d'un test — **unique par test** : le registre dérive
-    /// l'identifiant de session du run (`<parent>-<run>`), et le tour de garde de `lymaille` est
-    /// un static propre au processus, tenu par identifiant de session (`lymaille`
+    /// l'identifiant de session du run (`<parent de registre>-<run>`) et le tour de garde de
+    /// `lymaille` est un static propre au processus, tenu par identifiant de session (`lymaille`
     /// `runtime/turn.rs`, `GATE` ; au plus un tour actif par session) : deux tests partageant un
-    /// identifiant de session se heurtent à `TurnActive` en parallèle.
+    /// identifiant de session se heurtent à `TurnActive` en parallèle. Depuis l'amendement du
+    /// 2026-12-08 le lanceur emploie l'identifiant de la requête tel quel — l'unicité par test
+    /// reste celle du parent (et du parent de registre, `<parent>-x` pour le Scenario de
+    /// l'identifiant de la requête).
     fn parent(tag: &str) -> SessionId {
         SessionId::new(format!("session-principale-{tag}")).expect("un identifiant non vide est valide")
     }
@@ -501,6 +497,24 @@ mod tests {
                 .expect("le contexte de test se construit"),
             token: None,
         }
+    }
+
+    /// Identifiants de session persistés d'un sujet (`miryad_lymaille_sessions`).
+    async fn sessions_de_sujet(db: &DatabaseConnection, subject: &str) -> Vec<String> {
+        let mut select = sea_orm::sea_query::Query::select();
+        select
+            .column(sea_orm::sea_query::Alias::new("session_id"))
+            .from(sea_orm::sea_query::Alias::new("miryad_lymaille_sessions"))
+            .and_where(sea_orm::sea_query::Expr::col(sea_orm::sea_query::Alias::new("subject")).eq(subject));
+        db.query_all(&select)
+            .await
+            .expect("l'énumération des sessions réussit")
+            .into_iter()
+            .map(|row| {
+                row.try_get::<String>("", "session_id")
+                    .expect("session_id est un texte")
+            })
+            .collect()
     }
 
     // Scenario: sans portée de tour, rien n'est lancé
@@ -770,6 +784,70 @@ mod tests {
         assert!(
             !rendu.contains("alice"),
             "le sujet ne figure dans aucun Debug : {rendu}"
+        );
+    }
+
+    // Scenario: le lanceur emploie l'identifiant de la requête (2026-12-08)
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn le_lanceur_emploie_l_identifiant_de_la_requete() {
+        let db = test_db().await;
+        user(&db, "alice", false).await;
+        user(&db, "root", true).await;
+        wire_catalog(&db).await;
+        put_catalog_agent(&db, &sub_agent("G_sub", "tu rends un verdict")).await;
+        // Le run est retenu à la porte avant l'inférence : retenu, `records()` lit la session
+        // que le registre a dérivée ; relâché, le run se mène à son terme.
+        let provider = Arc::new(ScriptedProvider::new(vec![Ok(pad_call(SUBMIT_OK))]));
+        let started = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let gatees = GatedFactory {
+            provider: Arc::clone(&provider),
+            started: Arc::clone(&started),
+            release: Arc::clone(&release),
+        };
+        let step = build_step(db.clone(), Arc::new(gatees), None);
+        let scope = LauncherScope::default();
+        scope.set(tour_sans_jeton());
+        // Le lanceur porte la session réelle ; le registre est construit sur un parent distinct
+        // (`<parent>-x`) — la session du run dérive du parent du registre, pas de celui du
+        // lanceur, et le lanceur emploie l'identifiant de la requête tel quel.
+        let parent_id = parent("requete-identifiant");
+        let lanceur = Arc::new(SessionSubagentLauncher::new(
+            Arc::new(step),
+            "alice".to_owned(),
+            parent_id.clone(),
+            scope,
+        ));
+        let registre = registry(Arc::clone(&lanceur), "requete-identifiant-x");
+        let handle = registre
+            .start("G_sub", "inspecter", &CancelHandle::new())
+            .expect("le run démarre");
+        started.notified().await;
+        // Retenu, le registre porte la session qu'il a dérivée : `<parent>-x-run-1` — l'identifiant
+        // de la requête, sans suffixe.
+        let attendu = format!("{parent_id}-x-run-1");
+        let attendu_id = SessionId::new(&attendu).expect("un texte non vide fait un identifiant");
+        let records = registre.records().expect("le registre se lit");
+        assert!(
+            records.iter().any(|record| record.session() == &attendu_id),
+            "la session du run dans `records()` est `{attendu}` : {records:?}"
+        );
+        release.notify_one();
+        let outcome = registre.wait(handle.run()).await.expect("le run se conclut");
+        assert!(
+            matches!(outcome.status(), SubagentStatus::Valid),
+            "le run se mène à son terme : {outcome:?}"
+        );
+        // La session persistée du run est la même que celle de `records()` : elle est persistée
+        // sous cet identifiant, et alice n'a aucune autre session de sous-agent — ni sous
+        // `<parent>-run-1` (celui qu'un lanceur dérivant de sa propre session numéroterait), ni
+        // sous un suffixe quelconque.
+        let identifiants = sessions_de_sujet(&db, "alice").await;
+        assert_eq!(
+            identifiants,
+            vec![attendu.clone()],
+            "le run a persisté sa session sous l'identifiant de la requête : {identifiants:?}"
         );
     }
 }

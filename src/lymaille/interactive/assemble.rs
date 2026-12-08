@@ -43,6 +43,8 @@ use ::lymaille::ContextStore as _;
 use ::lymaille::ContextType;
 use ::lymaille::ContextTypeStore as _;
 use ::lymaille::DefaultStrategy;
+#[cfg(feature = "workflow")]
+use ::lymaille::Event;
 use ::lymaille::EventSink;
 use ::lymaille::InferenceError;
 use ::lymaille::InferenceProvider;
@@ -350,20 +352,43 @@ fn warn_todo_illisible() {
 
 /// Les extras du tour (`./assemble.sdd`, `Must` (f)) : le pilote de la session et la liste de
 /// tâches montée à ce tour. À chaque `save`, les valeurs du pilote sont posées d'abord, puis la
-/// todo — une liste illisible laisse la todo de l'état intacte. `Clone` de [`TodoList`] : un
-/// handle partagé, les clones voient les mêmes tâches.
+/// todo. Amendement du 2026-12-07 (e2), case G10 : quand la restauration a été refusée
+/// (`preserve_state`), les extras n'écrivent ni watchers, ni minuteurs, ni handles de runs — l'état
+/// en base reste intact ; la todo, elle, reste écrite (une todo saine même vide). Quand la todo de
+/// l'état était illisible à **ce** tour (`todo_illisible`), la todo n'est écrite que si la liste du
+/// tour n'est pas vide — la todo d'origine demeure tant qu'aucune tâche neuve n'y est ajoutée, qui
+/// la remplace alors. `Clone` de [`TodoList`] : un handle partagé, les clones voient les mêmes
+/// tâches.
 #[cfg(feature = "workflow")]
 struct TurnExtras {
     driver: Arc<DelegationDriver<SessionSubagentLauncher>>,
     todo: TodoList,
+    /// La restauration de l'état persisté a été refusée (`Must` (e2)) : les valeurs du pilote ne
+    /// sont pas écrites — la todo, elle, l'est (voir `apply_to`).
+    preserve_state: bool,
+    /// La todo de l'état était illisible à ce tour (avis « todo list ignored ») : la todo n'est
+    /// écrite que si la liste du tour porte une tâche — une liste vide laisse la todo d'origine
+    /// intacte.
+    todo_illisible: bool,
 }
 
 #[cfg(feature = "workflow")]
 impl StateExtras for TurnExtras {
     fn apply_to(&self, state: &mut SessionState) {
-        self.driver.apply_to(state);
+        if !self.preserve_state {
+            self.driver.apply_to(state);
+        }
         match self.todo.to_values() {
-            Ok(values) => state.set_todo(values),
+            Ok(values) => {
+                // Amendement du 2026-12-07 (e2), case G10 : une todo **illisible** à l'assemblage
+                // n'est écrite que dès que la liste du tour porte une tâche — tant qu'elle reste
+                // vide, la todo d'origine demeure ; la première tâche neuve la remplace. Une todo
+                // saine reste écrite à chaque sauvegarde, même vide (une liste vidée par l'agent
+                // serait persistée vide — `lymaille` 0.6.0 n'offre pourtant aucune suppression).
+                if !self.todo_illisible || !values.is_empty() {
+                    state.set_todo(values);
+                }
+            }
             Err(_poisoned) => warn_todo_illisible(),
         }
     }
@@ -555,8 +580,10 @@ async fn assemble_with(
     // Lot 9, run G-b (case G3, `Must` (c)) : les modules `delegate` et `todo` entrent dans le
     // registre brut avant `assemble(...)`, leurs noms rejoignent la garde `taken` avant tout
     // montage MCP. Sans pilote, aucun module — le comportement reste celui de l'avant-lot.
+    // Amendement du 2026-12-07 (e2), case G10 : le booléen signale une todo illisible à ce tour —
+    // les extras du tour n'écriront la todo que si la liste du tour porte une tâche.
     #[cfg(feature = "workflow")]
-    let (delegation_modules, delegation_todo, modules_notices) = modules_delegation(
+    let (delegation_modules, delegation_todo, todo_illisible, modules_notices) = modules_delegation(
         deps,
         &resolved,
         session,
@@ -676,6 +703,10 @@ async fn assemble_with(
             (Some(entry), Some(todo)) => SharedExtras::new(Arc::new(TurnExtras {
                 driver: Arc::clone(&entry.driver),
                 todo: todo.clone(),
+                // Amendement du 2026-12-07 (e2), case G10 : un état refusé n'est jamais
+                // réécrit ; une todo illisible à ce tour n'est pas écrasée.
+                preserve_state: entry.preserve_state,
+                todo_illisible,
             })),
             _ => SharedExtras::none(),
         };
@@ -1387,19 +1418,44 @@ fn configured_redactor(
 #[cfg(feature = "workflow")]
 const SOUS_AGENT_NON_DELEGABLE: &str = "sub-agent not delegable";
 
+/// L'`EventSink` du registre (lot 9, run G-d, case G11, amendement du 2026-12-08) : le
+/// `Reporter` de `lymaille` signe chaque événement qu'il publie avec son parent de registre —
+/// depuis l'amendement, l'identifiant du pilote, pas celui de la session cliente. Cet adaptateur
+/// remet l'identifiant de la session sur chaque événement avant de le donner au hub : aucun
+/// abonné ne voit le parent de registre comme session d'un événement.
+#[cfg(feature = "workflow")]
+struct RestaurateurDeSession {
+    /// La session cliente — la session à laquelle les abonnés s'attendent.
+    session: SessionId,
+    /// Le hub miryad, `EventSink` réel de la session.
+    inner: Arc<EventHub>,
+}
+
+#[cfg(feature = "workflow")]
+impl EventSink for RestaurateurDeSession {
+    fn emit(&self, mut event: Event) {
+        event.session = self.session.clone();
+        self.inner.emit(event);
+    }
+}
+
 /// Le pilote de la session (lot 9, `Must` (b), DSD `miryad-core/delegation-sessions` `DEC-8` (a)) :
 /// sous table, session `Work` et définition acceptée par `MainAgent::from_definition` (une session
 /// `Config` et un sous-agent n'en ont jamais, `CON-1`), le pilote est retrouvé dans la table
 /// (`get`) — l'assemblage est refait à chaque tour, le pilote survit entre les tours — ou construit
 /// puis inséré atomiquement (`get_or_insert` : deux assemblages concurrents de la même session
-/// obtiennent le même pilote). Sans table, le comportement reste celui de l'avant-lot : `(None,
-/// aucun avis)`.
+/// obtiennent le même pilote). **Registre figé** (`Must` (h), amendement du 2026-12-07) : un pilote
+/// retrouvé n'est **jamais** reconstruit — l'empreinte des sous-agents déclarés à cet assemblage ne
+/// sert qu'à l'avis fixe « sub-agent list unchanged until the session is reloaded » quand elle
+/// diffère de la sienne ; son échec ne fait pas échouer le tour et ses avis « sub-agent not
+/// delegable » ne sont pas répétés. Sans table, le comportement reste celui de l'avant-lot :
+/// `(None, aucun avis)`.
 ///
 /// # Errors
 ///
 /// [`LymailleError::InvalidDefinition`] pour un schéma déclaré invalide ou une définition
-/// incompatible ; [`LymailleError::Store`] sur panne de stockage ou verrou empoisonné, à message
-/// fixe.
+/// incompatible — **pilote neuf seulement** ; [`LymailleError::Store`] sur panne de stockage ou
+/// verrou empoisonné, à message fixe.
 #[cfg(feature = "workflow")]
 async fn session_delegation(
     deps: &AssembleDeps,
@@ -1415,15 +1471,32 @@ async fn session_delegation(
     if kind == SessionKind::Config || ::lymaille::MainAgent::from_definition(&resolved.definition).is_none() {
         return Ok((None, Vec::new()));
     }
-    // Le pilote déjà en table est rendu tel quel : la reconstruction sur changement d'empreinte
-    // est la case G8 (`DEC-8` (c)), pas ce run.
+    // Registre figé (`Must` (h), amendement du 2026-12-07) : le pilote existant est rendu tel
+    // quel — la mémoire du processus fait foi. Le calcul ci-dessous ne sert qu'à l'avis : son
+    // échec ne fait pas échouer le tour (trace fixe), et ses avis « sub-agent not delegable » ne
+    // sont pas répétés.
     if let Some(existant) = table.get(session) {
-        return Ok((Some(existant), Vec::new()));
+        let avis = match declare_subagents(resolved, scope).await {
+            Ok((declares, _non_delegable)) => match empreinte_delegation(&declares) {
+                Ok(empreinte) if empreinte == existant.fingerprint => Vec::new(),
+                Ok(_autre) => vec![SUBAGENT_LIST_INCHANGED.to_owned()],
+                Err(_error) => {
+                    warn_empreinte_sous_agents();
+                    Vec::new()
+                }
+            },
+            Err(_error) => {
+                warn_empreinte_sous_agents();
+                Vec::new()
+            }
+        };
+        return Ok((Some(existant), avis));
     }
+    // Pilote neuf : les erreurs échouent fermé (`Must` (b)) — jamais un pilote sans sous-agent
+    // masquant une définition invalide.
     let (declares, mut notices) = declare_subagents(resolved, scope).await?;
     let fingerprint = empreinte_delegation(&declares)?;
-    // La portée du lanceur est celle de l'entrée (clone) : la portée de tour (case G4, run G-b)
-    // sera posée sur la même.
+    let declares_names: BTreeSet<String> = declares.keys().cloned().collect();
     let scope_pilote = LauncherScope::default();
     let launcher = Arc::new(SessionSubagentLauncher::new(
         table.step(),
@@ -1432,17 +1505,27 @@ async fn session_delegation(
         scope_pilote.clone(),
     ));
     // Un concentrateur `lymaille` neuf pour la session — ce n'est pas le hub miryad : l'`EventSink`
-    // du registre est le hub miryad (`deps.hub`), les événements de run du pilote vont au
-    // concentrateur de session.
+    // du registre est l'adaptateur restaurateur de session ci-dessous, les événements de run du
+    // pilote vont au concentrateur de session.
     let session_hub = Arc::new(::lymaille::EventHub::new());
+    // Parent de registre (case G11, amendement du 2026-12-08, DSD `DEC-8`) : `<session>-<uuid v4
+    // sans tirets>`, neuf à chaque construction de pilote — `lymaille` en dérive les sessions des
+    // runs (`<parent de registre>-run-N`), uniques même après redémarrage, déchargement ou
+    // reconstruction. Un identifiant refusé suit le précédent de `manager.rs` : l'`Err` du module
+    // est propagée avec son code.
+    let parent_registre = SessionId::new(format!("{session}-{}", uuid::Uuid::new_v4().simple()))
+        .ok_or_else(|| LymailleError::Store("generated registry parent was rejected".to_string()))?;
     let registry = Arc::new(
         RunRegistry::new(
             launcher,
             declares,
-            Arc::clone(&deps.hub) as Arc<dyn EventSink>,
+            Arc::new(RestaurateurDeSession {
+                session: session.clone(),
+                inner: Arc::clone(&deps.hub),
+            }) as Arc<dyn EventSink>,
             Arc::clone(&deps.clock),
             Arc::clone(&session_hub),
-            session.clone(),
+            parent_registre,
         )
         .map_err(|error| map_driver_error(&error))?,
     );
@@ -1469,14 +1552,24 @@ async fn session_delegation(
     })?;
     // Lot 9, run G-c (case G5, `Must` (e)) : le pilote **neuf** est restauré depuis l'état
     // persisté de la session — tout ou rien. La restauration précède l'insertion : le pilote
-    // restauré n'est rendu visible dans la table qu'ensuite.
-    let restoration = restaurer_pilote_neuf(&driver, &resolved.stores, session, deps.clock.now()).await?;
+    // restauré n'est rendu visible dans la table qu'ensuite. Amendement du 2026-12-07 (e1), (e2)
+    // (case G10) : les handles de runs orphelins sont écartés d'une copie de l'état avant la
+    // restauration ; un refus de restauration marque l'entrée « état préservé ».
+    let (preserve_state, restoration) = restaurer_pilote_neuf(
+        &driver,
+        &resolved.stores,
+        session,
+        &declares_names,
+        deps.clock.now(),
+    )
+    .await?;
     let entree = SessionDelegation {
         driver: Arc::new(driver),
         scope: scope_pilote,
         pump,
         subject: caller.subject.clone(),
         fingerprint,
+        preserve_state,
     };
     // Atomique : si la session a déjà un pilote (assemblage concurrent), c'est le sien qui est
     // rendu (`Must` de `./../driver/sessions.sdd`). Dans ce cas l'entrée fraîche restaurée est
@@ -1490,11 +1583,41 @@ async fn session_delegation(
     Ok((Some(rendu), notices))
 }
 
+/// Avis fixe du registre d'un pilote existant non mis à jour (lot 9, run G-d, case G8, `Must` (h),
+/// amendement du 2026-12-07, DSD `DEC-8` (c)) : `lymaille` 0.6.0 ne permet pas de mettre à jour les
+/// sous-agents d'un `RunRegistry`, et le remplacer perdrait les résultats non lus, la numérotation,
+/// les événements en attente et le plafond des tours automatiques. La nouvelle liste s'applique au
+/// pilote suivant (déchargement ou redémarrage).
+#[cfg(feature = "workflow")]
+const SUBAGENT_LIST_INCHANGED: &str = "sub-agent list unchanged until the session is reloaded";
+
+/// Trace d'un échec du calcul des sous-agents déclarés d'un pilote existant (lot 9, run G-d,
+/// case G8, `Must` (h)) : un message **fixe**, sans champ — jamais le contenu ni sa cause. Le
+/// calcul ne sert qu'à l'avis « liste inchangée » : son échec ne fait pas échouer le tour.
+/// Fonction pure à part pour que le `Scenario` en prouve le message sans installer de subscriber
+/// (`CON-6`).
+#[cfg(feature = "workflow")]
+fn trace_empreinte_sous_agents_echouee() -> &'static str {
+    "sub-agent list computation failed"
+}
+
+/// Trace `warn` de l'échec du calcul des sous-agents déclarés d'un pilote existant : le message
+/// fixe de [`trace_empreinte_sous_agents_echouee`].
+#[cfg(feature = "workflow")]
+fn warn_empreinte_sous_agents() {
+    tracing::warn!("{}", trace_empreinte_sous_agents_echouee());
+}
+
 /// Avis fixe d'un contenu de délégation persisté refusé à la restauration (lot 9, run G-c,
 /// case G5, `Must` (e)) : l'assemblage réussit, le pilote reste vide — jamais le contenu ni sa
 /// cause.
 #[cfg(feature = "workflow")]
 const DELEGATION_STATE_IGNORED: &str = "delegation state ignored";
+
+/// Avis fixe d'un handle de run orphelin écarté avant la restauration (lot 9, run G-d, case G10,
+/// `Must` (e1)) : UN seul, sans nom — jamais le nom du sous-agent ni celui du run.
+#[cfg(feature = "workflow")]
+const SUB_AGENT_RUN_DISCARDED: &str = "sub-agent run discarded";
 
 /// Trace d'un contenu de délégation persisté refusé (lot 9, run G-c, case G5, `Must` (e)) : un
 /// message **fixe**, sans champ — jamais le contenu persisté ni sa cause. Fonction pure à part
@@ -1516,6 +1639,11 @@ fn warn_delegation_state_ignored() {
 /// fait pas échouer l'assemblage : trace `warn` à message fixe, avis fixe `delegation state
 /// ignored`, le pilote reste vide. Sans état persisté, rien à restaurer.
 ///
+/// Amendement du 2026-12-07 (case G10) : **avant** la restauration, les handles de runs dont le
+/// sous-agent n'est plus déclaré sont écartés d'une copie de l'état (un avis fixe, sans nom) ; un
+/// refus de restauration rend `true` — l'entrée sera marquée « état préservé » et les extras du
+/// tour n'écriront plus rien (`Must` (e2)).
+///
 /// # Errors
 ///
 /// [`LymailleError::Store`] sur panne du store de session (la relecture de l'état), à message
@@ -1525,18 +1653,52 @@ async fn restaurer_pilote_neuf(
     driver: &DelegationDriver<SessionSubagentLauncher>,
     stores: &LymailleStores,
     session: &SessionId,
+    declares: &BTreeSet<String>,
     now: Timestamp,
-) -> Result<Vec<String>, LymailleError> {
+) -> Result<(bool, Vec<String>), LymailleError> {
     let Some(state) = stores.sessions().load(session).await.map_err(from_session)? else {
-        return Ok(Vec::new());
+        return Ok((false, Vec::new()));
     };
+    // Amendement du 2026-12-07 (e1) (case G10) : les runs d'un sous-agent retiré de la définition
+    // sont écartés seuls — watchers et minuteurs sont alors restaurés normalement.
+    let (state, orphelins) = ecarter_runs_orphelins(&state, declares);
+    let mut notices = Vec::new();
+    if orphelins {
+        notices.push(SUB_AGENT_RUN_DISCARDED.to_owned());
+    }
     match driver.restore(&state, now) {
-        Ok(()) => Ok(Vec::new()),
+        Ok(()) => Ok((false, notices)),
         Err(_error) => {
+            // Amendement du 2026-12-07 (e2) (case G10) : un refus de restauration marque
+            // l'entrée « état préservé » — l'état en base reste intact tant que le pilote vit.
             warn_delegation_state_ignored();
-            Ok(vec![DELEGATION_STATE_IGNORED.to_owned()])
+            notices.push(DELEGATION_STATE_IGNORED.to_owned());
+            Ok((true, notices))
         }
     }
+}
+
+/// Amendement du 2026-12-07 (e1) (lot 9, case G10) : écarte d'une **copie** de l'état les handles
+/// de runs dont le sous-agent n'est plus déclaré (la définition a changé entre deux processus). Un
+/// handle illisible n'est **pas** écarté : il fera refuser la restauration comme tout contenu mal
+/// formé. Rend la copie et si au moins un handle a été écarté — auquel cas l'assemblage rend UN
+/// avis fixe, sans nom.
+#[cfg(feature = "workflow")]
+fn ecarter_runs_orphelins(state: &SessionState, declares: &BTreeSet<String>) -> (SessionState, bool) {
+    let mut kept = Vec::new();
+    let mut discard = false;
+    for value in state.run_handles() {
+        match serde_json::from_value::<::lymaille::RunRecord>(value.clone()) {
+            Ok(record) if !declares.contains(record.subagent()) => discard = true,
+            // Un handle déclaré, ou illisible (la restauration le refusera) : conservé.
+            _ => kept.push(value.clone()),
+        }
+    }
+    let mut copie = state.clone();
+    if discard {
+        copie.set_run_handles(kept);
+    }
+    (copie, discard)
 }
 
 /// Avis fixe d'une liste de tâches relue illisible (lot 9, run G-b, case G3, `Must` (c)) : la
@@ -1548,8 +1710,10 @@ const TODO_LIST_IGNORED: &str = "todo list ignored";
 /// pilote, `delegate` (le principal, le registre et le limiteur du pilote, l'annulation racine du
 /// tour, le redactor de session) et `todo` (la liste relue de l'état persisté, la session, le hub
 /// en `EventSink`, l'horloge — `FR-8`). Une liste relue illisible vaut une liste neuve et **un**
-/// avis fixe, jamais l'échec de la session. Sans pilote, aucun module, aucune liste. Le module
-/// `result` n'est **pas** monté ici (il appartient aux sous-agents, `../../workflow/subagent_step.sdd`).
+/// avis fixe, jamais l'échec de la session — et le booléen rendu le signale : les extras de ce
+/// tour n'écriront la todo que si la liste du tour porte une tâche (amendement du 2026-12-07 (e2),
+/// case G10). Sans pilote, aucun module, aucune liste. Le module `result` n'est **pas** monté ici
+/// (il appartient aux sous-agents, `../../workflow/subagent_step.sdd`).
 ///
 /// # Errors
 ///
@@ -1563,14 +1727,14 @@ async fn modules_delegation(
     entry: Option<&SessionDelegation>,
     cancel: &CancelHandle,
     token: Option<&Zeroizing<String>>,
-) -> Result<(Vec<(String, rhai::Module)>, Option<TodoList>, Vec<String>), LymailleError> {
+) -> Result<(Vec<(String, rhai::Module)>, Option<TodoList>, bool, Vec<String>), LymailleError> {
     let Some(entry) = entry else {
-        return Ok((Vec::new(), None, Vec::new()));
+        return Ok((Vec::new(), None, false, Vec::new()));
     };
     // La preuve du principal est celle que `session_delegation` a contrôlée ; une définition
     // devenue incompatible entre-temps ne monte aucun module (défense, pas un chemin de session).
     let Some(main) = ::lymaille::MainAgent::from_definition(&resolved.definition) else {
-        return Ok((Vec::new(), None, Vec::new()));
+        return Ok((Vec::new(), None, false, Vec::new()));
     };
     let delegate = ::lymaille::delegate_module(
         main,
@@ -1582,12 +1746,12 @@ async fn modules_delegation(
     // La liste de tâches est relue de l'état persisté (l'état de l'étape 6 n'existe pas encore
     // ici — les modules montent avant `assemble(...)`) : une lecture ou une forme impossible vaut
     // une liste neuve et un avis fixe.
-    let (list, notices) = match resolved.stores.sessions().load(session).await {
+    let (list, todo_illisible, notices) = match resolved.stores.sessions().load(session).await {
         Ok(Some(state)) => match TodoList::from_values(state.todo()) {
-            Ok(list) => (list, Vec::new()),
-            Err(_error) => (TodoList::new(), vec![TODO_LIST_IGNORED.to_owned()]),
+            Ok(list) => (list, false, Vec::new()),
+            Err(_error) => (TodoList::new(), true, vec![TODO_LIST_IGNORED.to_owned()]),
         },
-        Ok(None) => (TodoList::new(), Vec::new()),
+        Ok(None) => (TodoList::new(), false, Vec::new()),
         Err(error) => return Err(from_session(error)),
     };
     let todo = ::lymaille::todo_module(
@@ -1599,6 +1763,7 @@ async fn modules_delegation(
     Ok((
         vec![("delegate".to_owned(), delegate), ("todo".to_owned(), todo)],
         Some(list),
+        todo_illisible,
         notices,
     ))
 }
@@ -1760,7 +1925,13 @@ mod tests {
     use crate::lymaille::definitions::mcp_server;
     use crate::lymaille::host_module::{HostAccess, HostCall, HostCallError, HostFunction, HostModule};
     use crate::lymaille::identity::Identity;
+    #[cfg(feature = "workflow")]
+    use crate::lymaille::interactive::event::SessionEvent;
     use crate::lymaille::interactive::event::SessionEventKind;
+    #[cfg(feature = "workflow")]
+    use crate::lymaille::interactive::event::SessionOutcome;
+    #[cfg(feature = "workflow")]
+    use crate::lymaille::interactive::hub::Subscription;
     use crate::lymaille::mcp_mount::{DynMcpAuth, DynMcpConnector, McpConnectorFactory};
     use crate::lymaille::store::test_support::test_db;
     use crate::users::group;
@@ -2594,8 +2765,9 @@ mod tests {
             assembled.notices()
         );
 
-        // Le schéma de `reviewer` change : l'entrée est oubliée (la reconstruction du registre
-        // avec runs en cours est la case G8) et le pilote neuf porte une autre empreinte.
+        // Le schéma de `reviewer` change : l'entrée est oubliée — le registre figé (case G8,
+        // `Must` (h)) ne reconstruit jamais un pilote, la nouvelle liste s'applique au pilote
+        // suivant — et le pilote neuf porte une autre empreinte.
         let empreinte_avant = pilote.fingerprint.clone();
         assert!(table.forget(&session), "l'entrée de la session est retirée");
         put_agent(
@@ -2626,7 +2798,7 @@ mod tests {
     fn toolset_delegation() -> Toolset {
         toolset_depends(
             "G_del",
-            "import \"delegate\" as d;\nimport \"todo\" as t;\nfn agents() { d::agents().len() }\nfn ajouter(texte) { t::add(texte) }\nfn todos() { t::list().len() }\nfn lancer(texte) { d::start(\"reviewer\", texte) }",
+            "import \"delegate\" as d;\nimport \"todo\" as t;\nfn agents() { d::agents().len() }\nfn ajouter(texte) { t::add(texte) }\nfn todos() { t::list().len() }\nfn lancer(texte) { d::start(\"reviewer\", texte) }\nfn lancer_nom(nom, texte) { d::start(nom, texte) }",
             &["delegate", "todo"],
         )
     }
@@ -7565,6 +7737,1465 @@ mod tests {
             trace_role_dropped(),
             "mcp role dropped: forward auth has no token",
             "le message est celui du contrat"
+        );
+    }
+
+    // ── Lot 9, run G-d, case G10 (`Must` amendé du 2026-12-07 (e1), (e2)) ────────────────────
+
+    /// Les valeurs de délégation d'un état persisté (lot 9, run G-d, case G10) : la fixture pose
+    /// cet état **avant** l'assemblage.
+    #[cfg(feature = "workflow")]
+    struct ValeursDelegation {
+        watchers: Vec<serde_json::Value>,
+        timers: Vec<serde_json::Value>,
+        run_handles: Vec<serde_json::Value>,
+        todo: Vec<serde_json::Value>,
+    }
+
+    /// État de session persisté portant les valeurs de délégation données (lot 9, run G-d,
+    /// case G10).
+    #[cfg(feature = "workflow")]
+    async fn inserer_session_avec_valeurs(
+        deps: &AssembleDeps,
+        caller: &CallerPrincipal,
+        session: &SessionId,
+        context: &str,
+        kind: SessionKind,
+        valeurs: ValeursDelegation,
+    ) {
+        let stores = LymailleStores::new(deps.db.clone(), caller.subject.clone());
+        let mut state = SessionState::new(
+            session.clone(),
+            AgentRef::new("dev", "empreinte"),
+            context,
+            BTreeMap::new(),
+            deps.clock.now(),
+        )
+        .with_kind(kind);
+        state.set_watchers(valeurs.watchers);
+        state.set_timers(valeurs.timers);
+        state.set_run_handles(valeurs.run_handles);
+        state.set_todo(valeurs.todo);
+        stores
+            .sessions()
+            .save(&state)
+            .await
+            .expect("etat de session sauve");
+    }
+
+    /// Insertion d'une session portant uniquement les watchers donnés comme valeurs de délégation
+    /// (minuteurs, handles de runs et todo vides) — fixture des `Scenario` « état refusé » (G10).
+    #[cfg(feature = "workflow")]
+    async fn inserer_session_watchers(
+        deps: &AssembleDeps,
+        caller: &CallerPrincipal,
+        session: &SessionId,
+        watchers: Vec<serde_json::Value>,
+    ) {
+        inserer_session_avec_valeurs(
+            deps,
+            caller,
+            session,
+            "moncontexte",
+            SessionKind::Work,
+            ValeursDelegation {
+                watchers,
+                timers: Vec::new(),
+                run_handles: Vec::new(),
+                todo: Vec::new(),
+            },
+        )
+        .await;
+    }
+
+    /// Les valeurs persistées d'un minuteur armé loin dans le futur (lot 9, run G-d, case G10) :
+    /// la forme que `TimerSource::to_values` rend et que la restauration relit sans tirer.
+    #[cfg(feature = "workflow")]
+    fn timer_vers_persistance(id: &str, now: Timestamp) -> Vec<serde_json::Value> {
+        let timers = TimerSource::new();
+        timers
+            .add(::lymaille::Timer::deadline(
+                id,
+                Timestamp::from_millis(now.as_millis() + 3_600_000),
+            ))
+            .expect("le minuteur s'arme");
+        timers.to_values()
+    }
+
+    /// Le handle JSON d'un run de `subagent` dans `session` (lot 9, run G-d, case G10) : la forme
+    /// que `RunRegistry::records` rend et que `DelegationDriver::restore` relit.
+    #[cfg(feature = "workflow")]
+    fn handle_de_run(session: &SessionId, subagent: &str) -> serde_json::Value {
+        json!({
+            "run": format!("run-orphelin-{subagent}"),
+            "subagent": subagent,
+            "session": session.as_str(),
+        })
+    }
+
+    /// Relit l'état persisté de la session (helper des Scenario du lot 9, run G-d).
+    #[cfg(feature = "workflow")]
+    async fn etat_persiste(
+        db: &DatabaseConnection,
+        alice: &CallerPrincipal,
+        session: &SessionId,
+    ) -> SessionState {
+        LymailleStores::new(db.clone(), alice.subject.clone())
+            .sessions()
+            .load(session)
+            .await
+            .expect("l'état se relit")
+            .expect("l'état est persisté")
+    }
+
+    /// Fixture des Scenario du lot 9, run G-d : catalogue, compte `alice`, toolsets `G_ping` et
+    /// `G_del`, contexte `moncontexte`, agent `dev` et son sous-agent `reviewer` à schéma de
+    /// sortie, deps sur le provider donné, table des pilotes. Chaque test insère ensuite sa
+    /// propre session.
+    #[cfg(feature = "workflow")]
+    async fn fixture_gd(
+        provider: Arc<ScriptedProvider>,
+    ) -> (DatabaseConnection, CallerPrincipal, AssembleDeps) {
+        let db = db_test().await;
+        wire_catalog(&db).await;
+        let alice = compte(&db, "alice", false).await;
+        put_active_toolset(&db, &toolset("G_ping", "1.0.0", None), None).await;
+        put_active_toolset(&db, &toolset_delegation(), None).await;
+        inserer_contexte(&db, alice.user_id, "moncontexte", &["G_ping", "G_del"], &[]).await;
+        put_agent(&db, &alice, &agent_deleguant("dev", &["reviewer"])).await;
+        put_agent(
+            &db,
+            &alice,
+            &sous_agent_avec_schema("reviewer", json!({"type": "object"})),
+        )
+        .await;
+        let mut deps = deps_with(db.clone(), provider, SpyFactory::new());
+        deps.delegation = Some(table_pilotes().await);
+        (db, alice, deps)
+    }
+
+    /// Scenario « un run orphelin est écarté sans perdre les watchers » (lot 9, G10, `Must`
+    /// (e1)) : un état persisté portant un watcher, un minuteur et un handle de run d'un
+    /// sous-agent que la définition ne déclare plus — l'assemblage écarte le handle d'une copie
+    /// de l'état (UN avis fixe, sans nom), restaure watchers et minuteurs normalement, et le
+    /// tour suivant ne perd pas les valeurs du pilote.
+    #[cfg(feature = "workflow")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn un_run_orphelin_est_ecarte_sans_perdre_les_watchers() {
+        let db = db_test().await;
+        wire_catalog(&db).await;
+        let alice = compte(&db, "alice", false).await;
+        put_active_toolset(&db, &toolset("G_ping", "1.0.0", None), None).await;
+        inserer_contexte(&db, alice.user_id, "moncontexte", &["G_ping"], &[]).await;
+        put_agent(&db, &alice, &agent_deleguant("dev", &["reviewer"])).await;
+        put_agent(
+            &db,
+            &alice,
+            &sous_agent_avec_schema("reviewer", json!({"type": "object"})),
+        )
+        .await;
+        let mut deps = deps_with(
+            db.clone(),
+            Arc::new(ScriptedProvider::new(vec![Ok(final_text("ok"))])),
+            SpyFactory::new(),
+        );
+        deps.delegation = Some(table_pilotes().await);
+        let session = SessionId::new("s-gd-orphelin").expect("identifiant de session de test");
+        inserer_session_avec_valeurs(
+            &deps,
+            &alice,
+            &session,
+            "moncontexte",
+            SessionKind::Work,
+            ValeursDelegation {
+                watchers: watcher_vers_persistance("w1"),
+                timers: timer_vers_persistance("t-orph", deps.clock.now()),
+                run_handles: vec![handle_de_run(&session, "fantome")],
+                todo: Vec::new(),
+            },
+        )
+        .await;
+
+        let assembled = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("la session Work s'assemble");
+        let pilote = assembled.delegation.as_ref().expect("le pilote est construit");
+        assert_eq!(
+            ids_des_watchers(pilote),
+            ["w1".to_owned()],
+            "le watcher est restauré malgré le run orphelin écarté"
+        );
+        assert_eq!(
+            pilote.driver.timers().to_values().len(),
+            1,
+            "le minuteur est restauré : {:?}",
+            pilote.driver.timers().to_values()
+        );
+        assert_eq!(
+            pilote.driver.values().run_handles,
+            Some(Vec::new()),
+            "aucun run ne reste dans le pilote : le handle orphelin est écarté"
+        );
+        assert_eq!(
+            assembled
+                .notices()
+                .iter()
+                .filter(|notice| *notice == "sub-agent run discarded")
+                .count(),
+            1,
+            "l'avis fixe est rendu une seule fois : {:?}",
+            assembled.notices()
+        );
+        assert!(
+            !assembled
+                .notices()
+                .iter()
+                .any(|notice| notice.contains("fantome")),
+            "l'avis ne nomme jamais le sous-agent : {:?}",
+            assembled.notices()
+        );
+
+        // Un tour est joué : le `save` du coureur réécrit les valeurs du pilote — le watcher et
+        // le minuteur survivent au tour.
+        let mut assembled = assembled;
+        assembled.run_turn("bonjour").await.expect("le tour se joue");
+        let etat = LymailleStores::new(db.clone(), alice.subject.clone())
+            .sessions()
+            .load(&session)
+            .await
+            .expect("l'état se relit")
+            .expect("l'état est persisté");
+        assert_eq!(
+            etat.watchers().len(),
+            1,
+            "l'état sauvegardé porte toujours le watcher : {:?}",
+            etat.watchers()
+        );
+        assert_eq!(
+            etat.timers().len(),
+            1,
+            "l'état sauvegardé porte toujours le minuteur : {:?}",
+            etat.timers()
+        );
+    }
+
+    /// Scenario « un état refusé n'est pas écrasé » (lot 9, G10, `Must` (e2)) : un état portant
+    /// un watcher valide et un watcher mal formé refuse la restauration — l'entrée est marquée
+    /// « état préservé » et deux tours ne réécrivent **rien** : les valeurs d'origine sont relues
+    /// à l'identique. Un état sain d'une autre session est écrit normalement.
+    #[cfg(feature = "workflow")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn un_etat_refuse_n_est_pas_ecrase() {
+        let db = db_test().await;
+        wire_catalog(&db).await;
+        let alice = compte(&db, "alice", false).await;
+        put_active_toolset(&db, &toolset("G_ping", "1.0.0", None), None).await;
+        inserer_contexte(&db, alice.user_id, "moncontexte", &["G_ping"], &[]).await;
+        put_agent(&db, &alice, &agent_deleguant("dev", &["reviewer"])).await;
+        put_agent(
+            &db,
+            &alice,
+            &sous_agent_avec_schema("reviewer", json!({"type": "object"})),
+        )
+        .await;
+        let mut deps = deps_with(
+            db.clone(),
+            Arc::new(ScriptedProvider::new(vec![
+                Ok(final_text("ok")),
+                Ok(final_text("ok")),
+            ])),
+            SpyFactory::new(),
+        );
+        deps.delegation = Some(table_pilotes().await);
+        let session = SessionId::new("s-gd-refuse").expect("identifiant de session de test");
+        let bon = watcher_vers_persistance("w1")
+            .first()
+            .cloned()
+            .expect("le watcher de fixture se sérialise");
+        let original = vec![bon, json!({"id": "w2"})];
+        inserer_session_watchers(&deps, &alice, &session, original.clone()).await;
+
+        let assembled = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("un contenu refusé n'échoue pas l'assemblage");
+        let pilote = assembled.delegation.as_ref().expect("le pilote est construit");
+        assert!(
+            ids_des_watchers(pilote).is_empty(),
+            "le pilote est vide : {:?}",
+            ids_des_watchers(pilote)
+        );
+        assert!(
+            assembled.notices().contains(&DELEGATION_STATE_IGNORED.to_owned()),
+            "l'avis fixe est rendu : {:?}",
+            assembled.notices()
+        );
+        drop(assembled);
+
+        // Deux tours : l'état en base reste intact (l'entrée est « état préservé »).
+        for tour in ["premier", "second"] {
+            let mut assembled =
+                assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+                    .await
+                    .expect("la session se réassemble");
+            assembled.run_turn(tour).await.expect("le tour se joue");
+        }
+        let etat = LymailleStores::new(db.clone(), alice.subject.clone())
+            .sessions()
+            .load(&session)
+            .await
+            .expect("l'état se relit")
+            .expect("l'état est persisté");
+        assert_eq!(
+            etat.watchers(),
+            original.as_slice(),
+            "l'état relu porte toujours les deux valeurs d'origine : {:?}",
+            etat.watchers()
+        );
+
+        // Un état sain d'une **autre** session est écrit normalement : son watcher, restauré,
+        // est réécrit par le `save` du tour (cet état n'est pas « préservé »).
+        let saine = SessionId::new("s-gd-refuse-saine").expect("identifiant de session de test");
+        let watcher_sain = watcher_vers_persistance("w-saine");
+        inserer_session_watchers(&deps, &alice, &saine, watcher_sain.clone()).await;
+        let mut autre = assemble_session(&deps, &alice, SessionKind::Work, "dev", &saine, None, None)
+            .await
+            .expect("l'autre session s'assemble");
+        autre.run_turn("bonjour").await.expect("le tour se joue");
+        let etat_sain = LymailleStores::new(db.clone(), alice.subject.clone())
+            .sessions()
+            .load(&saine)
+            .await
+            .expect("l'état se relit")
+            .expect("l'état est persisté");
+        assert_eq!(
+            etat_sain.watchers(),
+            watcher_sain.as_slice(),
+            "l'état sain de l'autre session est écrit normalement : {:?}",
+            etat_sain.watchers()
+        );
+    }
+    /// Scenario « une todo illisible n'est remplacée que par une tâche neuve » (lot 9, run G-d,
+    /// case G10, `Must` (e2), amendement du 2026-12-07) : un état dont la todo est illisible et
+    /// qui porte une délégation saine. Chaque assemblage fondé sur la todo illisible rend l'avis
+    /// « todo list ignored » ; après un premier tour qui ne touche pas à la todo, l'état porte la
+    /// todo d'origine ; après un second tour qui y ajoute une tâche, il porte la seule tâche
+    /// neuve — la todo illisible est remplacée — et l'assemblage suivant ne rend plus l'avis.
+    /// Watchers et minuteurs sont écrits normalement (la délégation est saine).
+    #[cfg(feature = "workflow")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn une_todo_illisible_n_est_remplacee_que_par_une_tache_neuve() {
+        let provider = Arc::new(ScriptedProvider::new(vec![
+            Ok(final_text("ok")),
+            Ok(pad_call("G_del::ajouter(\"tâche neuve\")")),
+            Ok(final_text("fait")),
+        ]));
+        let (db, alice, deps) = fixture_gd(provider).await;
+        let session = SessionId::new("s-gd-todo-remplacee").expect("identifiant de session de test");
+        let todo_originale = vec![json!({"id": "pas-un-id", "text": "tache", "status": "pending"})];
+        let watchers = watcher_vers_persistance("w1");
+        let timers = timer_vers_persistance("t1", deps.clock.now());
+        inserer_session_avec_valeurs(
+            &deps,
+            &alice,
+            &session,
+            "moncontexte",
+            SessionKind::Work,
+            ValeursDelegation {
+                watchers: watchers.clone(),
+                timers: timers.clone(),
+                run_handles: Vec::new(),
+                todo: todo_originale.clone(),
+            },
+        )
+        .await;
+
+        // Premier assemblage : la todo illisible donne une liste vide et l'avis fixe.
+        let mut premier = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("la session Work s'assemble");
+        assert!(
+            premier.notices().iter().any(|notice| notice == TODO_LIST_IGNORED),
+            "l'avis fixe accompagne la liste neuve : {:?}",
+            premier.notices()
+        );
+        premier
+            .run_turn("bonjour")
+            .await
+            .expect("le premier tour se joue");
+        drop(premier);
+
+        // Après le premier tour (la todo n'est pas touchée) : l'état porte la todo d'origine —
+        // watchers et minuteurs, eux, sont écrits normalement.
+        let etat = etat_persiste(&db, &alice, &session).await;
+        assert_eq!(
+            etat.todo(),
+            todo_originale.as_slice(),
+            "l'état relu porte la todo d'origine : {:?}",
+            etat.todo()
+        );
+        assert_eq!(
+            etat.watchers(),
+            watchers.as_slice(),
+            "les watchers sont écrits normalement : {:?}",
+            etat.watchers()
+        );
+        assert_eq!(
+            etat.timers().len(),
+            1,
+            "le minuteur est écrit normalement : {:?}",
+            etat.timers()
+        );
+
+        // Second assemblage : la todo est toujours illisible — l'avis est rendu à nouveau.
+        let mut second = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("la session se réassemble");
+        assert!(
+            second.notices().iter().any(|notice| notice == TODO_LIST_IGNORED),
+            "l'avis fixe est rendu à chaque assemblage fondé sur la todo illisible : {:?}",
+            second.notices()
+        );
+        second
+            .run_turn("ajoute une tâche")
+            .await
+            .expect("le second tour se joue");
+        drop(second);
+
+        // Après le second tour : la liste neuve remplace la todo illisible — la seule tâche neuve.
+        let etat = etat_persiste(&db, &alice, &session).await;
+        let todo = etat.todo();
+        assert_eq!(todo.len(), 1, "l'état porte la seule tâche neuve : {todo:?}");
+        assert_eq!(
+            todo[0]["text"],
+            json!("tâche neuve"),
+            "la tâche relu est celle ajoutée : {todo:?}"
+        );
+        assert_eq!(
+            todo[0]["status"],
+            json!("pending"),
+            "la tâche neuve est `pending` : {todo:?}"
+        );
+
+        // L'assemblage suivant ne rend plus l'avis : la todo relue est saine.
+        let troisieme = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("la session se réassemble");
+        assert!(
+            !troisieme
+                .notices()
+                .iter()
+                .any(|notice| notice == TODO_LIST_IGNORED),
+            "l'assemblage suivant ne rend plus l'avis : {:?}",
+            troisieme.notices()
+        );
+    }
+
+    /// Reassemblage du Scenario « une définition d'agent modifiée ne reconstruit pas le registre » :
+    /// le pilote est le même (`Arc`), l'avis fixe est rendu, aucun registre reconstruit.
+    #[cfg(feature = "workflow")]
+    async fn reassemblage_registre_fige(
+        deps: &AssembleDeps,
+        alice: &CallerPrincipal,
+        session: &SessionId,
+        pilote: &Arc<SessionDelegation>,
+        tour: &str,
+    ) {
+        let suivi = assemble_session(deps, alice, SessionKind::Work, "dev", session, None, None)
+            .await
+            .expect("la session se réassemble");
+        let pilote_suivi = suivi.delegation.clone().expect("le pilote est retrouvé");
+        assert!(
+            Arc::ptr_eq(pilote, &pilote_suivi),
+            "le pilote est le même ({tour}) : aucun registre reconstruit"
+        );
+        assert!(
+            suivi
+                .notices()
+                .iter()
+                .any(|notice| notice == SUBAGENT_LIST_INCHANGED),
+            "l'avis fixe est rendu ({tour}) : {:?}",
+            suivi.notices()
+        );
+    }
+
+    /// Scenario « une définition d'agent modifiée ne reconstruit pas le registre » (lot 9, run
+    /// G-d, case G8, `Must` (h), amendement du 2026-12-07) : un pilote en mémoire, la définition
+    /// change (un sous-agent de plus) — les assemblages suivants rendent le **même** pilote (`Arc`
+    /// identique) avec l'avis fixe « sub-agent list unchanged until the session is reloaded » à
+    /// chacun ; le sous-agent ajouté n'est pas lançable ; sans changement de définition, aucun
+    /// avis ; après `forget`, l'assemblage suivant construit un pilote qui le déclare.
+    #[cfg(feature = "workflow")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn une_definition_modifiee_ne_reconstruit_pas_le_registre() {
+        let (db, alice, deps) = fixture_gd(Arc::new(ScriptedProvider::new(Vec::new()))).await;
+        let table = deps.delegation.clone().expect("la table des pilotes est posée");
+        let session = SessionId::new("s-gd-registre-fige").expect("identifiant de session de test");
+        inserer_session(&deps, &alice, &session, "moncontexte", SessionKind::Work).await;
+
+        // Premier assemblage : le pilote est construit sur la définition courante.
+        let premier = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("la session Work s'assemble");
+        let pilote = premier.delegation.clone().expect("le pilote est construit");
+        let clock = SystemClock::new();
+        let redactor = Redactor::default();
+        let env = RunEnv::new("dev", &redactor, &clock);
+        let pad = Scratchpad::new(premier.engine());
+        let declares = pad.run("G_del::agents()", &CancelHandle::new(), &env).await;
+        assert_eq!(
+            declares.text().trim(),
+            "1",
+            "le pilote déclare le sous-agent de la définition : {}",
+            declares.text()
+        );
+
+        // La définition change : un sous-agent de plus.
+        put_agent(&db, &alice, &agent_deleguant("dev", &["reviewer", "revue"])).await;
+        put_agent(
+            &db,
+            &alice,
+            &sous_agent_avec_schema("revue", json!({"type": "object"})),
+        )
+        .await;
+
+        // Deux assemblages suivants : le même pilote (`Arc` identique) à chacun, l'avis fixe à
+        // chacun, et le sous-agent ajouté n'est pas lançable (registre figé).
+        for tour in ["premier réassemblage", "second réassemblage"] {
+            reassemblage_registre_fige(&deps, &alice, &session, &pilote, tour).await;
+        }
+        let troisieme = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("la session se réassemble");
+        let pad = Scratchpad::new(troisieme.engine());
+        let lance = pad
+            .run(
+                "G_del::lancer_nom(\"revue\", \"inspecter\")",
+                &CancelHandle::new(),
+                &env,
+            )
+            .await;
+        assert!(
+            matches!(lance.status(), RunStatus::Failed(_))
+                && lance.text().contains("not declared by the main agent"),
+            "le sous-agent ajouté n'est pas lançable : le registre est figé, à sa raison — {}",
+            lance.text()
+        );
+
+        // Sans changement de définition : aucun avis.
+        put_agent(&db, &alice, &agent_deleguant("dev", &["reviewer"])).await;
+        let sans_changement = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("la session se réassemble");
+        assert!(
+            Arc::ptr_eq(
+                &pilote,
+                &sans_changement
+                    .delegation
+                    .clone()
+                    .expect("le pilote est retrouvé")
+            ),
+            "le pilote est toujours le même"
+        );
+        assert!(
+            !sans_changement
+                .notices()
+                .iter()
+                .any(|notice| notice == SUBAGENT_LIST_INCHANGED),
+            "sans changement de définition, aucun avis : {:?}",
+            sans_changement.notices()
+        );
+
+        // La définition change de nouveau, puis `forget` : l'assemblage suivant construit un
+        // pilote qui déclare le sous-agent ajouté.
+        put_agent(&db, &alice, &agent_deleguant("dev", &["reviewer", "revue"])).await;
+        assert!(table.forget(&session), "la session portait un pilote");
+        let apres = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("la session se réassemble");
+        let pilote_apres = apres.delegation.clone().expect("un pilote est construit");
+        assert!(
+            !Arc::ptr_eq(&pilote, &pilote_apres),
+            "après forget, le pilote est un nouveau"
+        );
+        let pad = Scratchpad::new(apres.engine());
+        let lance = pad
+            .run(
+                "G_del::lancer_nom(\"revue\", \"inspecter\")",
+                &CancelHandle::new(),
+                &env,
+            )
+            .await;
+        assert!(
+            matches!(lance.status(), RunStatus::Ok),
+            "après forget, le pilote neuf déclare le sous-agent ajouté : {}",
+            lance.text()
+        );
+        assert!(
+            Arc::ptr_eq(
+                &table.get(&session).expect("la session porte un pilote"),
+                &pilote_apres
+            ),
+            "la table porte le pilote neuf"
+        );
+    }
+
+    /// Mutation « le pilote existant propage l'échec de déclaration » (lot 9, run G-d, reprise E1,
+    /// `Must` (h)) : le toolset actif du contexte exige un type que le catalogue ne porte pas —
+    /// `delegable_subagents` rend `Incompatible` (trou `UnknownType`) ; le pilote existant n'est
+    /// pas reconstruit, l'échec ne fait pas échouer l'assemblage et aucun avis n'est rendu.
+    #[cfg(feature = "workflow")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn un_type_inconnu_ne_casse_pas_le_registre_fige() {
+        use sea_orm::sea_query::ExprTrait as _;
+        let (db, alice, deps) = fixture_gd(Arc::new(ScriptedProvider::new(Vec::new()))).await;
+        let session = SessionId::new("s-gd-type-inconnu").expect("identifiant de session de test");
+        inserer_session(&deps, &alice, &session, "moncontexte", SessionKind::Work).await;
+
+        // Premier assemblage : le pilote est construit sur la définition et les toolsets courants.
+        let premier = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("la session Work s'assemble");
+        let pilote = premier.delegation.clone().expect("le pilote est construit");
+
+        // Le toolset actif G_del exige maintenant un type que le catalogue ne porte pas :
+        // `delegable_subagents` échoue (`Incompatible`, trou `UnknownType`). La ligne active est
+        // mise à jour en place — `toolset_id` est unique au catalogue.
+        let modifie = toolset("G_del", "1.0.0", Some("type-inexistant"))
+            .with_dependency("delegate".to_owned())
+            .expect("la dépendance delegate est acceptée")
+            .with_dependency("todo".to_owned())
+            .expect("la dépendance todo est acceptée");
+        let actif = serde_json::to_value(&modifie).expect("l'actif se sérialise");
+        let mut update = sea_orm::sea_query::Query::update();
+        update
+            .table(sea_orm::sea_query::Alias::new("miryad_lymaille_catalog_toolsets"))
+            .value(
+                sea_orm::sea_query::Alias::new("active"),
+                sea_orm::sea_query::Expr::val(actif),
+            );
+        update.and_where(
+            sea_orm::sea_query::Expr::col(sea_orm::sea_query::Alias::new("toolset_id")).eq("G_del"),
+        );
+        db.execute(&update)
+            .await
+            .expect("la ligne active de G_del est mise à jour");
+
+        // L'assemblage suivant : le pilote existant est rendu tel quel, sans avis.
+        let suivi = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("l'échec de déclaration ne fait pas échouer l'assemblage");
+        let rendu = suivi.delegation.clone().expect("le pilote est retrouvé");
+        assert!(
+            Arc::ptr_eq(&pilote, &rendu),
+            "le pilote existant est rendu tel quel"
+        );
+        assert!(
+            !suivi
+                .notices()
+                .iter()
+                .any(|notice| notice == SUBAGENT_LIST_INCHANGED)
+                && !suivi
+                    .notices()
+                    .iter()
+                    .any(|notice| notice == SOUS_AGENT_NON_DELEGABLE),
+            "aucun avis du chemin du pilote existant n'est rendu : {:?}",
+            suivi.notices()
+        );
+    }
+
+    /// Mutation « le pilote existant répète les avis de non-délégation » (lot 9, run G-d, reprise
+    /// E1, `Must` (h)) : la définition ajoute un sous-agent **sans schéma de sortie** —
+    /// `declare_subagents` produit l'avis « sub-agent not delegable » mais les déclarés ne changent
+    /// pas : l'empreinte est égale, le pilote existant est rendu tel quel et **sans** avis.
+    #[cfg(feature = "workflow")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn un_sous_agent_sans_schema_ne_remplit_pas_le_registre_fige() {
+        let (db, alice, deps) = fixture_gd(Arc::new(ScriptedProvider::new(Vec::new()))).await;
+        let session = SessionId::new("s-gd-sans-schema").expect("identifiant de session de test");
+        inserer_session(&deps, &alice, &session, "moncontexte", SessionKind::Work).await;
+
+        // Premier assemblage : le pilote est construit sur la définition courante.
+        let premier = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("la session Work s'assemble");
+        let pilote = premier.delegation.clone().expect("le pilote est construit");
+
+        // La définition ajoute un sous-agent sans schéma de sortie : il n'est pas déclarable, mais
+        // les sous-agents déclarés ne changent pas.
+        put_agent(
+            &db,
+            &alice,
+            &AgentDefinition::new("bruit".to_owned(), AgentKind::Sub, "le prompt".to_owned()),
+        )
+        .await;
+        put_agent(&db, &alice, &agent_deleguant("dev", &["reviewer", "bruit"])).await;
+
+        let suivi = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("la session se réassemble");
+        let rendu = suivi.delegation.clone().expect("le pilote est retrouvé");
+        assert!(
+            Arc::ptr_eq(&pilote, &rendu),
+            "le pilote existant est rendu tel quel"
+        );
+        assert!(
+            !suivi
+                .notices()
+                .iter()
+                .any(|notice| notice == SOUS_AGENT_NON_DELEGABLE),
+            "l'avis « sub-agent not delegable » n'est pas répété : {:?}",
+            suivi.notices()
+        );
+        assert!(
+            !suivi
+                .notices()
+                .iter()
+                .any(|notice| notice == SUBAGENT_LIST_INCHANGED),
+            "l'empreinte des déclarés est égale : aucun avis « liste inchangée » — {:?}",
+            suivi.notices()
+        );
+    }
+
+    /// Mutation « filtrer aussi l'illisible » (lot 9, run G-d, reprise E1, `Must` (e1)) : un
+    /// handle de run **illisible** n'est pas écarté par le filtre des orphelins — il fait refuser
+    /// la restauration comme tout contenu mal formé : avis « delegation state ignored », pilote
+    /// vide, et l'état préservé (watcher et handle d'origine relus à l'identique après un tour).
+    #[cfg(feature = "workflow")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn un_handle_de_run_illisible_fait_refuser_la_restoration() {
+        let db = db_test().await;
+        wire_catalog(&db).await;
+        let alice = compte(&db, "alice", false).await;
+        put_active_toolset(&db, &toolset("G_ping", "1.0.0", None), None).await;
+        inserer_contexte(&db, alice.user_id, "moncontexte", &["G_ping"], &[]).await;
+        put_agent(&db, &alice, &agent_deleguant("dev", &["reviewer"])).await;
+        put_agent(
+            &db,
+            &alice,
+            &sous_agent_avec_schema("reviewer", json!({"type": "object"})),
+        )
+        .await;
+        let mut deps = deps_with(
+            db.clone(),
+            Arc::new(ScriptedProvider::new(vec![Ok(final_text("ok"))])),
+            SpyFactory::new(),
+        );
+        deps.delegation = Some(table_pilotes().await);
+        let session = SessionId::new("s-gd-handle-illisible").expect("identifiant de session de test");
+        let watchers = watcher_vers_persistance("w1");
+        // Un handle de run dont la forme ne se lit pas : ni `subagent` ni `session`.
+        let handle_illisible = json!({"run": "r1"});
+        inserer_session_avec_valeurs(
+            &deps,
+            &alice,
+            &session,
+            "moncontexte",
+            SessionKind::Work,
+            ValeursDelegation {
+                watchers: watchers.clone(),
+                timers: Vec::new(),
+                run_handles: vec![handle_illisible.clone()],
+                todo: Vec::new(),
+            },
+        )
+        .await;
+
+        let assembled = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("un contenu illisible n'échoue pas l'assemblage");
+        let pilote = assembled.delegation.as_ref().expect("le pilote est construit");
+        assert!(
+            ids_des_watchers(pilote).is_empty(),
+            "le pilote est vide : la restauration a été refusée — {:?}",
+            ids_des_watchers(pilote)
+        );
+        assert!(
+            assembled.notices().contains(&DELEGATION_STATE_IGNORED.to_owned()),
+            "l'avis « delegation state ignored » est rendu : {:?}",
+            assembled.notices()
+        );
+        assert!(
+            !assembled
+                .notices()
+                .iter()
+                .any(|notice| notice == SUB_AGENT_RUN_DISCARDED),
+            "le handle illisible n'est pas un orphelin écarté : {:?}",
+            assembled.notices()
+        );
+        drop(assembled);
+
+        // Un tour : l'entrée est « état préservé » — les valeurs d'origine demeurent.
+        let mut assembled = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("la session se réassemble");
+        assembled.run_turn("bonjour").await.expect("le tour se joue");
+        let etat = LymailleStores::new(db.clone(), alice.subject.clone())
+            .sessions()
+            .load(&session)
+            .await
+            .expect("l'état se relit")
+            .expect("l'état est persisté");
+        let watchers_relus = etat.watchers();
+        assert_eq!(
+            watchers_relus.len(),
+            1,
+            "le watcher d'origine est préservé : {watchers_relus:?}"
+        );
+        assert_eq!(
+            watchers_relus[0], watchers[0],
+            "le watcher d'origine est préservé à l'identique"
+        );
+        let handles = etat.run_handles();
+        assert_eq!(
+            handles.len(),
+            1,
+            "le handle illisible d'origine est préservé : {handles:?}"
+        );
+        assert_eq!(
+            handles[0], handle_illisible,
+            "le handle est préservé à l'identique"
+        );
+    }
+
+    /// Mutation « `preserve_state` bloque aussi la todo » (lot 9, run G-d, reprise E2, `Must` (e2)) :
+    /// un état **refusé** (watcher mal formé) qui porte une todo **saine** — la todo reste écrite :
+    /// le tour qui y ajoute une tâche la voit au store (tâche d'origine puis tâche neuve), alors
+    /// que les watchers du pilote refusé ne sont pas réécrits (état préservé).
+    #[cfg(feature = "workflow")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn un_etat_refuse_ecrit_la_todo_saine() {
+        let db = db_test().await;
+        wire_catalog(&db).await;
+        let alice = compte(&db, "alice", false).await;
+        put_active_toolset(&db, &toolset("G_ping", "1.0.0", None), None).await;
+        put_active_toolset(&db, &toolset_delegation(), None).await;
+        inserer_contexte(&db, alice.user_id, "moncontexte", &["G_ping", "G_del"], &[]).await;
+        put_agent(&db, &alice, &agent_deleguant("dev", &["reviewer"])).await;
+        put_agent(
+            &db,
+            &alice,
+            &sous_agent_avec_schema("reviewer", json!({"type": "object"})),
+        )
+        .await;
+        let provider = Arc::new(ScriptedProvider::new(vec![
+            Ok(pad_call("G_del::ajouter(\"tâche ajoutée\")")),
+            Ok(final_text("fait")),
+        ]));
+        let mut deps = deps_with(db.clone(), Arc::clone(&provider), SpyFactory::new());
+        deps.delegation = Some(table_pilotes().await);
+        let session = SessionId::new("s-gd-refuse-todo-saine").expect("identifiant de session de test");
+        // Un watcher mal formé refuse la restauration ; la todo, saine, porte une tâche.
+        let watcher_malforme = json!({"id": "w2"});
+        let todo_saine = vec![json!({"id": 1, "text": "tâche d'origine", "status": "pending"})];
+        inserer_session_avec_valeurs(
+            &deps,
+            &alice,
+            &session,
+            "moncontexte",
+            SessionKind::Work,
+            ValeursDelegation {
+                watchers: vec![watcher_malforme.clone()],
+                timers: Vec::new(),
+                run_handles: Vec::new(),
+                todo: todo_saine.clone(),
+            },
+        )
+        .await;
+
+        let assembled = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("un contenu refusé n'échoue pas l'assemblage");
+        assert!(
+            assembled.notices().contains(&DELEGATION_STATE_IGNORED.to_owned()),
+            "la restauration est refusée : {:?}",
+            assembled.notices()
+        );
+        drop(assembled);
+
+        // Le tour ajoute une tâche par le module `todo` : sous « état préservé », la todo reste
+        // écrite — le store porte la tâche d'origine puis la tâche neuve.
+        let mut assembled = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("la session se réassemble");
+        assembled
+            .run_turn("ajoute une tâche")
+            .await
+            .expect("le tour se joue");
+        let etat = LymailleStores::new(db.clone(), alice.subject.clone())
+            .sessions()
+            .load(&session)
+            .await
+            .expect("l'état se relit")
+            .expect("l'état est persisté");
+        let todo = etat.todo();
+        assert_eq!(todo.len(), 2, "la todo écrite porte les deux tâches : {todo:?}");
+        assert_eq!(
+            todo[0]["text"],
+            json!("tâche d'origine"),
+            "la tâche d'origine est conservée : {todo:?}"
+        );
+        assert_eq!(
+            todo[1]["text"],
+            json!("tâche ajoutée"),
+            "la tâche du tour est écrite : {todo:?}"
+        );
+        // Les watchers du pilote refusé ne sont pas réécrits : l'état préservé.
+        let watchers = etat.watchers();
+        assert_eq!(
+            watchers.len(),
+            1,
+            "le watcher mal formé d'origine est préservé : {watchers:?}"
+        );
+        assert_eq!(
+            watchers[0], watcher_malforme,
+            "le watcher mal formé est préservé à l'identique"
+        );
+    }
+
+    // ── Lot 9, run G-d, reprise G-d (case G11, amendement 2026-12-08) ─────────────────────────
+
+    /// Run retenu à une porte déterministe — le patron de `GatedInference` de
+    /// `./../driver/launcher.rs`, privé à ce module : au premier appel il signale `started`,
+    /// puis attend `release` avant de répondre par le provider scripté. Le test lit le registre
+    /// tant que le run est retenu (`records()`), puis le relâche.
+    #[cfg(feature = "workflow")]
+    struct PorteRun {
+        provider: Arc<ScriptedProvider>,
+        started: Arc<tokio::sync::Notify>,
+        release: Arc<tokio::sync::Notify>,
+    }
+
+    #[cfg(feature = "workflow")]
+    impl crate::workflow::subagent_step::DynInference for PorteRun {
+        fn complete_dyn(
+            &self,
+            request: InferenceRequest,
+        ) -> Pin<Box<dyn Future<Output = Result<InferenceResponse, InferenceError>> + Send + '_>> {
+            Box::pin(async move {
+                self.started.notify_one();
+                self.release.notified().await;
+                let inner: Arc<dyn crate::workflow::subagent_step::DynInference> = self.provider.clone();
+                inner.complete_dyn(request).await
+            })
+        }
+    }
+
+    #[cfg(feature = "workflow")]
+    impl crate::workflow::subagent_step::InferenceFactory for PorteRun {
+        fn make(
+            &self,
+            _address: String,
+            _api_key: Option<String>,
+        ) -> Arc<dyn crate::workflow::subagent_step::DynInference> {
+            Arc::new(PorteRun {
+                provider: Arc::clone(&self.provider),
+                started: Arc::clone(&self.started),
+                release: Arc::clone(&self.release),
+            })
+        }
+    }
+
+    /// Le step de la table des pilotes porté sur la run à porte (même patron que [`table_step_sur`],
+    /// mais la fabrique est celle de la porte).
+    #[cfg(feature = "workflow")]
+    fn step_avec_porte(db: DatabaseConnection, porte: PorteRun) -> Arc<SubagentStep> {
+        let step = SubagentStep::with_inference(
+            SubagentDeps {
+                db,
+                secrets: Arc::new(FixedSecret("cle-fixe")),
+                registry: Arc::new(ResourceRegistry::new()),
+                host: None,
+                upstream: Arc::default(),
+                #[cfg(feature = "embedding")]
+                embedding: None,
+            },
+            Arc::new(porte),
+        );
+        Arc::new(step)
+    }
+
+    /// Une ancienne session de sous-agent persistée sous `<session>-run-1` avec un historique
+    /// reconnaissable (le marqueur) : l'état que `restore_or_new` du step trouverait si le
+    /// registre dérivait la session du run de la session cliente.
+    #[cfg(feature = "workflow")]
+    async fn inserer_ancienne_session_de_run(
+        deps: &AssembleDeps,
+        alice: &CallerPrincipal,
+        session: &SessionId,
+        marqueur: &str,
+    ) -> SessionId {
+        let ancienne =
+            SessionId::new(format!("{session}-run-1")).expect("un identifiant non vide est valide");
+        let brut = SessionState::new(
+            ancienne.clone(),
+            AgentRef::new("reviewer", "empreinte-ancienne"),
+            "moncontexte",
+            BTreeMap::new(),
+            deps.clock.now(),
+        )
+        .with_kind(SessionKind::Sub);
+        let texte = brut.to_json().expect("l'état se sérialise");
+        let mut document: serde_json::Value = serde_json::from_str(&texte).expect("le document se relit");
+        document["history"] = json!([{ "role": "user", "content": marqueur }]);
+        let etat =
+            SessionState::from_json(&serde_json::to_string(&document).expect("le document se réécrit"))
+                .expect("l'état porteur de l'historique se relit");
+        LymailleStores::new(deps.db.clone(), alice.subject.clone())
+            .sessions()
+            .save(&etat)
+            .await
+            .expect("l'ancienne session de run est persistée");
+        ancienne
+    }
+
+    /// Le catalogue des deux `Scenario` de la case G11 : toolsets, contexte, l'agent `dev`
+    /// délégant et le sous-agent `reviewer` avec schéma.
+    #[cfg(feature = "workflow")]
+    async fn montage_g11(db: &DatabaseConnection, alice: &CallerPrincipal) {
+        put_active_toolset(db, &toolset("G_ping", "1.0.0", None), None).await;
+        put_active_toolset(db, &toolset_delegation(), None).await;
+        inserer_contexte(db, alice.user_id, "moncontexte", &["G_ping", "G_del"], &[]).await;
+        put_agent(db, alice, &agent_deleguant("dev", &["reviewer"])).await;
+        put_agent(
+            db,
+            alice,
+            &sous_agent_avec_schema("reviewer", json!({"type": "object"})),
+        )
+        .await;
+    }
+
+    /// Lance un run de sous-agent par la session assemblée et le retient à la porte : rend
+    /// l'identifiant de run rendu par le script et la session que le registre a dérivée —
+    /// `records()` porte exactement ce run.
+    #[cfg(feature = "workflow")]
+    async fn run_retenu_a_la_porte(
+        assemble: &AssembledSession,
+        env: &RunEnv<'_>,
+        started: &Arc<tokio::sync::Notify>,
+        etape: &str,
+    ) -> (::lymaille::RunId, ::lymaille::SessionId) {
+        let pilote = assemble.delegation.clone().expect("le pilote est construit");
+        let pad = Scratchpad::new(assemble.engine());
+        let lance = pad
+            .run("G_del::lancer(\"inspecter\")", &CancelHandle::new(), env)
+            .await;
+        assert!(
+            matches!(lance.status(), RunStatus::Ok),
+            "le {etape} run démarre : {}",
+            lance.text()
+        );
+        let run = ::lymaille::RunId::new(lance.text().trim()).expect("l'identifiant de run est rendu");
+        tokio::time::timeout(Duration::from_secs(60), started.notified())
+            .await
+            .expect("le run atteint la porte");
+        let records = pilote.driver.registry().records().expect("le registre se lit");
+        assert_eq!(
+            records.len(),
+            1,
+            "le registre porte le run retenu ({etape}) : {records:?}"
+        );
+        (run, records[0].session().clone())
+    }
+
+    /// Relâche la porte et attend la conclusion du run au registre : il conclut valide.
+    #[cfg(feature = "workflow")]
+    async fn relache_et_conclut(
+        assemble: &AssembledSession,
+        run: &::lymaille::RunId,
+        release: &Arc<tokio::sync::Notify>,
+        etape: &str,
+    ) {
+        release.notify_one();
+        let pilote = assemble.delegation.clone().expect("le pilote est construit");
+        let outcome = pilote
+            .driver
+            .registry()
+            .wait(run)
+            .await
+            .expect("le run se conclut");
+        assert!(
+            matches!(outcome.status(), SubagentStatus::Valid),
+            "le {etape} run conclut valide : {outcome:?}"
+        );
+    }
+
+    /// Aucune requête au fournisseur ne porte l'historique ancien (le marqueur).
+    #[cfg(feature = "workflow")]
+    fn aucune_requete_ne_porte_le_marqueur(provider: &ScriptedProvider, marqueur: &str, etape: &str) {
+        assert!(
+            !provider
+                .requests()
+                .iter()
+                .any(|requete| textes_requete(requete).contains(marqueur)),
+            "aucune requête au fournisseur ne porte l'historique ancien ({etape})"
+        );
+    }
+
+    /// L'ancienne session de sous-agent est inchangée : son historique est exactement celui de
+    /// l'insertion — le marqueur y figure, rien d'autre.
+    #[cfg(feature = "workflow")]
+    async fn ancienne_session_inchangee(
+        db: &DatabaseConnection,
+        alice: &CallerPrincipal,
+        ancienne: &SessionId,
+        marqueur: &str,
+        etape: &str,
+    ) {
+        let relue = LymailleStores::new(db.clone(), alice.subject.clone())
+            .sessions()
+            .load(ancienne)
+            .await
+            .expect("l'ancienne session se relit")
+            .expect("l'ancienne session est persistée");
+        assert_eq!(
+            relue.history().messages().len(),
+            1,
+            "l'ancienne session est inchangée ({etape}) : {:?}",
+            relue.history().messages()
+        );
+        assert!(
+            relue.history().messages().iter().any(|item| matches!(
+                item,
+                ::lymaille::Message::User { content, .. } if content.contains(marqueur)
+            )),
+            "l'ancienne session porte toujours son historique ({etape}) : {:?}",
+            relue.history().messages()
+        );
+    }
+
+    /// La session que le run a réellement écrite : chargée sous l'identifiant que `records()`
+    /// a rendu, elle porte la tâche confiée au run.
+    #[cfg(feature = "workflow")]
+    async fn session_ecrite_par_le_run(
+        db: &DatabaseConnection,
+        alice: &CallerPrincipal,
+        session_run: &SessionId,
+        tache: &str,
+        etape: &str,
+    ) {
+        let ecrite = LymailleStores::new(db.clone(), alice.subject.clone())
+            .sessions()
+            .load(session_run)
+            .await
+            .expect("la session du run se relit")
+            .expect("le run a réellement écrit sa session");
+        assert!(
+            ecrite.history().messages().iter().any(|item| matches!(
+                item,
+                ::lymaille::Message::User { content, .. } if content.contains(tache)
+            )),
+            "la session écrite par le run {etape} porte sa tâche : {:?}",
+            ecrite.history().messages()
+        );
+    }
+
+    /// Attend, sans polling, le premier événement du filtre sur l'abonnement de la session —
+    /// les autres événements sont passés (le hub diffuse aussi ceux du tour).
+    #[cfg(feature = "workflow")]
+    async fn attend_evenement(
+        abonné: &mut Subscription,
+        filtre: fn(&SessionEventKind) -> bool,
+        attente: &str,
+    ) -> SessionEvent {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let evenement = abonné.recv().await.expect("le hub diffuse à la session");
+                if filtre(&evenement.kind) {
+                    return evenement;
+                }
+            }
+        })
+        .await
+        .expect(attente)
+    }
+
+    /// Persiste un handle de run sur l'état de la session — le pilote suivant le restaure et
+    /// interrompt le run resté en cours.
+    #[cfg(feature = "workflow")]
+    async fn persister_handle_run(
+        db: &DatabaseConnection,
+        alice: &CallerPrincipal,
+        session: &SessionId,
+        handle: serde_json::Value,
+    ) {
+        let stores = LymailleStores::new(db.clone(), alice.subject.clone());
+        let mut etat = stores
+            .sessions()
+            .load(session)
+            .await
+            .expect("l'état se relit")
+            .expect("l'état est persisté");
+        etat.set_run_handles(vec![handle]);
+        stores
+            .sessions()
+            .save(&etat)
+            .await
+            .expect("l'état avec le handle est persisté");
+    }
+
+    /// `RunInterrupted` porte le run interrompu et désigne la session que le run interrompu a
+    /// écrite — et ce run a réellement écrit cette session.
+    #[cfg(feature = "workflow")]
+    async fn run_interrompu_designe_sa_session(
+        db: &DatabaseConnection,
+        alice: &CallerPrincipal,
+        interrompu: &SessionEvent,
+        run_attendu: &::lymaille::RunId,
+        session_ecrite: &SessionId,
+    ) {
+        match &interrompu.kind {
+            SessionEventKind::RunInterrupted {
+                run,
+                session: session_interrompue,
+            } => {
+                assert_eq!(
+                    run,
+                    run_attendu.as_str(),
+                    "`RunInterrupted` porte le run interrompu : {run}"
+                );
+                assert_eq!(
+                    session_interrompue,
+                    session_ecrite.as_str(),
+                    "`RunInterrupted` désigne la session que le run interrompu a écrite : {session_interrompue}"
+                );
+            }
+            autre => panic!("l'événement filtré est un `RunInterrupted` : {autre:?}"),
+        }
+        // Le run interrompu a réellement écrit la session qu'il désigne.
+        let ecrite = LymailleStores::new(db.clone(), alice.subject.clone())
+            .sessions()
+            .load(session_ecrite)
+            .await
+            .expect("la session du run se relit")
+            .expect("le run a réellement écrit sa session");
+        assert!(
+            !ecrite.history().messages().is_empty(),
+            "la session du run porte son historique : {:?}",
+            ecrite.history().messages()
+        );
+    }
+
+    /// Scenario « les sessions de runs sont uniques et connues du registre » (lot 9, run G-d,
+    /// reprise G-d, case G11, `Must` (b) « Parent de registre », amendement du 2026-12-08) : le
+    /// registre est construit avec l'identifiant de session du pilote (`<session>-<uuid>`), que
+    /// `lymaille` dérive en sessions de runs (`<parent de registre>-run-N`) — uniques même après
+    /// `forget`. Une ancienne session de sous-agent persistée sous `<session>-run-1` : aucun des
+    /// deux runs de pilotes ne la touche (aucune requête au fournisseur ne porte son historique,
+    /// elle est inchangée), et les deux handles désignent des sessions distinctes commençant par
+    /// `<session>-`, chacune étant celle que le run a réellement écrite.
+    #[cfg(feature = "workflow")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn les_sessions_de_runs_sont_uniques_et_connues_du_registre() {
+        const MARQUEUR: &str = "historique-ancien-7f2b";
+        let db = db_test().await;
+        wire_catalog(&db).await;
+        let alice = compte(&db, "alice", false).await;
+        montage_g11(&db, &alice).await;
+        // Une réponse scriptée par run : le run soumet `{"verdict": "ok"}` et se conclut.
+        let provider = Arc::new(ScriptedProvider::new(vec![
+            Ok(pad_call(r#"result::submit(#{ verdict: "ok" })"#)),
+            Ok(pad_call(r#"result::submit(#{ verdict: "ok" })"#)),
+        ]));
+        let started = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let porte = PorteRun {
+            provider: Arc::clone(&provider),
+            started: Arc::clone(&started),
+            release: Arc::clone(&release),
+        };
+        let mut deps = deps_with(db.clone(), Arc::clone(&provider), SpyFactory::new());
+        deps.delegation = Some(table_pilotes_avec(step_avec_porte(db.clone(), porte)));
+        let session = SessionId::new("s-gd-sessions-runs").expect("identifiant de session de test");
+        inserer_session(&deps, &alice, &session, "moncontexte", SessionKind::Work).await;
+        let table = deps.delegation.clone().expect("la table des pilotes est posée");
+        // Une ancienne session de sous-agent persistée sous `<session>-run-1`.
+        let ancienne = inserer_ancienne_session_de_run(&deps, &alice, &session, MARQUEUR).await;
+        let clock = SystemClock::new();
+        let redactor = Redactor::default();
+        let env = RunEnv::new("dev", &redactor, &clock);
+
+        // Premier pilote : le run est retenu à la porte, `records()` lit la session que le
+        // registre a dérivée, puis il est relâché et se conclut.
+        let premier = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("le premier pilote s'assemble");
+        let (run_un, session_un) = run_retenu_a_la_porte(&premier, &env, &started, "premier").await;
+        relache_et_conclut(&premier, &run_un, &release, "premier").await;
+
+        // Aucune requête au fournisseur ne porte l'historique ancien, et l'ancienne session est
+        // inchangée.
+        aucune_requete_ne_porte_le_marqueur(&provider, MARQUEUR, "premier run");
+        ancienne_session_inchangee(&db, &alice, &ancienne, MARQUEUR, "premier run").await;
+        // Le handle désigne une session commençant par `<session>-`, et c'est bien celle que le
+        // run a réellement écrite.
+        assert!(
+            session_un.as_str().starts_with(&format!("{}-", session.as_str())),
+            "la session du run 1 commence par la session cliente : {}",
+            session_un.as_str()
+        );
+        session_ecrite_par_le_run(&db, &alice, &session_un, "inspecter", "1").await;
+
+        // Second pilote (après `forget`) : même contrat — une session neuve, distincte de la
+        // première, que le second run a réellement écrite.
+        assert!(table.forget(&session), "la session portait un pilote");
+        let second = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("le second pilote s'assemble");
+        let (run_deux, session_deux) = run_retenu_a_la_porte(&second, &env, &started, "second").await;
+        relache_et_conclut(&second, &run_deux, &release, "second").await;
+        assert_ne!(
+            session_un, session_deux,
+            "les deux runs portent des sessions distinctes"
+        );
+        assert!(
+            session_deux
+                .as_str()
+                .starts_with(&format!("{}-", session.as_str())),
+            "la session du run 2 commence par la session cliente : {}",
+            session_deux.as_str()
+        );
+        aucune_requete_ne_porte_le_marqueur(&provider, MARQUEUR, "second run compris");
+        ancienne_session_inchangee(&db, &alice, &ancienne, MARQUEUR, "fin").await;
+        session_ecrite_par_le_run(&db, &alice, &session_deux, "inspecter", "2").await;
+    }
+
+    /// Scenario « les événements de run portent la session réelle » (lot 9, run G-d, reprise G-d,
+    /// case G11, `Must` (b) « Parent de registre », amendement du 2026-12-08) : le registre signe
+    /// chaque événement de son parent — depuis l'amendement, l'identifiant du pilote. L'`EventSink`
+    /// privé du registre remet l'identifiant de la session sur chaque événement avant de le donner
+    /// au hub. Un run se termine, et le pilote suivant restaure un run resté en cours : `RunEnded`
+    /// et `RunInterrupted` sont reçus sur le hub de la session avec l'identifiant de la session,
+    /// jamais le parent de registre, et `RunInterrupted` désigne la session que le run interrompu
+    /// a écrite.
+    #[cfg(feature = "workflow")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn les_evenements_de_run_portent_la_session_reelle() {
+        let db = db_test().await;
+        wire_catalog(&db).await;
+        let alice = compte(&db, "alice", false).await;
+        montage_g11(&db, &alice).await;
+        let provider = Arc::new(ScriptedProvider::new(vec![Ok(pad_call(
+            r#"result::submit(#{ verdict: "ok" })"#,
+        ))]));
+        let started = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let porte = PorteRun {
+            provider: Arc::clone(&provider),
+            started: Arc::clone(&started),
+            release: Arc::clone(&release),
+        };
+        let mut deps = deps_with(db.clone(), Arc::clone(&provider), SpyFactory::new());
+        deps.delegation = Some(table_pilotes_avec(step_avec_porte(db.clone(), porte)));
+        let session = SessionId::new("s-gd-evenements-run").expect("identifiant de session de test");
+        inserer_session(&deps, &alice, &session, "moncontexte", SessionKind::Work).await;
+        let table = deps.delegation.clone().expect("la table des pilotes est posée");
+        // L'abonné est posé avant l'assemblage : tout ce que le hub diffuse pour cette session y
+        // arrive.
+        let mut abonné = deps.hub.subscribe(&alice.subject, &session);
+        let clock = SystemClock::new();
+        let redactor = Redactor::default();
+        let env = RunEnv::new("dev", &redactor, &clock);
+
+        // Premier pilote : le run est retenu à la porte — le handle dans la forme que `records()`
+        // rend — puis relâché : il se conclut, `RunEnded` arrive sur le hub de la session.
+        let premier = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("le premier pilote s'assemble");
+        let (run_un, session_un) = run_retenu_a_la_porte(&premier, &env, &started, "premier").await;
+        // Le handle dans la forme que `records()` rend — le pilote suivant le restaure.
+        let pilote = premier.delegation.clone().expect("le pilote est construit");
+        let records_un = pilote.driver.registry().records().expect("le registre se lit");
+        let handle = serde_json::to_value(records_un.first().expect("le registre porte le run retenu"))
+            .expect("le handle se sérialise");
+        relache_et_conclut(&premier, &run_un, &release, "premier").await;
+        let fini = attend_evenement(
+            &mut abonné,
+            |kind| matches!(kind, SessionEventKind::RunEnded { .. }),
+            "un `RunEnded` arrive sur le flux de la session",
+        )
+        .await;
+        assert_eq!(
+            fini.session,
+            session.as_str(),
+            "`RunEnded` porte la session réelle, jamais le parent de registre : {}",
+            fini.session
+        );
+        assert!(
+            matches!(&fini.kind, SessionEventKind::RunEnded { run, outcome }
+                if run == run_un.as_str() && matches!(outcome, SessionOutcome::Valid)),
+            "`RunEnded` porte le run et son résultat : {:?}",
+            fini.kind
+        );
+
+        // Le pilote suivant restaure le handle d'un run resté en cours : `RunInterrupted` désigne
+        // la session que le run interrompu a écrite.
+        assert!(table.forget(&session), "la session portait un pilote");
+        persister_handle_run(&db, &alice, &session, handle).await;
+        let _second = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("le second pilote s'assemble");
+        let interrompu = attend_evenement(
+            &mut abonné,
+            |kind| matches!(kind, SessionEventKind::RunInterrupted { .. }),
+            "un `RunInterrupted` arrive sur le flux de la session",
+        )
+        .await;
+        assert_eq!(
+            interrompu.session,
+            session.as_str(),
+            "`RunInterrupted` porte la session réelle, jamais le parent de registre : {}",
+            interrompu.session
+        );
+        run_interrompu_designe_sa_session(&db, &alice, &interrompu, &run_un, &session_un).await;
+    }
+
+    /// Le module `todo` émet ses événements avec la session réelle, et non le parent de registre
+    /// (case G11, `Must` (b), amendement du 2026-12-08) : le module reçoit la session à
+    /// l'assemblage (`modules_delegation`) et son `TodoChanged` arrive sur le hub de la session
+    /// avec l'identifiant de la session. La mutation « todo reçoit le parent de registre » la
+    /// rend rouge : l'événement est signé d'une autre session et l'abonné de la session ne le
+    /// voit jamais.
+    #[cfg(feature = "workflow")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn le_module_todo_emet_avec_la_session_reelle() {
+        let db = db_test().await;
+        wire_catalog(&db).await;
+        let alice = compte(&db, "alice", false).await;
+        montage_g11(&db, &alice).await;
+        let provider = Arc::new(ScriptedProvider::new(Vec::new()));
+        let mut deps = deps_with(db.clone(), provider, SpyFactory::new());
+        deps.delegation = Some(table_pilotes().await);
+        let session = SessionId::new("s-gd-todo-session-reelle").expect("identifiant de session de test");
+        inserer_session(&deps, &alice, &session, "moncontexte", SessionKind::Work).await;
+        // L'abonné est posé avant l'assemblage : tout ce que le hub diffuse pour cette session y
+        // arrive.
+        let mut abonné = deps.hub.subscribe(&alice.subject, &session);
+        let assemble = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("la session s'assemble");
+        let pad = Scratchpad::new(assemble.engine());
+        let clock = SystemClock::new();
+        let redactor = Redactor::default();
+        let env = RunEnv::new("dev", &redactor, &clock);
+        let ajoute = pad
+            .run("G_del::ajouter(\"tâche\")", &CancelHandle::new(), &env)
+            .await;
+        assert!(
+            matches!(ajoute.status(), RunStatus::Ok),
+            "todo::add répond (par le toolset qui le déclare) : {}",
+            ajoute.text()
+        );
+        let evenement = attend_evenement(
+            &mut abonné,
+            |kind| matches!(kind, SessionEventKind::TodoChanged),
+            "un `TodoChanged` arrive sur le flux de la session",
+        )
+        .await;
+        assert_eq!(
+            evenement.session,
+            session.as_str(),
+            "`TodoChanged` porte la session réelle, jamais le parent de registre : {}",
+            evenement.session
         );
     }
 }

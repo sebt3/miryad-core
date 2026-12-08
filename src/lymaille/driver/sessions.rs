@@ -22,10 +22,6 @@ use crate::workflow::subagent_step::SubagentStep;
 /// tours, la portée de tour partagée avec le lanceur, un clone de la pompe du pilote (les clones
 /// partagent leurs sources), le sujet de la session et l'empreinte des sous-agents déclarés au
 /// montage (`DEC-8` (c)). Le `Debug` est manuel — jamais le sujet ni un contenu.
-// Allow provisoire : les champs sont lus par ./../interactive/assemble.sdd (G4, G8) et
-// ./../interactive/manager.sdd (run H-a) ; cet assemblage (G2) ne fait que les écrire.
-// ./sessions.sdd ; l'allow disparaît avec ses consommateurs.
-#[allow(dead_code)]
 pub(crate) struct SessionDelegation {
     /// Le pilote de la session (`./delegation.sdd`).
     pub(crate) driver: Arc<DelegationDriver<SessionSubagentLauncher>>,
@@ -34,10 +30,19 @@ pub(crate) struct SessionDelegation {
     /// Clone de la pompe du pilote : les clones partagent leurs sources (`./pump.sdd`).
     pub(crate) pump: McpPump,
     /// Le sujet de la session — jamais rendu par le `Debug`.
+    // Allow conservé : champ contractuel de ./sessions.sdd dont les lecteurs de production sont
+    // la boucle d'avance et le tour automatique de ./../interactive/manager.sdd (run H-b) ;
+    // l'assemblage ne fait que l'écrire. ./sessions.sdd.
+    #[allow(dead_code)]
     pub(crate) subject: String,
     /// L'empreinte des sous-agents déclarés au montage (`DEC-8` (c)) — jamais rendue par le
     /// `Debug`.
     pub(crate) fingerprint: String,
+    /// La restauration de l'état persisté a été refusée (`../interactive/assemble.sdd`,
+    /// amendement du 2026-12-07 (e2)) : tant que ce pilote vit, les extras du tour n'écrivent ni
+    /// watchers, ni minuteurs, ni handles de runs — l'état en base reste intact. Jamais rendu par
+    /// le `Debug`.
+    pub(crate) preserve_state: bool,
 }
 
 impl fmt::Debug for SessionDelegation {
@@ -125,19 +130,6 @@ impl DelegationSessions {
         }
         table.insert(id.clone(), Arc::clone(&entry));
         entry
-    }
-
-    /// Remplace l'entrée de la session (reconstruction, `DEC-8` (c)) et rend l'ancienne.
-    // Allow provisoire : consommateur ./../interactive/assemble.sdd (case G8, reconstruction du
-    // registre) ; l'allow disparaît avec lui. ./sessions.sdd.
-    #[allow(dead_code)]
-    pub(crate) fn replace(
-        &self,
-        id: &SessionId,
-        entry: Arc<SessionDelegation>,
-    ) -> Option<Arc<SessionDelegation>> {
-        let mut table = lock(&self.inner)?;
-        table.insert(id.clone(), entry)
     }
 
     /// Retire le pilote de la session ; `false` si elle n'en portait pas.
@@ -308,6 +300,7 @@ mod tests {
             pump: McpPump::new(Vec::new(), Arc::new(Redactor::new())),
             subject: subject.to_owned(),
             fingerprint: "empreinte-test".to_owned(),
+            preserve_state: false,
         })
     }
 
@@ -357,33 +350,6 @@ mod tests {
             "un pilote retiré n'est plus rendu par get"
         );
         assert!(!table.forget(&s1), "un second forget rend false");
-    }
-
-    // Scenario: replace conserve l'épinglage — adapté à la partie livrée (sans l'épinglage, run
-    // H-a) : `replace` rend l'ancienne entrée et `get` rend la nouvelle.
-    #[tokio::test]
-    async fn replace_rend_l_ancienne_entree() {
-        let step = step().await;
-        let table = DelegationSessions::new(DelegationLimits::default(), Arc::clone(&step))
-            .expect("la table se construit sur des bornes valides");
-        let s1 = session_id("replace");
-        let a = entry(driver(Arc::clone(&step), "replace-a"), "alice");
-        let b = entry(driver(step, "replace-b"), "alice");
-        table.get_or_insert(&s1, Arc::clone(&a));
-        let old = table.replace(&s1, Arc::clone(&b));
-        assert!(
-            old.is_some(),
-            "replace rend l'entrée remplacée, si la session en portait une"
-        );
-        assert!(
-            Arc::ptr_eq(&old.expect("l'ancienne entrée est rendue"), &a),
-            "l'entrée remplacée est `a`"
-        );
-        let actuel = table.get(&s1).expect("la session porte un pilote");
-        assert!(
-            Arc::ptr_eq(&actuel, &b),
-            "la table porte maintenant `b` (reconstruction, `DEC-8` (c))"
-        );
     }
 
     // Scenario: des limites invalides sont refusées

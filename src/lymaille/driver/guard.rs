@@ -11,7 +11,10 @@ const HOUR_MS: u64 = 3_600_000;
 /// Un tour automatique fusionné : les textes fixes des demandes fusionnées, joints par un saut
 /// de ligne dans l'ordre d'arrivée, et les identifiants des watchers demandeurs, dans le même
 /// ordre, sans doublon.
-#[allow(dead_code)] // ./guard.sdd : consommateur ./delegation.sdd (pilote) ; l'allow disparaît avec lui.
+// ./guard.sdd : rendu par l'avance du pilote (`tick`), dont le consommateur est la boucle
+// d'avance de ./../interactive/manager.sdd (run H-a) ; sous `lymaille` seule, aucun appelant de
+// production.
+#[allow(dead_code)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct AutoTurn {
     /// Les textes fixes des demandes fusionnées, joints par un saut de ligne, dans l'ordre d'arrivée.
@@ -23,7 +26,9 @@ pub(crate) struct AutoTurn {
 /// La décision de la garde pour une avance : le tour à démarrer maintenant, s'il y en a un, et
 /// les watchers à retirer parce que le plafond horaire est atteint. Les deux ne sont jamais
 /// renseignés en même temps.
-#[allow(dead_code)] // ./guard.sdd : consommateur ./delegation.sdd (pilote) ; l'allow disparaît avec lui.
+// ./guard.sdd : rendu par la garde pendant l'avance du pilote (`tick`), dont le consommateur
+// est la boucle d'avance de ./../interactive/manager.sdd (run H-a).
+#[allow(dead_code)]
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct GuardOutcome {
     /// Le tour automatique à démarrer maintenant, s'il y en a un.
@@ -34,7 +39,10 @@ pub(crate) struct GuardOutcome {
 
 /// La garde des tours lancés par un watcher d'une session : fonction pure de l'état de la garde
 /// et de l'instant donné — aucune horloge, aucune E/S, aucune tâche.
-#[allow(dead_code)] // ./guard.sdd : consommateur ./delegation.sdd (pilote) ; l'allow disparaît avec lui.
+// ./guard.sdd : tenue par le pilote, exercée seulement par son avance (`tick`), dont le
+// consommateur est la boucle d'avance de ./../interactive/manager.sdd (run H-a) ; construite
+// par le pilote, que l'assemblage interactive construit sous `workflow`.
+#[allow(dead_code)]
 #[derive(Debug)]
 pub(crate) struct AutoTurnGuard {
     limits: DelegationLimits,
@@ -42,7 +50,7 @@ pub(crate) struct AutoTurnGuard {
     starts: Vec<Timestamp>,
 }
 
-#[allow(dead_code)] // ./guard.sdd : consommateur ./delegation.sdd (pilote) ; l'allow disparaît avec lui.
+#[allow(dead_code)] // ./guard.sdd : `new` consommé par la construction du pilote (que l'assemblage interactif construit sous `workflow`) ; `offer` par son avance (`tick`), dont le consommateur est la boucle d'avance de ./../interactive/manager.sdd (run H-a) ; sous `lymaille` seule, aucun appelant de production.
 impl AutoTurnGuard {
     /// Construit une garde neuve aux bornes `limits`.
     #[must_use]

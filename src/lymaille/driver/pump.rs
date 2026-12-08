@@ -8,7 +8,7 @@ use ::lymaille::{DelegationResult, EventHub, McpNotification, Redactor, Timestam
 
 /// Source de notifications MCP d'un connecteur monté : rend une notification prête, `None` quand
 /// rien n'est prêt (jamais d'attente).
-#[allow(dead_code)] // ./pump.sdd : consommateur ./delegation.sdd (pilote) ; l'allow disparaît avec lui.
+#[allow(dead_code)] // ./pump.sdd : la source n'est livrée que par l'avance du pilote, dont le consommateur est la boucle d'avance de ./../interactive/manager.sdd (run H-a) ; sous `lymaille` seule, aucun appelant de production.
 pub(crate) trait NotificationSource: Send + Sync {
     /// Rend une notification prête, `None` quand rien n'est prêt (jamais d'attente).
     fn try_next(&self) -> Option<McpNotification>;
@@ -16,7 +16,7 @@ pub(crate) trait NotificationSource: Send + Sync {
 
 /// Bornes de notifications lues par source et par appel : la file amont est elle-même bornée à
 /// 256 (`./pump.sdd`, `OI-4`).
-#[allow(dead_code)] // ./pump.sdd : consommateur ./delegation.sdd (pilote) ; l'allow disparaît avec lui.
+#[allow(dead_code)] // ./pump.sdd : lu par la livraison, appelée seulement par l'avance du pilote, dont le consommateur est la boucle d'avance de ./../interactive/manager.sdd (run H-a).
 pub(crate) const MAX_PER_DRAIN: usize = 256;
 
 /// La pompe des notifications MCP d'une session : elle parcourt les sources dans l'ordre fourni,
@@ -24,14 +24,17 @@ pub(crate) const MAX_PER_DRAIN: usize = 256;
 /// sous la source intégrée `mcp`. Aucun état entre deux appels, aucune tâche, aucune attente.
 /// La liste des sources vit derrière un verrou interne (amendement du 2026-12-07, DSD
 /// `DEC-8` (d)) : les clones de la pompe la partagent et `set_sources` la remplace atomiquement.
-#[allow(dead_code)] // ./pump.sdd : consommateur ./delegation.sdd (pilote) ; l'allow disparaît avec lui.
+// ./pump.sdd : tenue par le pilote, livrée seulement par son avance, dont le consommateur est
+// la boucle d'avance de ./../interactive/manager.sdd (run H-a) ; construite par l'assemblage
+// interactif sous `workflow`.
+#[allow(dead_code)]
 #[derive(Clone)]
 pub(crate) struct McpPump {
     sources: Arc<Mutex<Vec<Arc<dyn NotificationSource>>>>,
     redactor: Arc<Redactor>,
 }
 
-#[allow(dead_code)] // ./pump.sdd : consommateur ./delegation.sdd (pilote) ; l'allow disparaît avec lui.
+#[allow(dead_code)] // ./pump.sdd : `new`/`set_sources` consommés par l'assemblage interactif sous `workflow` ; `drain` par l'avance du pilote, dont le consommateur est la boucle d'avance de ./../interactive/manager.sdd (run H-a) ; sous `lymaille` seule, aucun appelant de production.
 impl McpPump {
     /// Construit une pompe sur les sources `sources` (dans l'ordre de livraison) et le
     /// `redactor` de la session.

@@ -26,34 +26,32 @@ pub use limits::DelegationLimits;
 #[cfg(all(feature = "workflow", feature = "lymaille"))]
 pub use sessions::DelegationSessions;
 
-// Allow provisoire : consommateur ./../interactive/assemble.sdd (lot d'intégration) ; l'allow
-// disparaît avec lui. ./mod.sdd.
+// Allow conservé : `DriverReport` et `DriverValues` n'ont aucun consommateur de production —
+// ils se nomment par chemin plat dans les témoins de ./mod.sdd ; sous `lymaille` seule, la ligne
+// entière est inactive (l'import de l'assemblage est sous `workflow`). ./mod.sdd.
 #[allow(unused_imports)]
 pub(crate) use delegation::{DelegationDriver, DriverDeps, DriverReport, DriverValues};
-// Allow provisoire : consommateur ./../interactive/assemble.sdd (lot d'intégration) ; l'allow
-// disparaît avec lui. ./mod.sdd.
+// Allow conservé : le consommateur de production de `AutoTurnGuard`/`AutoTurn` est la boucle
+// d'avance de ./../interactive/manager.sdd (run H-a) ; les noms plats ne servent que de témoins
+// de ./mod.sdd en test. ./mod.sdd.
 #[allow(unused_imports)]
 pub(crate) use guard::{AutoTurn, AutoTurnGuard};
-// Allow provisoire : consommateur ./../interactive/assemble.sdd (lot d'intégration) ; l'allow
-// disparaît avec lui. ./mod.sdd.
+// Les trois noms sont consommés par l'assemblage sous `workflow` + `lymaille` (lot 9) ; la
+// ligne elle-même est gatinguée sous ces deux features. ./mod.sdd.
 #[cfg(all(feature = "workflow", feature = "lymaille"))]
-#[allow(unused_imports)]
 pub(crate) use launcher::{LauncherScope, SessionSubagentLauncher, TurnScope};
-// Allow provisoire : consommateur ./../interactive/assemble.sdd (lot d'intégration) ; l'allow
-// disparaît avec lui. ./mod.sdd.
+// Allow conservé : `McpPump` n'est consommé que sous `workflow` (l'import de l'assemblage est
+// sous `workflow`) ; sous `lymaille` seule il ne sert que de témoin de ./mod.sdd. `NotificationSource`
+// est consommé dans toutes les combinaisons (assemblage, `mcp_mount`). ./mod.sdd.
 #[allow(unused_imports)]
 pub(crate) use pump::{McpPump, NotificationSource};
-// Allow conservé : `SharedExtras` et `ExtrasSessionStore` sont consommés par
-// ./../interactive/assemble.sdd (case G7, run G-c, amendement du 2026-12-07) ; `StateExtras` ne
-// l'est que sous `workflow` (l'implémentation de `TurnExtras`) — il reste non consommé sous
-// `lymaille` seule. ./mod.sdd.
+// Allow conservé : `StateExtras` n'est consommé que sous `workflow` (l'implémentation de
+// `TurnExtras`) ; sous `lymaille` seule il ne sert que de témoin de ./mod.sdd. ./mod.sdd.
 #[allow(unused_imports)]
 pub(crate) use store::{ExtrasSessionStore, SharedExtras, StateExtras};
-// Allow provisoire : consommateur ./../interactive/assemble.sdd (G2) et
-// ./../interactive/manager.sdd (run H-a) ; l'allow disparaît avec eux. ./mod.sdd, amendement du
-// 2026-12-07 (lot 9).
+// Le nom est consommé par l'assemblage sous `workflow` ; la ligne est gatinguée sous
+// `workflow` + `lymaille`. ./mod.sdd.
 #[cfg(all(feature = "workflow", feature = "lymaille"))]
-#[allow(unused_imports)]
 pub(crate) use sessions::SessionDelegation;
 
 #[cfg(test)]

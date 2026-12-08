@@ -18,7 +18,6 @@ use crate::lymaille::driver::pump::McpPump;
 use crate::lymaille::error::LymailleError;
 
 /// Les objets partagés que le pilote tient entre les tours (`./delegation.sdd`).
-#[allow(dead_code)] // ./delegation.sdd : consommateur ./../interactive/assemble.sdd (lot d'intégration) ; l'allow disparaît avec lui.
 pub(crate) struct DriverDeps<L: SubagentLauncher> {
     /// Registre des runs de sous-agents de la session.
     pub(crate) registry: Arc<RunRegistry<L>>,
@@ -33,6 +32,9 @@ pub(crate) struct DriverDeps<L: SubagentLauncher> {
     /// Boîte des messages injectés dans le tour suivant.
     pub(crate) inbox: UserInbox,
     /// Pompe des notifications MCP (`FR-10`).
+    // Allow conservé : lu par `tick`, dont le consommateur est la boucle d'avance de
+    // ./../interactive/manager.sdd (run H-a) ; l'allow disparaît avec elle. ./delegation.sdd.
+    #[allow(dead_code)]
     pub(crate) pump: McpPump,
     /// Bornes de la délégation, validées à la construction.
     pub(crate) limits: DelegationLimits,
@@ -40,8 +42,6 @@ pub(crate) struct DriverDeps<L: SubagentLauncher> {
 
 /// Les valeurs à persister avec la session (`./delegation.sdd`) : les trois collections courantes.
 /// Le `Debug` ne montre que des comptes, jamais le contenu persisté.
-#[allow(dead_code)]
-// ./delegation.sdd : consommateur ./../interactive/assemble.sdd (lot d'intégration) ; l'allow disparaît avec lui.
 #[derive(Clone, PartialEq)]
 pub(crate) struct DriverValues {
     /// La forme persistée des watchers (`WatcherSet::to_values`).
@@ -68,7 +68,8 @@ impl fmt::Debug for DriverValues {
 /// watchers désarmés et déjà retirés du `WatcherSet`, les identifiants des watchers dont le
 /// prédicat a échoué.
 #[allow(dead_code)]
-// ./delegation.sdd : consommateur ./../interactive/assemble.sdd (lot d'intégration) ; l'allow disparaît avec lui.
+// ./delegation.sdd : produit par `tick`, dont le consommateur est la boucle d'avance de
+// ./../interactive/manager.sdd (run H-a) ; l'allow disparaît avec elle.
 #[derive(Debug, PartialEq)]
 pub(crate) struct DriverReport {
     /// Le tour automatique à démarrer maintenant, s'il y en a un.
@@ -81,15 +82,16 @@ pub(crate) struct DriverReport {
 
 /// Le pilote de délégation d'une session interactive (`./delegation.sdd`) : il tient les objets
 /// partagés entre les tours et offre l'avance périodique, les valeurs à persister et l'état armé.
-#[allow(dead_code)] // ./delegation.sdd : consommateur ./../interactive/assemble.sdd (lot d'intégration) ; l'allow disparaît avec lui.
 pub(crate) struct DelegationDriver<L: SubagentLauncher> {
     deps: DriverDeps<L>,
     /// La garde des tours automatiques de la session (`./guard.sdd`) : mutabilité intérieure,
     /// `tick` reste à `&self` ; un verrou empoisonné est une erreur de stockage à message fixe.
+    // Allow conservé : lue par `tick`, dont le consommateur est la boucle d'avance de
+    // ./../interactive/manager.sdd (run H-a) ; l'allow disparaît avec elle. ./delegation.sdd.
+    #[allow(dead_code)]
     guard: Mutex<AutoTurnGuard>,
 }
 
-#[allow(dead_code)] // ./delegation.sdd : consommateur ./../interactive/assemble.sdd (lot d'intégration) ; l'allow disparaît avec lui.
 impl<L: SubagentLauncher> DelegationDriver<L> {
     /// Construit le pilote sur des objets partagés déjà construits par l'hôte : les bornes sont
     /// validées, puis la source des minuteurs est rattachée au concentrateur, une fois.
@@ -99,6 +101,9 @@ impl<L: SubagentLauncher> DelegationDriver<L> {
     /// [`LymailleError::InvalidDefinition`] (`MRD-LYMAILLE-004`) pour des bornes invalides ;
     /// [`LymailleError::Store`] (`MRD-LYMAILLE-009`) à message fixe pour un verrou interne
     /// empoisonné.
+    // Allow conservé : consommateur l'assemblage interactif, gatingué `workflow` ; sous
+    // `lymaille` seule, aucun appelant de production. ./delegation.sdd.
+    #[allow(dead_code)]
     pub(crate) fn new(deps: DriverDeps<L>) -> Result<Self, LymailleError> {
         deps.limits.validate()?;
         deps.hub
@@ -121,6 +126,9 @@ impl<L: SubagentLauncher> DelegationDriver<L> {
     ///
     /// [`LymailleError::Store`] (`MRD-LYMAILLE-009`) à message fixe pour un verrou interne
     /// empoisonné.
+    // Allow conservé : consommateur la boucle d'avance de ./../interactive/manager.sdd
+    // (run H-a) ; l'allow disparaît avec elle. ./delegation.sdd.
+    #[allow(dead_code)]
     pub(crate) fn tick(&self, now: Timestamp, turn_active: bool) -> Result<DriverReport, LymailleError> {
         // 1. Le limiteur avance.
         self.deps.limiter.tick();
@@ -173,6 +181,9 @@ impl<L: SubagentLauncher> DelegationDriver<L> {
 
     /// Vrai dès qu'un watcher ou un minuteur est armé ou qu'un run de sous-agent est en cours.
     #[must_use]
+    // Allow conservé : consommateur la boucle d'avance de ./../interactive/manager.sdd
+    // (run H-a) ; l'allow disparaît avec elle. ./delegation.sdd.
+    #[allow(dead_code)]
     pub(crate) fn is_armed(&self) -> bool {
         if !self.deps.watchers.watchers().is_empty() {
             return true;
@@ -223,6 +234,9 @@ impl<L: SubagentLauncher> DelegationDriver<L> {
     /// un contenu persisté mal formé (watcher qui ne compile pas, minuteur illisible, handle de run
     /// illisible) ; [`LymailleError::Store`] (`MRD-LYMAILLE-009`) à message fixe pour un verrou
     /// interne empoisonné.
+    // Allow conservé : consommateur l'assemblage interactif, gatingué `workflow` ; sous
+    // `lymaille` seule, aucun appelant de production. ./delegation.sdd.
+    #[allow(dead_code)]
     pub(crate) fn restore(&self, state: &SessionState, now: Timestamp) -> Result<(), LymailleError> {
         // 1. Valider sans rien toucher : un refus laisse les trois collections telles qu'elles
         //    étaient.
@@ -268,19 +282,31 @@ impl<L: SubagentLauncher> DelegationDriver<L> {
         Ok(())
     }
 
-    /// Le concentrateur d'événements de la session (pour l'assemblage du tour).
+    /// Le concentrateur d'événements de la session — accesseur de test, lu seulement par les
+    /// tests de `./delegation.rs` et du montage interactif.
+    // Gatingué test : aucun consommateur de production — seuls les tests de ./delegation.rs et
+    // du montage interactif l'empruntent. ./delegation.sdd.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn hub(&self) -> Arc<EventHub> {
         Arc::clone(&self.deps.hub)
     }
 
-    /// L'ensemble des watchers de la session (pour l'assemblage du tour).
+    /// L'ensemble des watchers de la session — accesseur de test, lu seulement par les tests de
+    /// `./delegation.rs` et du montage interactif.
+    // Gatingué test : aucun consommateur de production — seuls les tests de ./delegation.rs et
+    // du montage interactif l'empruntent (amendement du 2026-12-08). ./delegation.sdd.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn watchers(&self) -> Arc<WatcherSet> {
         Arc::clone(&self.deps.watchers)
     }
 
-    /// La source des minuteurs de la session (pour l'assemblage du tour).
+    /// La source des minuteurs de la session — accesseur de test du montage interactif.
+    // Gatingué test : aucun consommateur de production — seuls les tests du montage interactif
+    // l'empruntent, gatingués `workflow` ; sous `lymaille` seule, aucun appelant (le gate porte
+    // `workflow` pour cela). Amendement du 2026-12-08. ./delegation.sdd.
+    #[cfg(all(test, feature = "workflow"))]
     #[must_use]
     pub(crate) fn timers(&self) -> Arc<TimerSource> {
         Arc::clone(&self.deps.timers)
@@ -288,18 +314,27 @@ impl<L: SubagentLauncher> DelegationDriver<L> {
 
     /// Le registre des runs de sous-agents de la session (pour l'assemblage du tour).
     #[must_use]
+    // Allow conservé : consommateur l'assemblage interactif, gatingué `workflow` ; sous
+    // `lymaille` seule, aucun appelant de production. ./delegation.sdd.
+    #[allow(dead_code)]
     pub(crate) fn registry(&self) -> Arc<RunRegistry<L>> {
         Arc::clone(&self.deps.registry)
     }
 
     /// Le limiteur de requêtes de la session (pour l'assemblage du tour).
     #[must_use]
+    // Allow conservé : consommateur l'assemblage interactif, gatingué `workflow` ; sous
+    // `lymaille` seule, aucun appelant de production. ./delegation.sdd.
+    #[allow(dead_code)]
     pub(crate) fn limiter(&self) -> Arc<InferenceLimiter> {
         Arc::clone(&self.deps.limiter)
     }
 
     /// La boîte des messages injectés (clone : les clones partagent la même file).
     #[must_use]
+    // Allow conservé : consommateur l'assemblage interactif, gatingué `workflow` ; sous
+    // `lymaille` seule, aucun appelant de production. ./delegation.sdd.
+    #[allow(dead_code)]
     pub(crate) fn inbox(&self) -> UserInbox {
         self.deps.inbox.clone()
     }
