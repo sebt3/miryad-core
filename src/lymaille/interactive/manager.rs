@@ -559,8 +559,8 @@ impl SessionManager {
         // `forward` ne vit que dans cette tâche, jamais dans la mémoire du gestionnaire. Un tour
         // automatique s'assemble avec le jeton `None` (`Must` (d)).
         tokio::spawn(async move {
-            let _permit = permit;
-            let _shared = shared;
+            let permis_local = permit;
+            let permis_partage = shared;
             let mut assembled = {
                 #[cfg(feature = "workflow")]
                 let result = if auto {
@@ -594,6 +594,10 @@ impl SessionManager {
                     Err(error) => {
                         // Le détail reste dans la trace serveur ; le client ne voit que le texte fixe.
                         tracing::warn!(error = %error, "lymaille manager: assembly failed, turn abandoned");
+                        // Le tour est fini : les permis sont rendus **avant** de l'annoncer, pour
+                        // qu'un client qui répond à `TurnEnded` ne soit pas refusé « turn active ».
+                        drop(permis_partage);
+                        drop(permis_local);
                         let at = inner.deps.assemble.clock.now();
                         inner.deps.assemble.hub.emit(Event::new(
                             session.clone(),
