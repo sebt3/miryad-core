@@ -132,6 +132,10 @@ Must:
     `cargo test --all-features -- --ignored --list` de ces deux filtres ne sélectionne aucun test exigeant Restate, `podman` ou un homeserver
     Matrix ; sinon, filtres explicites par module, inventaire à l'appui.
 
+  **Amendement 2026-12-10 (pont Matrix vers le journal d'événements, `../../src/matrix/events.sdd` ; accord du développeur principal)** :
+    la boucle `--ignored` du job `banc-pg` gagne le filtre `matrix::events::`, qui ne sélectionne que le scénario PostgreSQL de
+    déduplication du pont — aucun homeserver Matrix n'est requis.
+
 Must not:
   Publier alors que les tests ou le harnais ont échoué.
   Dockeriser, déployer, appliquer un chart ou brancher un secret PostgreSQL dans cette CI (le service jetable du job `banc-pg`, sans secret, n'en est pas un — amendement 2026-11-29) :

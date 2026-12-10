@@ -3,7 +3,7 @@
 Format inspiré de [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). L'API reste
 instable avant `1.0` : un changement de version mineure peut être cassant.
 
-## [0.5.0] — 2026-12-05
+## [0.5.0] — 2026-12-10
 
 Migration sur `lymaille` 0.7.0 et `vynil-core` 0.10.1 (DSD `miryad-core/lymaille#DEC-32`, `OI-19`), la mémoire et l'outil `skill` des
 sessions d'agents et leur recherche sémantique (DSD `miryad-core/memoire-semantique`, deux lots), la délégation dans les sessions
