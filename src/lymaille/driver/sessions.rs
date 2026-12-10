@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use ::lymaille::{SessionId, WatchSettings};
+use ::lymaille::{SessionId, Timestamp, WatchSettings};
 
 use crate::lymaille::driver::delegation::DelegationDriver;
 use crate::lymaille::driver::launcher::{LauncherScope, SessionSubagentLauncher};
@@ -57,7 +57,15 @@ pub struct DelegationSessions {
     limits: DelegationLimits,
     step: Arc<SubagentStep>,
     watch_settings: WatchSettings,
-    inner: Arc<Mutex<HashMap<SessionId, Arc<SessionDelegation>>>>,
+    inner: Arc<Mutex<Etat>>,
+}
+
+/// L'état partagé de la table : les pilotes par session et les épinglages (l'instant du **premier**
+/// épinglage — `Returns` de `pin`, la date n'est jamais renouvelée).
+#[derive(Default)]
+struct Etat {
+    table: HashMap<SessionId, Arc<SessionDelegation>>,
+    pinned: HashMap<SessionId, Timestamp>,
 }
 
 impl Clone for DelegationSessions {
@@ -75,9 +83,13 @@ impl fmt::Debug for DelegationSessions {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // Seulement des nombres : jamais un identifiant de session ni un sujet (`Must`). Un
         // verrou occupé ou empoisonné compte zéro — un `Debug` n'avorte jamais.
-        let drivers = self.inner.try_lock().map_or(0, |table| table.len());
+        let (drivers, epingles) = self
+            .inner
+            .try_lock()
+            .map_or((0, 0), |etat| (etat.table.len(), etat.pinned.len()));
         f.debug_struct("DelegationSessions")
             .field("driver_count", &drivers)
+            .field("pin_count", &epingles)
             .finish_non_exhaustive()
     }
 }
@@ -94,7 +106,7 @@ impl DelegationSessions {
             limits,
             step,
             watch_settings: WatchSettings::default(),
-            inner: Arc::new(Mutex::new(HashMap::new())),
+            inner: Arc::new(Mutex::new(Etat::default())),
         })
     }
 
@@ -143,8 +155,8 @@ impl DelegationSessions {
     /// Le pilote de la session, s'il y en a un. Un verrou empoisonné rend `None` (`Raises`).
     #[must_use]
     pub(crate) fn get(&self, id: &SessionId) -> Option<Arc<SessionDelegation>> {
-        let table = lock(&self.inner)?;
-        table.get(id).map(Arc::clone)
+        let etat = lock(&self.inner)?;
+        etat.table.get(id).map(Arc::clone)
     }
 
     /// Rend l'entrée **déjà présente** si elle existe (celle fournie est alors ignorée), sinon
@@ -155,33 +167,125 @@ impl DelegationSessions {
         id: &SessionId,
         entry: Arc<SessionDelegation>,
     ) -> Arc<SessionDelegation> {
-        let Some(mut table) = lock(&self.inner) else {
+        let Some(mut etat) = lock(&self.inner) else {
             return entry;
         };
-        if let Some(existante) = table.get(id) {
+        if let Some(existante) = etat.table.get(id) {
             return Arc::clone(existante);
         }
-        table.insert(id.clone(), Arc::clone(&entry));
+        etat.table.insert(id.clone(), Arc::clone(&entry));
         entry
     }
 
-    /// Retire le pilote de la session ; `false` si elle n'en portait pas.
-    // Allow provisoire : consommateur ./../interactive/manager.sdd (run H-a, déchargement) ;
-    // l'allow disparaît avec lui. ./sessions.sdd.
-    #[allow(dead_code)]
+    /// Retire le pilote de la session **et son épinglage** (`./sessions.sdd`) ; `false` si elle n'en
+    /// portait pas. Un pilote retiré n'est plus rendu par `get`, ni par `pinned`, ni compté dans le
+    /// plafond (`Must`).
     pub(crate) fn forget(&self, id: &SessionId) -> bool {
-        let Some(mut table) = lock(&self.inner) else {
+        let Some(mut etat) = lock(&self.inner) else {
             return false;
         };
-        table.remove(id).is_some()
+        etat.pinned.remove(id);
+        etat.table.remove(id).is_some()
     }
+
+    /// Épingle la session `id` à l'instant `now` fourni par l'appelant (`Returns` de
+    /// `./sessions.sdd`) : `Pinned` (nouvel épinglage), `AlreadyPinned` (déjà épinglée — la date
+    /// n'est **pas** renouvelée, les 4 h comptent depuis le premier) ou `Refused` (le plafond est
+    /// atteint par d'autres sessions, ou la session n'a aucun pilote dans la table). Une session
+    /// déjà épinglée n'est jamais `Refused` (`Must`).
+    #[must_use]
+    pub(crate) fn pin(&self, id: &SessionId, now: Timestamp) -> PinOutcome {
+        let Some(mut etat) = lock(&self.inner) else {
+            return PinOutcome::Refused;
+        };
+        if !etat.table.contains_key(id) {
+            return PinOutcome::Refused;
+        }
+        if etat.pinned.contains_key(id) {
+            return PinOutcome::AlreadyPinned;
+        }
+        if etat.pinned.len() >= self.limits.max_pinned_sessions {
+            return PinOutcome::Refused;
+        }
+        etat.pinned.insert(id.clone(), now);
+        PinOutcome::Pinned
+    }
+
+    /// Désépingle la session `id` ; `false` si elle n'était pas épinglée.
+    pub(crate) fn unpin(&self, id: &SessionId) -> bool {
+        let Some(mut etat) = lock(&self.inner) else {
+            return false;
+        };
+        etat.pinned.remove(id).is_some()
+    }
+
+    /// La session `id` est-elle épinglée ? Un verrou empoisonné rend `false` (`Raises`).
+    #[must_use]
+    pub(crate) fn is_pinned(&self, id: &SessionId) -> bool {
+        lock(&self.inner).is_some_and(|etat| etat.pinned.contains_key(id))
+    }
+
+    /// Les sessions dont l'épinglage a atteint `max_pin_duration`, **déjà désépinglées** (leur
+    /// pilote reste dans la table : le gestionnaire décide du déchargement). La comparaison
+    /// `now − épinglée_à` se fait en arithmétique saturée : une horloge qui recule n'expire
+    /// rien (`Must`).
+    // Allow provisoire : consommateur `tick_once` de ./../interactive/manager.sdd (run H-b,
+    // case H3) ; les tests de ce fichier les lisent ; l'allow disparaît avec eux. ./sessions.sdd.
+    #[allow(dead_code)]
+    #[must_use]
+    pub(crate) fn expire(&self, now: Timestamp) -> Vec<SessionId> {
+        let Some(mut etat) = lock(&self.inner) else {
+            return Vec::new();
+        };
+        let duree = u64::try_from(self.limits.max_pin_duration.as_millis()).unwrap_or(u64::MAX);
+        let mut expires = Vec::new();
+        etat.pinned.retain(|id, epinglée_a| {
+            let ecoule = now.as_millis().saturating_sub(epinglée_a.as_millis());
+            if ecoule >= duree {
+                expires.push(id.clone());
+                false
+            } else {
+                true
+            }
+        });
+        expires.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        expires
+    }
+
+    /// Les sessions épinglées et leur entrée, en **ordre croissant de l'identifiant**
+    /// (`./sessions.sdd`).
+    // Allow provisoire : consommateur `tick_once` de ./../interactive/manager.sdd (run H-b,
+    // case H3) ; les tests de ce fichier les lisent ; l'allow disparaît avec eux. ./sessions.sdd.
+    #[allow(dead_code)]
+    #[must_use]
+    pub(crate) fn pinned(&self) -> Vec<(SessionId, Arc<SessionDelegation>)> {
+        let Some(etat) = lock(&self.inner) else {
+            return Vec::new();
+        };
+        let mut epinglees: Vec<(SessionId, Arc<SessionDelegation>)> = etat
+            .pinned
+            .keys()
+            .filter_map(|id| etat.table.get(id).map(|entree| (id.clone(), Arc::clone(entree))))
+            .collect();
+        epinglees.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
+        epinglees
+    }
+}
+
+/// L'issue d'une demande d'épinglage (`./sessions.sdd`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PinOutcome {
+    /// Nouvel épinglage.
+    Pinned,
+    /// Déjà épinglée : la date d'épinglage n'est pas renouvelée.
+    AlreadyPinned,
+    /// Refusé : plafond atteint par d'autres sessions, ou session sans pilote.
+    Refused,
 }
 
 /// Verrou de la table, poison récupéré (`./sessions.sdd`, `Raises`) — même motif que
 /// `./launcher.rs`.
-fn lock(
-    table: &Mutex<HashMap<SessionId, Arc<SessionDelegation>>>,
-) -> Option<MutexGuard<'_, HashMap<SessionId, Arc<SessionDelegation>>>> {
+fn lock(table: &Mutex<Etat>) -> Option<MutexGuard<'_, Etat>> {
     match table.lock() {
         Ok(guard) => Some(guard),
         Err(_poisoned) => {
@@ -211,14 +315,15 @@ mod tests {
 
     use ::lymaille::{
         EventHub, InferenceError, InferenceLimiter, InferenceRequest, InferenceResponse, LocalCounter,
-        NullSink, Redactor, RunRegistry, SessionId, SystemClock, TimerSource, UserInbox, WatcherSet,
+        NullSink, Redactor, RunRegistry, SessionId, SystemClock, TimerSource, Timestamp, UserInbox,
+        WatcherSet,
     };
 
     use crate::lymaille::driver::delegation::{DelegationDriver, DriverDeps};
     use crate::lymaille::driver::launcher::{LauncherScope, SessionSubagentLauncher};
     use crate::lymaille::driver::limits::DelegationLimits;
     use crate::lymaille::driver::pump::McpPump;
-    use crate::lymaille::driver::sessions::{DelegationSessions, SessionDelegation};
+    use crate::lymaille::driver::sessions::{DelegationSessions, PinOutcome, SessionDelegation};
     use crate::lymaille::error::LymailleError;
     use crate::lymaille::resource_module::ResourceRegistry;
     use crate::lymaille::secret::SecretResolver;
@@ -367,22 +472,177 @@ mod tests {
         );
     }
 
-    // Scenario: forget retire le pilote et l'épinglage — adapté à la partie livrée (l'épinglage
-    // est du run H-a) : `get` rend `None` et un second `forget` rend `false`.
+    // Scenario: forget retire le pilote et l'épinglage (lot 9, run H-a : la partie épinglage
+    // rejoint le `Scenario` complet).
     #[tokio::test]
-    async fn forget_retire_le_pilote() {
+    async fn forget_retire_le_pilote_et_l_epinglage() {
         let step = step().await;
         let table = DelegationSessions::new(DelegationLimits::default(), Arc::clone(&step))
             .expect("la table se construit sur des bornes valides");
         let s1 = session_id("forget");
         table.get_or_insert(&s1, entry(driver(step, "forget"), "alice"));
         assert!(table.get(&s1).is_some(), "le pilote est dans la table");
+        assert_eq!(
+            table.pin(&s1, Timestamp::from_millis(T0)),
+            PinOutcome::Pinned,
+            "la session est épinglée"
+        );
         assert!(table.forget(&s1), "forget retire le pilote");
         assert!(
             table.get(&s1).is_none(),
             "un pilote retiré n'est plus rendu par get"
         );
+        assert!(!table.is_pinned(&s1), "forget retire aussi l'épinglage");
+        assert!(
+            table.pinned().is_empty(),
+            "un pilote retiré n'est plus dans pinned()"
+        );
         assert!(!table.forget(&s1), "un second forget rend false");
+    }
+
+    /// Instant de référence des `Scenario` d'épinglage : assez loin de zéro pour qu'une horloge
+    /// qui recule reste dans les entiers.
+    const T0: u64 = 7_200_000;
+
+    // Scenario: le plafond d'épinglage est tenu
+    #[tokio::test]
+    async fn le_plafond_d_epinglage_est_tenu() {
+        let step = step().await;
+        let limites = DelegationLimits {
+            max_pinned_sessions: 2,
+            ..DelegationLimits::default()
+        };
+        let table = DelegationSessions::new(limites, Arc::clone(&step))
+            .expect("la table se construit sur des bornes valides");
+        let s1 = session_id("plafond-1");
+        let s2 = session_id("plafond-2");
+        let s3 = session_id("plafond-3");
+        for (id, tag) in [(&s1, "plafond-1"), (&s2, "plafond-2"), (&s3, "plafond-3")] {
+            table.get_or_insert(id, entry(driver(Arc::clone(&step), tag), "alice"));
+        }
+        let t0 = Timestamp::from_millis(T0);
+        assert_eq!(table.pin(&s1, t0), PinOutcome::Pinned, "premier épinglage");
+        assert_eq!(
+            table.pin(&s2, t0),
+            PinOutcome::Pinned,
+            "second épinglage, le plafond n'est pas encore atteint"
+        );
+        assert_eq!(
+            table.pin(&s3, t0),
+            PinOutcome::Refused,
+            "le plafond est atteint par d'autres sessions"
+        );
+        assert_eq!(
+            table.pin(&s1, t0),
+            PinOutcome::AlreadyPinned,
+            "une session déjà épinglée n'est jamais Refused"
+        );
+        let epinglees = table.pinned();
+        let ids: Vec<&str> = epinglees.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec![s1.as_str(), s2.as_str()],
+            "pinned() rend s1 et s2, en ordre croissant d'identifiant"
+        );
+    }
+
+    // Scenario: épingler une session sans pilote est refusé
+    #[tokio::test]
+    async fn epingler_une_session_sans_pilote_est_refuse() {
+        let step = step().await;
+        let table = DelegationSessions::new(DelegationLimits::default(), Arc::clone(&step))
+            .expect("la table se construit sur des bornes valides");
+        let s9 = session_id("sans-pilote");
+        assert_eq!(
+            table.pin(&s9, Timestamp::from_millis(T0)),
+            PinOutcome::Refused,
+            "une session sans pilote ne s'épingle pas"
+        );
+        assert!(
+            !table.is_pinned(&s9),
+            "le refus ne laisse aucun épinglage derrière lui"
+        );
+    }
+
+    // Scenario: la durée d'épinglage est comptée depuis le premier épinglage
+    #[tokio::test]
+    async fn la_duree_d_epinglage_est_comptee_depuis_le_premier_epinglage() {
+        let step = step().await;
+        let table = DelegationSessions::new(DelegationLimits::default(), Arc::clone(&step))
+            .expect("la table se construit sur des bornes valides");
+        let s1 = session_id("duree");
+        table.get_or_insert(&s1, entry(driver(step, "duree"), "alice"));
+        let t0 = Timestamp::from_millis(T0);
+        assert_eq!(table.pin(&s1, t0), PinOutcome::Pinned, "premier épinglage à t0");
+        assert_eq!(
+            table.pin(&s1, Timestamp::from_millis(T0 + 3 * 3_600_000)),
+            PinOutcome::AlreadyPinned,
+            "la date d'épinglage n'est pas renouvelée"
+        );
+        assert!(
+            table
+                .expire(Timestamp::from_millis(T0 + 3 * 3_600_000 + 59 * 60_000))
+                .is_empty(),
+            "à 3 h 59 min depuis le premier épinglage, rien n'expire"
+        );
+        let expires = table.expire(Timestamp::from_millis(T0 + 4 * 3_600_000));
+        assert_eq!(
+            expires,
+            vec![s1.clone()],
+            "à 4 h (max_pin_duration par défaut), l'épinglage expire"
+        );
+        assert!(!table.is_pinned(&s1), "expire désépingle la session rendue");
+        assert!(
+            table.get(&s1).is_some(),
+            "le pilote reste dans la table — le gestionnaire décide du déchargement"
+        );
+    }
+
+    // Scenario: une horloge qui recule n'expire rien
+    #[tokio::test]
+    async fn une_horloge_qui_recule_n_expire_rien() {
+        let step = step().await;
+        let table = DelegationSessions::new(DelegationLimits::default(), Arc::clone(&step))
+            .expect("la table se construit sur des bornes valides");
+        let s1 = session_id("recule");
+        table.get_or_insert(&s1, entry(driver(step, "recule"), "alice"));
+        assert_eq!(table.pin(&s1, Timestamp::from_millis(T0)), PinOutcome::Pinned);
+        assert!(
+            table.expire(Timestamp::from_millis(T0 - 3_600_000)).is_empty(),
+            "une horloge qui recule n'expire rien (arithmétique saturée)"
+        );
+        assert!(
+            table.is_pinned(&s1),
+            "la session reste épinglée après une horloge qui recule"
+        );
+    }
+
+    // Scenario: libérer une place permet un nouvel épinglage
+    #[tokio::test]
+    async fn liberer_une_place_permet_un_nouvel_epinglage() {
+        let step = step().await;
+        let limites = DelegationLimits {
+            max_pinned_sessions: 2,
+            ..DelegationLimits::default()
+        };
+        let table = DelegationSessions::new(limites, Arc::clone(&step))
+            .expect("la table se construit sur des bornes valides");
+        let s1 = session_id("libere-1");
+        let s2 = session_id("libere-2");
+        let s3 = session_id("libere-3");
+        for (id, tag) in [(&s1, "libere-1"), (&s2, "libere-2"), (&s3, "libere-3")] {
+            table.get_or_insert(id, entry(driver(Arc::clone(&step), tag), "alice"));
+        }
+        let t0 = Timestamp::from_millis(T0);
+        assert_eq!(table.pin(&s1, t0), PinOutcome::Pinned);
+        assert_eq!(table.pin(&s2, t0), PinOutcome::Pinned);
+        assert_eq!(table.pin(&s3, t0), PinOutcome::Refused, "le plafond est atteint");
+        assert!(table.unpin(&s1), "unpin libère la place");
+        assert_eq!(
+            table.pin(&s3, Timestamp::from_millis(T0 + 60_000)),
+            PinOutcome::Pinned,
+            "la place libérée permet un nouvel épinglage"
+        );
     }
 
     // Scenario: des limites invalides sont refusées
@@ -471,8 +731,8 @@ mod tests {
         );
     }
 
-    // Scenario: les Debug ne révèlent rien — adapté à la partie livrée (sans les épinglés, run
-    // H-a) : le sujet ne figure dans aucun `Debug` et le nombre de pilotes y figure.
+    // Scenario: les Debug ne révèlent rien — lot 9, run H-a : le sujet ne figure dans aucun
+    // `Debug`, le nombre de pilotes et le nombre d'épinglés y figurent.
     #[tokio::test]
     async fn les_debug_ne_revelent_rien() {
         let step = step().await;
@@ -480,6 +740,11 @@ mod tests {
             .expect("la table se construit sur des bornes valides");
         let s1 = session_id("debug");
         table.get_or_insert(&s1, entry(driver(step, "debug"), "alice"));
+        assert_eq!(
+            table.pin(&s1, Timestamp::from_millis(T0)),
+            PinOutcome::Pinned,
+            "la session est épinglée"
+        );
         let rendu = format!("{:?} {:?}", table, table.get(&s1));
         assert!(
             !rendu.contains("alice"),
@@ -488,6 +753,10 @@ mod tests {
         assert!(
             rendu.contains("driver_count: 1"),
             "le nombre de pilotes figure dans le Debug de la table : {rendu}"
+        );
+        assert!(
+            rendu.contains("pin_count: 1"),
+            "le nombre d'épinglés figure dans le Debug de la table : {rendu}"
         );
     }
 }

@@ -271,10 +271,7 @@ pub struct AssembledSession {
     /// Le pilote de la session (lot 9, `Must` (b)) : la portée de tour et la pompe y sont posées
     /// à chaque assemblage (case G4, run G-b) ; `end_turn` efface la portée ; la table
     /// (`deps.delegation`) reste la référence entre les tours.
-    // Allow provisoire : le champ est lu par `end_turn` (run H-a, ../interactive/manager.sdd) et
-    // par les tests ; l'allow disparaît avec le consommateur du gestionnaire.
     #[cfg(feature = "workflow")]
-    #[allow(dead_code)]
     delegation: Option<Arc<SessionDelegation>>,
 }
 
@@ -324,10 +321,7 @@ impl AssembledSession {
     /// Efface la portée de tour du pilote de la session (`Must` (d), lot 9 run G-b) : le
     /// gestionnaire l'appelle à la fin du tour, quelle qu'en soit l'issue. Sans pilote, il ne
     /// fait rien.
-    // Allow provisoire : consommateur ../interactive/manager.sdd (run H-a) ; l'allow
-    // disparaît avec lui. ./assemble.sdd, amendement du 2026-12-07 (d).
     #[cfg(feature = "workflow")]
-    #[allow(dead_code)]
     pub(crate) fn end_turn(&self) {
         if let Some(entry) = self.delegation.as_ref() {
             entry.scope.clear();

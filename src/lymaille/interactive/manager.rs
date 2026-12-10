@@ -67,6 +67,8 @@ use crate::lymaille::secret::SecretResolver;
 use crate::lymaille::store::LymailleStores;
 
 use super::assemble::AssembleDeps;
+#[cfg(feature = "workflow")]
+use super::assemble::AssembledSession;
 use super::assemble::assemble_session;
 use super::hub::EventHub;
 use super::hub::RelayCommand;
@@ -249,12 +251,26 @@ impl Table {
 
     /// Déchargement `idle_ttl` : les sessions inactives depuis le plafond quittent la mémoire,
     /// jamais un tour en cours (`Must` de `./manager.sdd` ; verrou et déchargement par
-    /// processus — limite mono-réplique).
-    fn sweep(&mut self, gate: &TurnGate, now_ms: u64, idle_ttl_ms: u64) {
+    /// processus — limite mono-réplique). Amendement du 2026-12-07 (`Must` (b)) : une session
+    /// **épinglée** est exempte en plus ; les sessions déchargées sont rendues, pour que
+    /// l'appelant oublie leur pilote (`forget`).
+    fn sweep(
+        &mut self,
+        gate: &TurnGate,
+        now_ms: u64,
+        idle_ttl_ms: u64,
+        is_pinned: &dyn Fn(&SessionId) -> bool,
+    ) -> Vec<SessionId> {
+        let mut dechargees = Vec::new();
         self.by_id.retain(|id, (_, entry)| {
             let idle_ms = now_ms.saturating_sub(entry.last_used.load(Ordering::SeqCst));
-            idle_ms < idle_ttl_ms || gate.is_active(id)
+            if idle_ms < idle_ttl_ms || gate.is_active(id) || is_pinned(id) {
+                return true;
+            }
+            dechargees.push(id.clone());
+            false
         });
+        dechargees
     }
 }
 
@@ -474,6 +490,10 @@ impl SessionManager {
                     tracing::warn!(error = %error, "lymaille manager: turn failed");
                 }
             }
+            // Fin de tour (`Must` (a) de ./manager.sdd, amendement du 2026-12-07) : la portée du
+            // pilote est effacée puis l'épinglage rafraîchi, quelle qu'ait été l'issue.
+            #[cfg(feature = "workflow")]
+            refresh_pin(&inner, &session, &assembled);
         });
         Ok(())
     }
@@ -589,7 +609,8 @@ impl SessionManager {
     /// fermée — `send` rend dès lors le même `NotFound` qu'une session absente, jusqu'à une
     /// `resume`. L'état persisté demeure (la purge est `../store/purge.sdd`). Silencieuse sur
     /// session inconnue. Amendement #81 lot 2 : la fermeture est aussi relayée aux autres
-    /// répliques (sans relais : sans effet).
+    /// répliques (sans relais : sans effet). Amendement du 2026-12-07 (`Must` (b)) : le pilote de
+    /// la session est oublié de la table, épinglage compris.
     pub async fn close(&self, subject: &str, id: &SessionId) {
         if self.principal(subject).await.is_err() || self.readable(subject, id).await.is_err() {
             tracing::debug!("lymaille manager: close on an unknown or invisible session");
@@ -600,6 +621,7 @@ impl SessionManager {
         }
         self.inner.deps.assemble.hub.close(id);
         lock(&self.inner.turns).close(id);
+        forget_pilot(&self.inner, id);
         self.inner.deps.assemble.hub.request_close(id);
     }
 
@@ -624,6 +646,18 @@ impl SessionManager {
             }
         }
         Ok(summaries)
+    }
+
+    /// La session `id` est-elle épinglée dans la table des pilotes ? (`Must` (a) de
+    /// ./manager.sdd, amendement du 2026-12-07) — sans table de délégation, jamais.
+    // Allow provisoire : lus par les tests de ce fichier (Scenarios `Must` (a) et (b)) ; la
+    // boucle d'avance (run H-b, case H3) les complètera ; l'allow disparaît avec eux.
+    // ./manager.sdd.
+    #[cfg(feature = "workflow")]
+    #[allow(dead_code)]
+    #[must_use]
+    pub(crate) fn is_pinned(&self, id: &SessionId) -> bool {
+        is_pinned_here(&self.inner, id)
     }
 
     // ── Aides internes ──────────────────────────────────────────────────────
@@ -943,12 +977,18 @@ impl SessionManager {
         }
     }
 
-    /// Touche mémoire : décharge les oisives (`idle_ttl`) et date l'usage de `id`.
+    /// Touche mémoire : décharge les oisives (`idle_ttl`) et date l'usage de `id`. Amendement du
+    /// 2026-12-07 (`Must` (b)) : les sessions déchargées sont oubliées de la table des pilotes.
     fn touch(&self, subject: &str, id: &SessionId) -> Arc<Entry> {
         let now_ms = self.inner.deps.assemble.clock.now().as_millis();
         let idle_ttl_ms = u64::try_from(self.inner.deps.limits.idle_ttl.as_millis()).unwrap_or(u64::MAX);
         let mut table = lock(&self.inner.turns);
-        table.sweep(&self.inner.deps.gate, now_ms, idle_ttl_ms);
+        let dechargees = table.sweep(&self.inner.deps.gate, now_ms, idle_ttl_ms, &|session_id| {
+            is_pinned_here(&self.inner, session_id)
+        });
+        for dechargee in &dechargees {
+            forget_pilot(&self.inner, dechargee);
+        }
         table.touch(subject, id, now_ms)
     }
 
@@ -997,6 +1037,62 @@ fn apply_relay_command(inner: &Inner, command: RelayCommand) {
         inner.deps.assemble.hub.close(&id);
         lock(&inner.turns).close(&id);
     }
+}
+
+/// Fin de tour (`Must` (a) de ./manager.sdd, amendement du 2026-12-07) : la portée de tour du
+/// pilote est effacée, puis l'épinglage rafraîchi — pilote armé (`DelegationDriver::is_armed`) →
+/// épinglage à l'instant de l'horloge du gestionnaire ; un refus de plafond ne fait **rien** de
+/// plus (`FR-4` rattrape la session déchargeable) ; pilote désarmé ou absent → désépinglage.
+/// Sans table des pilotes (`deps.assemble.delegation` à `None`), tout est inerte.
+#[cfg(feature = "workflow")]
+fn refresh_pin(inner: &Inner, session: &SessionId, assembled: &AssembledSession) {
+    assembled.end_turn();
+    let Some(table) = inner.deps.assemble.delegation.as_ref() else {
+        return;
+    };
+    let armee = table.get(session).is_some_and(|pilote| pilote.driver.is_armed());
+    if armee {
+        let maintenant = inner.deps.assemble.clock.now();
+        // L'issue est écartée exprès : un refus de plafond ne fait rien de plus (`Must` (a)).
+        let _issue = table.pin(session, maintenant);
+    } else {
+        table.unpin(session);
+    }
+}
+
+/// Oublie le pilote de la session dans la table des pilotes (`Must` (b) de ./manager.sdd,
+/// amendement du 2026-12-07) : le pilote part, l'état persisté à la dernière sauvegarde demeure.
+/// Sans table des pilotes, inerte.
+#[cfg(feature = "workflow")]
+fn forget_pilot(inner: &Inner, id: &SessionId) {
+    if let Some(table) = inner.deps.assemble.delegation.as_ref() {
+        table.forget(id);
+    }
+}
+
+/// Sans la feature `workflow`, pas de table des pilotes : inerte (les appelantes — `close`,
+/// `touch` — ne sont pas gateées par la feature).
+#[cfg(not(feature = "workflow"))]
+fn forget_pilot(_inner: &Inner, _id: &SessionId) {}
+
+/// La session `id` est-elle épinglée dans la table des pilotes ? (`Must` (a) de ./manager.sdd,
+/// amendement du 2026-12-07) — sans table des pilotes, jamais.
+#[cfg(feature = "workflow")]
+#[must_use]
+fn is_pinned_here(inner: &Inner, id: &SessionId) -> bool {
+    inner
+        .deps
+        .assemble
+        .delegation
+        .as_ref()
+        .is_some_and(|table| table.is_pinned(id))
+}
+
+/// Sans la feature `workflow`, pas de table des pilotes : jamais épinglée.
+#[cfg(not(feature = "workflow"))]
+#[must_use]
+fn is_pinned_here(_inner: &Inner, _id: &SessionId) -> bool {
+    false
 }
 
 /// Verrou d'une table du gestionnaire : un verrou empoisonné est récupéré — l'état est une
@@ -1050,6 +1146,25 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
     use std::time::Duration;
+
+    #[cfg(feature = "workflow")]
+    use crate::lymaille::DelegationLimits;
+    #[cfg(feature = "workflow")]
+    use crate::lymaille::DelegationSessions;
+    #[cfg(feature = "workflow")]
+    use crate::workflow::subagent_step::SubagentDeps;
+    #[cfg(feature = "workflow")]
+    use crate::workflow::subagent_step::SubagentStep;
+    #[cfg(feature = "workflow")]
+    use ::lymaille::Clock;
+    #[cfg(feature = "workflow")]
+    use ::lymaille::ManualClock;
+    #[cfg(feature = "workflow")]
+    use ::lymaille::Timestamp;
+    #[cfg(feature = "workflow")]
+    use ::lymaille::ToolCall;
+    #[cfg(feature = "workflow")]
+    use ::lymaille::Toolset;
 
     use sea_orm::ConnectionTrait as _;
     use sea_orm::DatabaseConnection;
@@ -3344,6 +3459,508 @@ mod tests {
             autre.to_string(),
             même.to_string(),
             "`NotFound` indiscernable de celui de `subscribe`"
+        );
+    }
+
+    // ── Lot 9, run H-a (./manager.sdd, `Must` (a) et (b)) : épinglage et déchargement ──
+
+    /// Inférence qui ne revient jamais : le step de la table ne lance aucun run dans ces
+    /// `Scenario`. Le trait de `../../workflow/subagent_step.rs` se nomme par son chemin
+    /// complet : importé, il entre en résolution méthode et entre en collision avec le
+    /// `DynInference` de ce fichier (motif de `./assemble.rs`).
+    #[cfg(feature = "workflow")]
+    struct JamaisInference;
+
+    #[cfg(feature = "workflow")]
+    impl crate::workflow::subagent_step::DynInference for JamaisInference {
+        fn complete_dyn(
+            &self,
+            _request: InferenceRequest,
+        ) -> std::pin::Pin<
+            Box<dyn Future<Output = Result<InferenceResponse, ::lymaille::InferenceError>> + Send + '_>,
+        > {
+            Box::pin(std::future::pending())
+        }
+    }
+
+    /// Fabrique d'inférence du step de la table : une inférence qui ne revient jamais.
+    #[cfg(feature = "workflow")]
+    struct JamaisFabrique;
+
+    #[cfg(feature = "workflow")]
+    impl crate::workflow::subagent_step::InferenceFactory for JamaisFabrique {
+        fn make(
+            &self,
+            _address: String,
+            _api_key: Option<String>,
+        ) -> Arc<dyn crate::workflow::subagent_step::DynInference> {
+            Arc::new(JamaisInference)
+        }
+    }
+
+    /// Le step de la table des pilotes : base de test, secrets de fixture, inférence qui ne
+    /// revient jamais (motif de `./assemble.rs`).
+    #[cfg(feature = "workflow")]
+    fn step_delegation(db: DatabaseConnection) -> Arc<SubagentStep> {
+        let step = SubagentStep::with_inference(
+            SubagentDeps {
+                db,
+                secrets: Arc::new(FixedSecret("cle-fixe")),
+                registry: Arc::new(ResourceRegistry::new()),
+                host: None,
+                upstream: Arc::default(),
+                #[cfg(feature = "embedding")]
+                embedding: None,
+            },
+            Arc::new(JamaisFabrique),
+        );
+        Arc::new(step)
+    }
+
+    /// La table des pilotes de test : bornes passées, step [`step_delegation`].
+    #[cfg(feature = "workflow")]
+    fn table_pilotes_avec(db: DatabaseConnection, limites: DelegationLimits) -> Arc<DelegationSessions> {
+        Arc::new(
+            DelegationSessions::new(limites, step_delegation(db)).expect("la table de test se construit"),
+        )
+    }
+
+    /// Toolset de test qui déclare `watch` en dépendance : `minuter` arme un minuteur d'échéance
+    /// (motif de `./assemble.rs`).
+    #[cfg(feature = "workflow")]
+    fn toolset_watch() -> Toolset {
+        let mut toolset = Toolset::new(
+            "G_watch".to_owned(),
+            "the toolset G_watch".to_owned(),
+            Semver::parse("1.0.0").expect("la version de fixture se parse"),
+            "import \"watch\" as w;\nfn minuter(id, secondes) { w::after(id, secondes) }".to_owned(),
+        )
+        .expect("le toolset de fixture se construit");
+        toolset = toolset
+            .with_dependency("watch".to_owned())
+            .expect("une dependance distincte est acceptee");
+        toolset
+    }
+
+    /// Écrit la version **active** d'un toolset au catalogue (motif de `./assemble.rs`).
+    #[cfg(feature = "workflow")]
+    async fn put_active_toolset(db: &DatabaseConnection, toolset: &Toolset) {
+        let active = serde_json::to_value(toolset).expect("l'actif se serialise");
+        let mut insert = Query::insert();
+        insert
+            .into_table(Alias::new("miryad_lymaille_catalog_toolsets"))
+            .columns([
+                Alias::new("toolset_id"),
+                Alias::new("version"),
+                Alias::new("active"),
+                Alias::new("draft"),
+                Alias::new("created_at"),
+            ])
+            .values(vec![
+                Expr::val(toolset.name()),
+                Expr::val(toolset.version().to_string()),
+                Expr::val(active),
+                Expr::null(),
+                Expr::val(chrono::Utc::now()),
+            ])
+            .expect("les colonnes et valeurs de fixture correspondent");
+        db.execute(&insert)
+            .await
+            .expect("ligne active de toolset inseree");
+    }
+
+    /// Ligne de contexte privé `(owner, name)` de type `context_type` listant `toolsets`
+    /// (DEC-32 : la liste du contexte est la source des toolsets de la session).
+    #[cfg(feature = "workflow")]
+    async fn inserer_contexte_prive_avec_toolsets(
+        db: &DatabaseConnection,
+        owner_id: i32,
+        name: &str,
+        context_type: Option<&str>,
+        toolsets: &[&str],
+    ) {
+        let mut context = ToolsetContext::new(name.to_owned(), ContextLevel::User)
+            .expect("le contexte de fixture se construit");
+        for toolset in toolsets {
+            context = context
+                .with_toolset((*toolset).to_owned())
+                .expect("la liste du contexte accepte le toolset");
+        }
+        let value = serde_json::to_value(context).expect("le contexte se serialise");
+        let mut insert = Query::insert();
+        insert
+            .into_table(Alias::new(super::USER_CONTEXTS_TABLE))
+            .columns(["owner_id", "name", "context", "context_type", "created_at"])
+            .values(vec![
+                Expr::val(owner_id),
+                Expr::val(name),
+                Expr::val(value),
+                context_type.map_or_else(Expr::null, |nom| Expr::val(nom.to_owned())),
+                Expr::val(chrono::Utc::now()),
+            ])
+            .expect("les colonnes et valeurs de fixture correspondent");
+        db.execute(&insert).await.expect("ligne de contexte inseree");
+    }
+
+    /// Agent principal déclarant les sous-agents nommés (motif de `./assemble.rs`).
+    #[cfg(feature = "workflow")]
+    fn agent_deleguant(id: &str, sous_agents: &[&str]) -> AgentDefinition {
+        agent(id, AgentKind::Work).with_delegable(sous_agents.iter().map(|name| (*name).to_owned()).collect())
+    }
+
+    /// Sous-agent de test portant un schéma de sortie (motif de `./assemble.rs`).
+    #[cfg(feature = "workflow")]
+    fn sous_agent_avec_schema(id: &str, schema: serde_json::Value) -> AgentDefinition {
+        AgentDefinition::new(id.to_owned(), AgentKind::Sub, "le prompt".to_owned())
+            .with_profile("qwen".to_owned())
+            .with_toolset_restriction(Vec::new())
+            .with_output_schema(schema)
+    }
+
+    /// Réponse appelant l'outil `rhai_pad` avec `script` (motif de `./assemble.rs`).
+    #[cfg(feature = "workflow")]
+    fn pad_call(script: &str) -> InferenceResponse {
+        InferenceResponse::new(
+            ::lymaille::Message::assistant(
+                String::new(),
+                None,
+                vec![ToolCall::new(
+                    "call-1",
+                    ::lymaille::RHAI_PAD_TOOL,
+                    json!({ "script": script }),
+                )],
+            ),
+            None,
+        )
+    }
+
+    /// L'installation d'un `Scenario` d'épinglage : catalogue, agent `dev` délégant (sous-agent
+    /// `reviewer`), toolset `G_watch` actif, type `t` (nature `work`, défaut `dev`) et contexte
+    /// privé `c1` de ce type listant `G_watch`.
+    #[cfg(feature = "workflow")]
+    async fn setup_work_delegation(db: &DatabaseConnection) {
+        wire_catalog(db).await;
+        let alice = compte(db, "alice", false).await;
+        put_active_toolset(db, &toolset_watch()).await;
+        put_agent(db, &alice, &agent_deleguant("dev", &["reviewer"])).await;
+        put_agent(
+            db,
+            &alice,
+            &sous_agent_avec_schema("reviewer", json!({"type": "object"})),
+        )
+        .await;
+        put_type(db, "t", Some(SessionKind::Work), Some("dev"), &["dev"]).await;
+        inserer_contexte_prive_avec_toolsets(db, alice.user_id, "c1", Some("t"), &["G_watch"]).await;
+    }
+
+    /// Deps avec table des pilotes, horloge et limites choisies par le `Scenario` (les tests
+    /// pilotent `sweep` et l'épinglage depuis l'extérieur).
+    #[cfg(feature = "workflow")]
+    fn deps_delegation(
+        db: DatabaseConnection,
+        inference: Arc<dyn InferenceFactory>,
+        clock: Arc<dyn Clock>,
+        gate: TurnGate,
+        table: Option<Arc<DelegationSessions>>,
+        limits: Limits,
+    ) -> ManagerDeps {
+        ManagerDeps {
+            assemble: AssembleDeps {
+                db,
+                host_modules: Arc::new(crate::lymaille::host_module::HostModules::new()),
+                upstream: Arc::default(),
+                readers: Arc::new(ResourceRegistry::new()),
+                secrets: Arc::new(FixedSecret("cle-fixe")),
+                hub: Arc::new(EventHub::new(None, 256)),
+                clock,
+                host: None,
+                #[cfg(feature = "embedding")]
+                embedding: None,
+                #[cfg(feature = "workflow")]
+                delegation: table,
+                inference,
+                mcp: Arc::new(NoMcp),
+            },
+            gate,
+            turn_lock: None,
+            limits,
+        }
+    }
+
+    /// Attend (5 s max) que la tâche détachée du tour soit finie : le permis du `TurnGate` meurt
+    /// avec elle, **après** le rafraîchissement de l'épinglage — la porte libérée prouve que le
+    /// rafraîchissement a eu lieu.
+    #[cfg(feature = "workflow")]
+    async fn attendre_tour_fin(gate: &TurnGate, id: &SessionId) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while gate.is_active(id) {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "le tour n'a jamais libere sa porte"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// Scenario « une session armée est épinglée en fin de tour » (2026-12-07) : le pilote reçoit
+    /// un minuteur d'échéance lointaine pendant le premier tour — la session est épinglée à la fin
+    /// du tour ; le minuteur retiré, un second tour la désépingle.
+    #[cfg(feature = "workflow")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn une_session_armee_est_epinglee_en_fin_de_tour() {
+        let db = test_db().await;
+        setup_work_delegation(&db).await;
+        let table = table_pilotes_avec(db.clone(), DelegationLimits::default());
+        let gate = TurnGate::new();
+        let provider = Arc::new(ScriptedProvider::new(vec![
+            Ok(pad_call("G_watch::minuter(\"t-h1\", 3600)")),
+            Ok(final_text("arme")),
+            Ok(final_text("suite")),
+        ]));
+        let deps = deps_delegation(
+            db.clone(),
+            Arc::new(ScriptFactory(Arc::clone(&provider))),
+            Arc::new(SystemClock::new()),
+            gate.clone(),
+            Some(Arc::clone(&table)),
+            Limits::default(),
+        );
+        let manager = SessionManager::new(deps);
+        let handle = manager.open("alice", "c1", None).await.expect("ouverture");
+        let mut sub = manager.subscribe("alice", &handle.id).await.expect("abonnement");
+        manager
+            .send("alice", &handle.id, "arme un minuteur".to_owned(), None)
+            .await
+            .expect("le premier tour est lance");
+        drain(&mut sub).await;
+        attendre_tour_fin(&gate, &handle.id).await;
+        assert!(
+            manager.is_pinned(&handle.id),
+            "une session armee est epinglee en fin de tour"
+        );
+        // Le minuteur est retiré du pilote ; le second tour le trouve désarmé.
+        let pilote = table.get(&handle.id).expect("le pilote est dans la table");
+        pilote
+            .driver
+            .timers()
+            .remove("t-h1")
+            .expect("le minuteur se retire");
+        manager
+            .send("alice", &handle.id, "suite".to_owned(), None)
+            .await
+            .expect("le second tour est lance");
+        drain(&mut sub).await;
+        attendre_tour_fin(&gate, &handle.id).await;
+        assert!(
+            !manager.is_pinned(&handle.id),
+            "le minuteur retire, le second tour desepingle la session"
+        );
+    }
+
+    /// Scenario « une session épinglée n'est pas déchargée par l'inactivité » (2026-12-07) : une
+    /// session épinglée et une session non armée, toutes deux inactives au-delà de `idle_ttl` —
+    /// un accès déclenche `sweep` : la première reste chargée (pilote conservé), la seconde est
+    /// déchargée et son pilote est `forget`.
+    #[cfg(feature = "workflow")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn une_session_epinglee_n_est_pas_dechargee_par_l_inactivite() {
+        let db = test_db().await;
+        setup_work_delegation(&db).await;
+        let table = table_pilotes_avec(db.clone(), DelegationLimits::default());
+        let horloge = Arc::new(ManualClock::new(Timestamp::from_millis(1_000_000)));
+        let gate = TurnGate::new();
+        let provider = Arc::new(ScriptedProvider::new(vec![
+            Ok(pad_call("G_watch::minuter(\"t-h2\", 3600)")),
+            Ok(final_text("arme")),
+            Ok(final_text("non armee")),
+        ]));
+        let limites = Limits {
+            idle_ttl: Duration::from_secs(60),
+            ..Limits::default()
+        };
+        let brute = Arc::clone(&horloge);
+        let clock: Arc<dyn Clock> = brute;
+        let deps = deps_delegation(
+            db.clone(),
+            Arc::new(ScriptFactory(Arc::clone(&provider))),
+            clock,
+            gate.clone(),
+            Some(Arc::clone(&table)),
+            limites,
+        );
+        let manager = SessionManager::new(deps);
+        let epinglee = manager.open("alice", "c1", None).await.expect("ouverture 1");
+        let mut sub = manager
+            .subscribe("alice", &epinglee.id)
+            .await
+            .expect("abonnement");
+        manager
+            .send("alice", &epinglee.id, "arme".to_owned(), None)
+            .await
+            .expect("tour de la session armee");
+        drain(&mut sub).await;
+        attendre_tour_fin(&gate, &epinglee.id).await;
+        assert!(manager.is_pinned(&epinglee.id), "la session armee est epinglee");
+        // Session non armée : un tour ordinaire, le pilote existe mais n'est pas armé.
+        let non_armee = manager.open("alice", "c1", None).await.expect("ouverture 2");
+        manager
+            .send("alice", &non_armee.id, "simple".to_owned(), None)
+            .await
+            .expect("tour de la session non armee");
+        attendre_tour_fin(&gate, &non_armee.id).await;
+        assert!(
+            table.get(&non_armee.id).is_some(),
+            "le pilote de la session non armee est dans la table"
+        );
+        // Les deux sessions deviennent inactives au-delà de `idle_ttl` ; un accès déclenche
+        // `sweep`.
+        horloge.advance(Duration::from_secs(120));
+        let _tierce = manager
+            .open("alice", "c1", None)
+            .await
+            .expect("ouverture qui decline le sweep");
+        assert!(
+            table.get(&epinglee.id).is_some(),
+            "la session epinglee reste chargee, son pilote est conserve"
+        );
+        assert!(
+            manager.is_pinned(&epinglee.id),
+            "l'epinglage de la session epinglee persiste"
+        );
+        assert!(
+            table.get(&non_armee.id).is_none(),
+            "la session inactive non armee est dechargee et son pilote est oublie"
+        );
+        assert!(!manager.is_pinned(&non_armee.id));
+    }
+
+    /// Scenario « le plafond d'épinglage refuse sans rien casser » (2026-12-07) : limites à 1
+    /// session épinglée, deux sessions armées — la première est épinglée, la seconde refusée ;
+    /// elle fonctionne normalement, se décharge à l'inactivité et son état persisté porte son
+    /// minuteur (`FR-4`).
+    #[cfg(feature = "workflow")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn le_plafond_d_epinglage_refuse_sans_rien_casser() {
+        let db = test_db().await;
+        setup_work_delegation(&db).await;
+        let table = table_pilotes_avec(
+            db.clone(),
+            DelegationLimits {
+                max_pinned_sessions: 1,
+                ..DelegationLimits::default()
+            },
+        );
+        let horloge = Arc::new(ManualClock::new(Timestamp::from_millis(1_000_000)));
+        let gate = TurnGate::new();
+        let provider = Arc::new(ScriptedProvider::new(vec![
+            Ok(pad_call("G_watch::minuter(\"t-h3a\", 3600)")),
+            Ok(final_text("arme")),
+            Ok(pad_call("G_watch::minuter(\"t-h3b\", 3600)")),
+            Ok(final_text("arme aussi")),
+            Ok(final_text("suite")),
+        ]));
+        let limites = Limits {
+            idle_ttl: Duration::from_secs(60),
+            ..Limits::default()
+        };
+        let brute = Arc::clone(&horloge);
+        let clock: Arc<dyn Clock> = brute;
+        let deps = deps_delegation(
+            db.clone(),
+            Arc::new(ScriptFactory(Arc::clone(&provider))),
+            clock,
+            gate.clone(),
+            Some(Arc::clone(&table)),
+            limites,
+        );
+        let manager = SessionManager::new(deps);
+        let s1 = manager.open("alice", "c1", None).await.expect("session 1");
+        let mut sub1 = manager.subscribe("alice", &s1.id).await.expect("abonnement 1");
+        manager
+            .send("alice", &s1.id, "arme".to_owned(), None)
+            .await
+            .expect("tour de s1");
+        drain(&mut sub1).await;
+        attendre_tour_fin(&gate, &s1.id).await;
+        assert!(manager.is_pinned(&s1.id), "s1 est epinglee");
+        let s2 = manager.open("alice", "c1", None).await.expect("session 2");
+        manager
+            .send("alice", &s2.id, "arme".to_owned(), None)
+            .await
+            .expect("tour de s2");
+        attendre_tour_fin(&gate, &s2.id).await;
+        assert!(
+            !manager.is_pinned(&s2.id),
+            "le plafond refuse s2 sans rien casser"
+        );
+        // s2 fonctionne normalement.
+        manager
+            .send("alice", &s2.id, "suite".to_owned(), None)
+            .await
+            .expect("s2 fonctionne normalement");
+        attendre_tour_fin(&gate, &s2.id).await;
+        // Inactivité : s2 se décharge, s1 (épinglée) reste.
+        horloge.advance(Duration::from_secs(120));
+        let _tierce = manager
+            .open("alice", "c1", None)
+            .await
+            .expect("ouverture qui decline le sweep");
+        assert!(table.get(&s2.id).is_none(), "s2 se decharge a l'inactivite");
+        assert!(table.get(&s1.id).is_some(), "s1 reste, il est epingle");
+        // Son état persisté porte son minuteur (`FR-4`).
+        let etat = LymailleStores::new(db.clone(), "alice".to_owned())
+            .sessions()
+            .load(&s2.id)
+            .await
+            .expect("etat relu")
+            .expect("la session est persistee");
+        assert_eq!(etat.timers().len(), 1, "l'etat persiste de s2 porte son minuteur");
+    }
+
+    /// Scenario « close libère le pilote et l'épinglage » (2026-12-07) : `is_pinned` faux, la
+    /// table sans pilote, `send` rendu `NotFound`.
+    #[cfg(feature = "workflow")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn close_libere_le_pilote_et_l_epinglage() {
+        let db = test_db().await;
+        setup_work_delegation(&db).await;
+        let table = table_pilotes_avec(db.clone(), DelegationLimits::default());
+        let gate = TurnGate::new();
+        let provider = Arc::new(ScriptedProvider::new(vec![
+            Ok(pad_call("G_watch::minuter(\"t-h4\", 3600)")),
+            Ok(final_text("arme")),
+        ]));
+        let deps = deps_delegation(
+            db.clone(),
+            Arc::new(ScriptFactory(Arc::clone(&provider))),
+            Arc::new(SystemClock::new()),
+            gate.clone(),
+            Some(Arc::clone(&table)),
+            Limits::default(),
+        );
+        let manager = SessionManager::new(deps);
+        let handle = manager.open("alice", "c1", None).await.expect("ouverture");
+        let mut sub = manager.subscribe("alice", &handle.id).await.expect("abonnement");
+        manager
+            .send("alice", &handle.id, "arme".to_owned(), None)
+            .await
+            .expect("tour");
+        drain(&mut sub).await;
+        attendre_tour_fin(&gate, &handle.id).await;
+        assert!(manager.is_pinned(&handle.id), "la session est epinglee");
+        manager.close("alice", &handle.id).await;
+        assert!(!manager.is_pinned(&handle.id), "close desepingle");
+        assert!(
+            table.get(&handle.id).is_none(),
+            "close oublie le pilote de la table"
+        );
+        let refuse = manager
+            .send("alice", &handle.id, "x".to_owned(), None)
+            .await
+            .expect_err("une session fermee n'accepte plus de tour");
+        assert!(
+            refuse.to_string().contains("MRD-LYMAILLE-010"),
+            "send rend le meme NotFound qu'une session absente : {refuse}"
         );
     }
 }
