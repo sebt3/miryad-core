@@ -267,6 +267,7 @@ jobs:
             dashboards::migration:: \
             dashboards::resolve:: \
             events::migration:: \
+            matrix::events:: \
             triggers::migration:: \
             feeds:: \
             lymaille:: \

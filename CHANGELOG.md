@@ -5,8 +5,9 @@ instable avant `1.0` : un changement de version mineure peut être cassant.
 
 ## [0.5.0] — 2026-12-05
 
-Migration sur `lymaille` 0.5.2 et `vynil-core` 0.10.0 (DSD `miryad-core/lymaille#DEC-32`, `OI-19`), la mémoire et l'outil `skill` des
-sessions d'agents et leur recherche sémantique (DSD `miryad-core/memoire-semantique`, deux lots), le fil Matrix vérifié, et les Solutions
+Migration sur `lymaille` 0.7.0 et `vynil-core` 0.10.1 (DSD `miryad-core/lymaille#DEC-32`, `OI-19`), la mémoire et l'outil `skill` des
+sessions d'agents et leur recherche sémantique (DSD `miryad-core/memoire-semantique`, deux lots), la délégation dans les sessions
+interactives (DSD `miryad-core/delegation-sessions`), le fil Matrix vérifié et son pont vers le journal d'événements, et les Solutions
 neuves `dashboards`, `events`, `triggers` (lot 1, corrigées par les lots correctifs C1 et C2), `notifications` et `feeds` (lot 2),
 `embedding` (lot 3, avec ses correctifs pour `feeds`), la politique d'échec `on_failure` des steps de workflow (#26) et des enums d'erreur
 exhaustifs.
@@ -23,8 +24,7 @@ exhaustifs.
   `StoreError`, `SystemOneError`, `LymailleError`. Un `match` de l'hôte sur l'un d'eux n'a plus besoin de bras `_` (un bras `_` devenu
   inutile est signalé par `unreachable_patterns`) ; en contrepartie, une variante ajoutée par une version future cassera la compilation de
   ce `match`, volontairement. Les structs `HostCall` et `MatrixMessage` gardent l'attribut.
-- **`lymaille` 0.5.2** (au lieu de 0.3, feature `ts-rs` conservée ; la 0.5.0 est retirée pour un défaut de portée mémoire de sa
-  façade `SessionHost`, que la crate n'utilise pas) et **`vynil-core` 0.10.0** (au lieu de 0.9.1). Les types de `lymaille`
+- **`lymaille` 0.7.0** (au lieu de 0.3, feature `ts-rs` conservée) et **`vynil-core` 0.10.1** (au lieu de 0.9.1). Les types de `lymaille`
   vus par l'hôte changent : une définition d'agent ne porte plus aucun droit (`AgentDefinition::modules`, `Grants` et leurs dérivés
   disparaissent, `toolsets` devient `toolset_restriction` pour un sous-agent). Les lignes d'agents qui portaient un champ `modules`
   l'ignorent en lecture ; aucune reprise de données (feature `lymaille` jamais déployée).
@@ -85,8 +85,30 @@ exhaustifs.
   colonnes d'embedding) et `m20261205_000001_lymaille_toolset_draft_jsonb` (sous `lymaille` ; PostgreSQL seulement : colonne `draft`
   des deux tables de toolsets en `jsonb`). Hors PostgreSQL, les deux ne font rien.
 
+- **`lymaille` et `workflow`, délégation** : sous ces deux features, `AssembleDeps` gagne le champ public `delegation:
+  Option<Arc<DelegationSessions>>` ; un littéral de struct doit l'initialiser (`None` : rien ne change ; `AssembleDeps::new` le pose
+  ainsi).
+- **`lymaille`, `SessionEventKind`** : gagne les variantes `RunInterrupted { run, session }` (auparavant rendue par `Other`),
+  `AutoTurnStarted { watchers }` et `WatcherDisarmed { watcher }` ; un `match` exhaustif de l'hôte doit les traiter.
+- **`lymaille`, noms réservés (délégation)** : `memory_shared`, `todo`, `delegate`, `watch`, `session` et `toolset_builder` rejoignent
+  aussi `RESERVED_MODULE_NAMES`.
+
 ### Ajouts
 
+- **Délégation dans les sessions interactives** (features `lymaille` et `workflow`, DSD `miryad-core/delegation-sessions`) : avec une table
+  `DelegationSessions` dans les dépendances d'assemblage, l'agent principal d'une session `Work` qui déclare des sous-agents leur délègue
+  des tâches (module `delegate`), tient une `todo`, et arme des watchers et des minuteurs (module `watch`). Un sous-agent s'exécute sous le
+  principal de la session. L'état (runs, watchers, minuteurs, todo) est persisté avec la session et repris à la restauration ; un run
+  interrompu est signalé. Une session armée reste chargée malgré l'expiration d'inactivité, dans les bornes de `DelegationLimits`
+  (par défaut 20 sessions par processus, 4 h par épinglage), et une seule tâche par processus les fait avancer toutes les 5 s.
+- **Tours lancés par un watcher** : **refusés par défaut** ; l'hôte les autorise par `DelegationSessions::with_watch`. Le tour s'exécute
+  sans jeton d'utilisateur, sous le `subject` de la session ; il est différé si un tour est actif, espacé d'au moins 10 s et plafonné à
+  60 par heure et par session (réglables) ; au plafond, le watcher est désarmé et un événement le dit. Chaque conversation listée par
+  `GET /conversations` porte `armed: boolean`.
+- **Pont Matrix vers le journal d'événements** (features `matrix` et `events`, DSD `miryad-core/matrix` `FR-14` à `FR-16`) :
+  `MatrixEventsBridge` publie chaque message reçu comme événement `matrix.message.received`, de références seulement (le corps, tronqué à
+  4 096 octets, n'y entre que sur option) ; la règle d'audience est fournie par l'hôte (`MatrixAudienceRule`), et un message rejoué
+  n'écrit qu'un événement.
 - **`lymaille`, API Rust de la mémoire d'un utilisateur** (DSD `miryad-core/memoire-semantique` `OI-8`, `OI-10`) : `store::memory_scopes(db, &caller)`
   énumère les portées (niveau, référence, nombre de `Memory`) que l'appelant porte, et `store::purge_subject_memories(db, subject)` supprime
   toutes les `Memory` d'un sujet (tous niveaux ; idempotente ; retire aussi leurs colonnes d'embedding, portées par la même ligne). Lister,
@@ -248,6 +270,17 @@ exhaustifs.
 
 ### Limites connues
 
+- **Délégation : un seul réplica.** Rien ne détecte un conflit entre deux processus (la dernière sauvegarde d'une session gagne) et la
+  limite de requêtes simultanées vers un moteur d'inférence est comptée par processus : déployer avec `replicas = 1`.
+- **Délégation et MCP en authentification `forward`** : un connecteur monté avec le jeton interactif de l'utilisateur n'est pas conservé
+  après le tour, ses notifications n'atteignent donc pas les watchers ; elles les atteignent pendant un tour automatique ou avec un jeton
+  émis par l'hôte. Un tour automatique retire un rôle `forward` pour lequel l'hôte ne fournit pas de jeton, et échoue si un toolset en
+  dépend.
+- **Délégation et Matrix** : un tour automatique répond dans le flux de la session, jamais dans la salle ; la délégation interactive
+  passe par REST et SSE.
+- **Délégation, événements** : aucun événement ne signale le démarrage d'un run ni le déclenchement d'un watcher.
+- **Pont Matrix vers les événements** : un message reçu pendant une coupure, ou dont l'écriture échoue, n'est jamais transformé en
+  événement (aucun rattrapage, DSD `miryad-core/matrix` `OI-4`).
 - **Mémoire des sessions** : la recherche sémantique exige PostgreSQL (avec `pgvector`) et un fournisseur d'embedding ; aucune surface d'administration ne lit ni ne purge la mémoire utilisateur d'un autre compte, et les données d'un utilisateur qui disparaît (ses Memory) ne sont pas retirées — la crate ne supprime aucun compte (DSD `OI-10`, dette assumée) ; une
   session reprise pile entre les deux suppressions d'une purge garde sa ligne mais perd sa mémoire (`DEC-5`).
 - **Modules amont** (`prometheus`, `loki`, `feeds`) : pas de revalidation d'accès par appel (la politique se contrôle à l'assemblage, `OI-16`) ;
