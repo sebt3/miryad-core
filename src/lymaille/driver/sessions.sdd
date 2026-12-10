@@ -55,7 +55,8 @@ Tasks:
   [ ] Épinglage (lot 9, run H-a) : `pin`, `unpin`, `is_pinned`, `expire`, `pinned` et le plafond ; tests d'abord (instants construits par `Timestamp`), puis ./sessions.rs. Les allows provisoires de cette partie citent `../interactive/manager.sdd`.
   [x] Réglages de `watch` (lot 9, run W, 2026-12-08) : `with_watch`, `watch_settings` ; test d'abord (défaut, puis valeur posée vue par un clone), puis ./sessions.rs.
     Validé 2026-12-08 (validator PASS ; fmt ; `lymaille::` complet 750, vanyline 734, `workflow,lymaille` 675, `lymaille` 622 ; `workflow::` 309 ; clippy `-D warnings` rc 0 sur six profils ; `cargo hack --each-feature` ; `specdd lint` 0/0).
-  [ ] Sources d'hôte refusées (lot 9, run W2, 2026-12-09) : `with_watch` écarte les sources déclarées ; test d'abord (`Scenario` ci-dessous), puis ./sessions.rs.
+  [x] Sources d'hôte refusées (lot 9, run W2, 2026-12-09) : `with_watch` écarte les sources déclarées ; test d'abord (`Scenario` ci-dessous), puis ./sessions.rs.
+    Validé 2026-12-10 (run W2, relu et rejoué par le primary : fmt ; tests `complet` et `defaut`, 3116 au total, 0 échec ; clippy `-D warnings` rc 0 sur `complet`, `defaut`, `lymaille`, `workflow,lymaille` ; `specdd lint` 0/0).
 
 Done when:
   Les `Scenario` sont verts sous `workflow` et `lymaille` ; la spec est relue et approuvée avant ./sessions.rs.

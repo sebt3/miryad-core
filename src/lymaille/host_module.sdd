@@ -79,7 +79,8 @@ Tasks:
   [x] Lot 4, case M3 : noms de mémoire réservés (DSD `miryad-core/memoire-semantique#FR-1`) — test d'abord (`Scenario` « les noms de mémoire sont
     réservés »), puis `RESERVED_MODULE_NAMES` dans ./host_module.rs.
     Validé le 2026-12-02 (validator PASS : test memory_names_are_reserved ↔ Scenario « les noms de mémoire sont réservés », avec assertion de cohérence contre `natives::MEMORY_MODULE_NAMES` (chaînes dupliquées, dérive verrouillée par le test) ; mutation « retrait de memory_user » rouge ; fmt + test --all-features (2157 ok) + clippy --all-features --all-targets + clippy --features lymaille verts ; doc de `RESERVED_MODULE_NAMES` complétée).
-  [ ] Noms natifs complets (lot 9, run W2, 2026-12-09) : `RESERVED_MODULE_NAMES` couvre tous les noms de `native_modules` de `lymaille` ; test d'abord (`Scenario` ci-dessous), puis ./host_module.rs.
+  [x] Noms natifs complets (lot 9, run W2, 2026-12-09) : `RESERVED_MODULE_NAMES` couvre tous les noms de `native_modules` de `lymaille` ; test d'abord (`Scenario` ci-dessous), puis ./host_module.rs.
+    Validé 2026-12-10 (run W2, relu et rejoué par le primary : fmt ; tests `complet` et `defaut`, 3116 au total, 0 échec ; clippy `-D warnings` rc 0 sur `complet`, `defaut`, `lymaille`, `workflow,lymaille` ; `specdd lint` 0/0).
 
 Done when:
   Les `Scenario` sont verts sous `lymaille` ; la spec est relue et approuvée avant ./host_module.rs.

@@ -5,11 +5,12 @@
 //! tâche, ne lit aucune horloge ni base : tout vient de l'appelant.
 
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use ::lymaille::{
     DelegationError, DelegationResult, EventHub, InferenceLimiter, RunRecord, RunRegistry, SessionState,
-    SubagentLauncher, TimerSource, Timestamp, UserInbox, WatcherSet,
+    SubagentLauncher, TimerSource, Timestamp, UserInbox, WatcherAction, WatcherSet,
 };
 
 use crate::lymaille::driver::guard::{AutoTurn, AutoTurnGuard};
@@ -90,6 +91,11 @@ pub(crate) struct DelegationDriver<L: SubagentLauncher> {
     // ./../interactive/manager.sdd (run H-a) ; l'allow disparaît avec elle. ./delegation.sdd.
     #[allow(dead_code)]
     guard: Mutex<AutoTurnGuard>,
+    /// L'interrupteur des tours automatiques de l'hôte (`./delegation.sdd`, amendement du
+    /// 2026-12-09, DSD `DEC-9`) : vrai par défaut ; l'assemblage y pose le réglage de la table à
+    /// la construction du pilote (`set_turn_launch_allowed`). Mutabilité intérieure : `tick`
+    /// reste à `&self`.
+    turn_launch_allowed: AtomicBool,
 }
 
 impl<L: SubagentLauncher> DelegationDriver<L> {
@@ -114,13 +120,30 @@ impl<L: SubagentLauncher> DelegationDriver<L> {
         Ok(Self {
             deps,
             guard: Mutex::new(AutoTurnGuard::new(limits)),
+            // Vrai par défaut (`./delegation.sdd`, amendement du 2026-12-09) : l'interrupteur
+            // n'est fermé que par l'assemblage, qui pose le réglage de la table à la construction.
+            turn_launch_allowed: AtomicBool::new(true),
         })
+    }
+
+    /// Pose l'interrupteur des tours automatiques de l'hôte (`./delegation.sdd`, amendement du
+    /// 2026-12-09, DSD `DEC-9`) : vrai par défaut ; l'assemblage y pose le réglage de la table à
+    /// la construction du pilote. Fermé, `tick` n'offre aucun `launch` à la garde et désarme
+    /// chaque watcher dont l'action lance un tour — l'interrupteur fait foi sur ce qu'une session
+    /// persistée a gardé.
+    // Allow conservé : consommateur l'assemblage interactif, gatingué `workflow` ; sous
+    // `lymaille` seule, aucun appelant de production. ./delegation.sdd.
+    #[allow(dead_code)]
+    pub(crate) fn set_turn_launch_allowed(&self, allowed: bool) {
+        self.turn_launch_allowed.store(allowed, Ordering::SeqCst);
     }
 
     /// Avance périodique de la délégation, à l'instant `now`, sachant si un tour de la session
     /// est actif. L'ordre des avances est celui de `SessionHost::tick` de `lymaille` 0.6.0 :
     /// limiteur, minuteurs, pompe MCP, puis évaluation des watchers sur chaque événement du
-    /// concentrateur.
+    /// concentrateur. Amendement du 2026-12-09 (DSD `DEC-9`) : interrupteur de l'hôte fermé,
+    /// aucun `launch` n'est offert à la garde et chaque watcher de tour est désarmé et retiré du
+    /// `WatcherSet`.
     ///
     /// # Errors
     ///
@@ -157,17 +180,41 @@ impl<L: SubagentLauncher> DelegationDriver<L> {
             launches.extend(triggered.launches().iter().cloned());
             failures.extend(triggered.failures().iter().cloned());
         }
+        // 4 bis. L'interrupteur de l'hôte fait foi (`./delegation.sdd`, amendement du 2026-12-09,
+        // DSD `DEC-9`) : fermé, `tick` n'offre **aucun** `launch` à la garde et chaque watcher
+        // dont l'action lance un tour — restauré ou posé par l'hôte — est retiré du `WatcherSet`
+        // et nommé dans `disarmed` ; un watcher qui injecte une notification n'est pas concerné.
+        let mut revoked: Vec<String> = Vec::new();
+        let offered: Vec<(String, String)> = if self.turn_launch_allowed.load(Ordering::SeqCst) {
+            launches
+        } else {
+            let tourneurs: Vec<String> = self
+                .deps
+                .watchers
+                .watchers()
+                .iter()
+                .filter(|watcher| matches!(watcher.action(), WatcherAction::LaunchTurn(_)))
+                .map(|watcher| watcher.id().to_owned())
+                .collect();
+            for id in &tourneurs {
+                self.deps.watchers.remove(id);
+            }
+            revoked = tourneurs;
+            Vec::new()
+        };
         // 5. La garde des tours automatiques est offerte à chaque avance, même sans lancement :
-        //    c'est ainsi qu'une demande différée finit par démarrer.
+        //    c'est ainsi qu'une demande différée finit par démarrer. interrupteur fermé, elle ne
+        //    reçoit que les lancements des watchers permis — aucun.
         let outcome = {
             let mut guard = self
                 .guard
                 .lock()
                 .map_err(|_poisoned| map_delegation_error(&DelegationError::Poisoned))?;
-            guard.offer(&launches, now, turn_active)
+            guard.offer(&offered, now, turn_active)
         };
-        // 6. Le désarmement retire chaque watcher du `WatcherSet`.
-        let mut disarmed = Vec::new();
+        // 6. Le désarmement retire chaque watcher du `WatcherSet` : d'abord ceux révoqués par
+        //    l'interrupteur (déjà retirés), puis ceux que la garde désarme.
+        let mut disarmed = revoked;
         for id in &outcome.disarm {
             self.deps.watchers.remove(id);
             disarmed.push(id.clone());
@@ -1071,6 +1118,108 @@ mod tests {
         assert!(
             watchers.watchers().is_empty(),
             "le watcher désarmé est retiré du WatcherSet par le pilote"
+        );
+    }
+
+    // Scenario: un watcher de tour restauré est désarmé quand l'hôte refuse les tours
+    // automatiques (lot 9, run W2, 2026-12-09, DSD `DEC-9`) : l'interrupteur de l'hôte fait foi
+    // sur ce qu'une session persistée a gardé — aucun `launch` n'atteint la garde, le watcher de
+    // tour est retiré du `WatcherSet` et nommé dans `disarmed`, le watcher `Inject` n'est pas
+    // concerné ; avec l'interrupteur à vrai, le même scénario démarre un tour.
+    #[test]
+    fn a_restored_turn_watcher_is_disarmed_when_the_host_refuses_auto_turns() {
+        let deps_refus = deps();
+        let watchers = Arc::clone(&deps_refus.watchers);
+        watchers
+            .add(
+                Watcher::new(
+                    "w-turn",
+                    "mcp",
+                    "true",
+                    WatcherAction::LaunchTurn("relance".to_owned()),
+                )
+                .expect("le prédicat compile"),
+            )
+            .expect("le watcher s'ajoute");
+        watchers
+            .add(
+                Watcher::new(
+                    "w-inject",
+                    "mcp",
+                    "true",
+                    WatcherAction::Inject("pods prêts".to_owned()),
+                )
+                .expect("le prédicat compile"),
+            )
+            .expect("le watcher s'ajoute");
+        // L'événement qui accepte les deux watchers, livré directement au concentrateur.
+        deps_refus
+            .hub
+            .notify("mcp", "x", json!({}), at(T0))
+            .expect("la notification est reçue par le concentrateur");
+
+        let driver = build_driver(deps_refus);
+        driver.set_turn_launch_allowed(false);
+        let report = driver.tick(at(T0), false).expect("l'avance se joue");
+        assert!(
+            report.auto_turn.is_none(),
+            "l'interrupteur refusant les tours, aucun tour n'est demandé"
+        );
+        assert_eq!(
+            report.disarmed,
+            vec!["w-turn".to_owned()],
+            "le watcher de tour est désarmé, seul"
+        );
+        let restants: Vec<String> = {
+            let todos = watchers.watchers();
+            todos.iter().map(|watcher| watcher.id().to_owned()).collect()
+        };
+        assert_eq!(
+            restants,
+            vec!["w-inject".to_owned()],
+            "le `WatcherSet` ne porte plus que le watcher `Inject`"
+        );
+        let inbox_text = format!("{:?}", driver.inbox());
+        assert!(
+            inbox_text.contains("pods prêts"),
+            "la notification `Inject` est versée dans la boîte : {inbox_text}"
+        );
+
+        // Avec l'interrupteur rendu à vrai, le même scénario démarre un tour.
+        let deps_verite = deps();
+        let watchers_verite = Arc::clone(&deps_verite.watchers);
+        watchers_verite
+            .add(
+                Watcher::new(
+                    "w-turn",
+                    "mcp",
+                    "true",
+                    WatcherAction::LaunchTurn("relance".to_owned()),
+                )
+                .expect("le prédicat compile"),
+            )
+            .expect("le watcher s'ajoute");
+        watchers_verite
+            .add(
+                Watcher::new(
+                    "w-inject",
+                    "mcp",
+                    "true",
+                    WatcherAction::Inject("pods prêts".to_owned()),
+                )
+                .expect("le prédicat compile"),
+            )
+            .expect("le watcher s'ajoute");
+        deps_verite
+            .hub
+            .notify("mcp", "x", json!({}), at(T0))
+            .expect("la notification est reçue par le concentrateur");
+        let driver_verite = build_driver(deps_verite);
+        driver_verite.set_turn_launch_allowed(true);
+        let report_verite = driver_verite.tick(at(T0), false).expect("l'avance se joue");
+        assert!(
+            report_verite.auto_turn.is_some(),
+            "avec l'interrupteur à vrai, le watcher de tour démarre un tour"
         );
     }
 

@@ -28,7 +28,9 @@ use ::lymaille::SessionId;
 /// (`resources` de `resource_module`, les modules natifs de `lymaille` et de l'inspection des
 /// sessions, et les modules de Memory des sessions d'agents, `natives::MEMORY_MODULE_NAMES`). Un
 /// [`HostModule`] d'hôte ne peut pas les usurper ([`HostModules::register`], DSD `scripts-hote#FR-1`,
-/// `memoire-semantique#FR-1`).
+/// `memoire-semantique#FR-1`). Amendement du 2026-12-09 (lot 9, run W2) : la liste couvre **tous**
+/// les noms natifs de `lymaille` 0.7.0 rendus par `native_modules` — aucun nom natif ne peut être
+/// usurpé par un module d'hôte.
 pub const RESERVED_MODULE_NAMES: &[&str] = &[
     "resources",
     "result",
@@ -37,6 +39,12 @@ pub const RESERVED_MODULE_NAMES: &[&str] = &[
     "sessions",
     "memory_session",
     "memory_user",
+    "memory_shared",
+    "todo",
+    "delegate",
+    "watch",
+    "session",
+    "toolset_builder",
 ];
 
 /// Politique d'accès d'un [`HostModule`] — énumération fermée (DSD `scripts-hote#OI-1`) : pas de
@@ -574,6 +582,57 @@ mod tests {
                 .iter()
                 .all(|name| RESERVED_MODULE_NAMES.contains(name)),
             "les noms de mémoire réservés ici sont ceux que monte `natives`"
+        );
+    }
+
+    // ——— Scenario : « tous les noms natifs de lymaille sont réservés » (2026-12-09) ———
+    #[test]
+    fn all_lymaille_native_names_are_reserved() {
+        use ::lymaille::{AgentKind, native_modules};
+        let mut registry = HostModules::default();
+        let mut vus: BTreeSet<&'static str> = BTreeSet::new();
+        for kind in [AgentKind::Work, AgentKind::Sub, AgentKind::Config] {
+            for has_parent in [false, true] {
+                for has_shared_memory in [false, true] {
+                    for module in native_modules(kind, has_parent, has_shared_memory) {
+                        let name = module.name();
+                        vus.insert(name);
+                        let module = fixture(name, HostAccess::Authenticated).0;
+                        assert!(
+                            matches!(&registry.register(module), Err(LymailleError::Config(message))
+                                if message == &format!("host module name reserved or taken: {name}")),
+                            "`{name}` est un nom natif de lymaille : réservé"
+                        );
+                        assert!(
+                            RESERVED_MODULE_NAMES.contains(&name),
+                            "`{name}` figure dans `RESERVED_MODULE_NAMES`"
+                        );
+                    }
+                }
+            }
+        }
+        // Les huit combinaisons couvrent les douze noms natifs de `lymaille` 0.7.0.
+        assert_eq!(
+            vus.into_iter().collect::<Vec<_>>(),
+            [
+                "contexts",
+                "delegate",
+                "inspect",
+                "memory_session",
+                "memory_shared",
+                "memory_user",
+                "result",
+                "session",
+                "sessions",
+                "todo",
+                "toolset_builder",
+                "watch",
+            ],
+            "les noms natifs rendus par `native_modules` sont tous couverts"
+        );
+        assert!(
+            registry.names().is_empty(),
+            "aucun nom natif refusé n'entre dans le registre"
         );
     }
 

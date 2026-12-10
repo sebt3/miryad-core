@@ -53,7 +53,8 @@ Tasks:
     Validé 2026-12-08 (run G-d, validator PASS ; fmt ; `lymaille::` complet 746, vanyline 730, `workflow,lymaille` 671, `lymaille` 622 ; `workflow::` 309 ; clippy `-D warnings` rc 0 sur ces quatre profils, `defaut` et `socle` ; `cargo hack --each-feature clippy` rc 0 ; `specdd lint` 0/0). `timers()` est sous `cfg(all(test, feature = "workflow"))`.
   [x] `watchers()` et `timers()` de production (lot 9, run W) : leur `cfg(test)` tombe ; ./delegation.rs, avec la case « module `watch` » de ../interactive/assemble.sdd.
     Validé 2026-12-08 (validator PASS ; fmt ; `lymaille::` complet 750, vanyline 734, `workflow,lymaille` 675, `lymaille` 622 ; `workflow::` 309 ; clippy `-D warnings` rc 0 sur six profils ; `cargo hack --each-feature` ; `specdd lint` 0/0).
-  [ ] Révocation des tours automatiques (lot 9, run W2, 2026-12-09) : `set_turn_launch_allowed` et son effet dans `tick` ; test d'abord (`Scenario` ci-dessous), puis ./delegation.rs.
+  [x] Révocation des tours automatiques (lot 9, run W2, 2026-12-09) : `set_turn_launch_allowed` et son effet dans `tick` ; test d'abord (`Scenario` ci-dessous), puis ./delegation.rs.
+    Validé 2026-12-10 (run W2, relu et rejoué par le primary : fmt ; tests `complet` et `defaut`, 3116 au total, 0 échec ; clippy `-D warnings` rc 0 sur `complet`, `defaut`, `lymaille`, `workflow,lymaille` ; `specdd lint` 0/0).
 
 Done when:
   Les `Scenario` sont verts sous `lymaille` ; la spec est relue et approuvée avant ./delegation.rs.

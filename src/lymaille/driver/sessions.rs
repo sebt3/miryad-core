@@ -100,11 +100,23 @@ impl DelegationSessions {
 
     /// Pose les réglages du module `watch` que l'assemblage monte
     /// (`./sessions.sdd`, amendement du 2026-12-08, lot 9 run W) : sans cet appel,
-    /// [`WatchSettings::default`] — tours automatiques refusés à l'agent.
+    /// [`WatchSettings::default`] — tours automatiques refusés à l'agent. Amendement du
+    /// 2026-12-09 (lot 9, run W2, `Scenario` « les sources déclarées par l'hôte sont écartées ») :
+    /// les **sources déclarées sont écartées** — aucune voie de notification n'existant pour une
+    /// source d'hôte, un watcher sur une telle source serait refusé comme source inconnue ;
+    /// l'autorisation des tours et les bornes posées par `with_watch` sont conservées.
     #[must_use]
+    // Allow harnais : la signature par valeur est celle que prescribe ./sessions.sdd (Exposes,
+    // 2026-12-08) ; `settings` n'est lu que par accesseurs, jamais consumé.
+    #[allow(clippy::needless_pass_by_value)]
     pub fn with_watch(self, settings: WatchSettings) -> Self {
         Self {
-            watch_settings: settings,
+            watch_settings: WatchSettings::default()
+                .allow_turn_launch(settings.turn_launch_allowed())
+                .max_watchers(settings.watcher_limit())
+                .max_timers(settings.timer_limit())
+                .min_period(settings.minimum_period())
+                .max_text_chars(settings.text_char_limit()),
             ..self
         }
     }
@@ -415,6 +427,47 @@ mod tests {
         assert!(
             !table.watch_settings().turn_launch_allowed(),
             "la table sans with_watch garde les réglages par défaut"
+        );
+    }
+
+    // Scenario « les sources déclarées par l'hôte sont écartées » (lot 9, run W2, 2026-12-09,
+    // ./sessions.sdd) : `with_watch` ne retient que l'autorisation des tours et les bornes —
+    // aucune voie de notification n'existant pour une source d'hôte, les sources déclarées sont
+    // écartées ; un watcher sur une telle source serait refusé comme source inconnue.
+    #[tokio::test]
+    async fn les_sources_declarees_sont_ecartees() {
+        let step = step().await;
+        let posees = ::lymaille::WatchSettings::default()
+            .allow_turn_launch(true)
+            .max_watchers(7)
+            .max_timers(3)
+            .min_period(std::time::Duration::from_secs(5))
+            .max_text_chars(100)
+            .source("forge");
+        let table = DelegationSessions::new(DelegationLimits::default(), Arc::clone(&step))
+            .expect("la table se construit sur des bornes valides")
+            .with_watch(posees);
+        let reglus = table.watch_settings();
+        assert!(
+            reglus.sources().is_empty(),
+            "les sources déclarées sont écartées : {:?}",
+            reglus.sources()
+        );
+        assert!(
+            reglus.turn_launch_allowed(),
+            "l'autorisation des tours posée par `with_watch` est conservée"
+        );
+        assert_eq!(reglus.watcher_limit(), 7, "la borne des watchers est conservée");
+        assert_eq!(reglus.timer_limit(), 3, "la borne des minuteurs est conservée");
+        assert_eq!(
+            reglus.minimum_period(),
+            std::time::Duration::from_secs(5),
+            "la période minimale est conservée"
+        );
+        assert_eq!(reglus.text_char_limit(), 100, "la borne de texte est conservée");
+        assert!(
+            table.clone().watch_settings().sources().is_empty(),
+            "un clone partage les réglages écartés"
         );
     }
 

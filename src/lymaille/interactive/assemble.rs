@@ -1077,6 +1077,8 @@ async fn gather_capabilities(
     // et `watch` sont dans le registre brut **avant** `assemble(...)` ; leurs noms rejoignent
     // `taken` avant tout montage MCP — un rôle de ce nom est refusé comme tout nom pris.
     #[cfg(feature = "workflow")]
+    let delegation_active = !delegation_modules.is_empty();
+    #[cfg(feature = "workflow")]
     for (name, module) in delegation_modules {
         let Some(next) = capabilities.with_module(&name, Arc::new(module)) else {
             return Err(LymailleError::InvalidDefinition(format!(
@@ -1088,6 +1090,14 @@ async fn gather_capabilities(
     let mut registry_names: Vec<&str> = capabilities.modules().map(|(name, _)| name).collect();
     // Amendement du 2026-12-01 (a) : les noms des modules de Memory sont pris avant tout montage.
     registry_names.extend(MEMORY_MODULE_NAMES);
+    // Correctif du 2026-12-10 (`Must` (c2) (i)) : quand la délégation est active, le nom `watch`
+    // est pris **même** si le module n'est pas monté (état de délégation persisté refusé,
+    // `preserve_state`) — un rôle MCP de ce nom est refusé comme tout nom pris, au lieu de
+    // prendre la place du module natif. Sans pilote (`delegation_modules` vide), rien ne change.
+    #[cfg(feature = "workflow")]
+    if delegation_active && !registry_names.contains(&"watch") {
+        registry_names.push("watch");
+    }
     let (mcp_modules, sources, mut notices) = mount_mcp_roles(
         deps,
         caller,
@@ -1551,6 +1561,10 @@ async fn session_delegation(
         pump: pump.clone(),
         limits: table.limits(),
     })?;
+    // Lot 9, run W2 (`Must` (c2) (ii), amendement du 2026-12-09) : l'hôte porte l'interrupteur
+    // des tours automatiques — la table le pose à la construction du pilote ; il révoque aussi
+    // les watchers de tour déjà persistés (`../driver/delegation.sdd`).
+    driver.set_turn_launch_allowed(table.watch_settings().turn_launch_allowed());
     // Lot 9, run G-c (case G5, `Must` (e)) : le pilote **neuf** est restauré depuis l'état
     // persisté de la session — tout ou rien. La restauration précède l'insertion : le pilote
     // restauré n'est rendu visible dans la table qu'ensuite. Amendement du 2026-12-07 (e1), (e2)
@@ -1614,6 +1628,12 @@ fn warn_empreinte_sous_agents() {
 /// cause.
 #[cfg(feature = "workflow")]
 const DELEGATION_STATE_IGNORED: &str = "delegation state ignored";
+
+/// Avis fixe du module `watch` non monté parce que l'état de délégation persisté a été refusé
+/// (lot 9, run W2, `Must` (c2) (i), amendement du 2026-12-09) : ce que l'agent armerait ne
+/// serait jamais écrit — message fixe, sans contenu.
+#[cfg(feature = "workflow")]
+const WATCH_UNAVAILABLE: &str = "watch unavailable: the saved delegation state was refused";
 
 /// Avis fixe d'un handle de run orphelin écarté avant la restauration (lot 9, run G-d, case G10,
 /// `Must` (e1)) : UN seul, sans nom — jamais le nom du sous-agent ni celui du run.
@@ -1714,7 +1734,9 @@ const TODO_LIST_IGNORED: &str = "todo list ignored";
 /// pilote, l'horloge de la session, les réglages de la table — `DEC-9`). Une liste relue illisible
 /// vaut une liste neuve et **un** avis fixe, jamais l'échec de la session — et le booléen rendu le
 /// signale : les extras de ce tour n'écriront la todo que si la liste du tour porte une tâche
-/// (amendement du 2026-12-07 (e2), case G10). Sans pilote, aucun module, aucune liste. Le module
+/// (amendement du 2026-12-07 (e2), case G10). Amendement du 2026-12-09 (`Must` (c2) (i), run W2) :
+/// état de délégation refusé (`preserve_state`), `watch` n'est pas monté et l'avis fixe
+/// [`WATCH_UNAVAILABLE`] est rendu. Sans pilote, aucun module, aucune liste. Le module
 /// `result` n'est **pas** monté ici (il appartient aux sous-agents,
 /// `../../workflow/subagent_step.sdd`).
 ///
@@ -1749,7 +1771,7 @@ async fn modules_delegation(
     // La liste de tâches est relue de l'état persisté (l'état de l'étape 6 n'existe pas encore
     // ici — les modules montent avant `assemble(...)`) : une lecture ou une forme impossible vaut
     // une liste neuve et un avis fixe.
-    let (list, todo_illisible, notices) = match resolved.stores.sessions().load(session).await {
+    let (list, todo_illisible, mut notices) = match resolved.stores.sessions().load(session).await {
         Ok(Some(state)) => match TodoList::from_values(state.todo()) {
             Ok(list) => (list, false, Vec::new()),
             Err(_error) => (TodoList::new(), true, vec![TODO_LIST_IGNORED.to_owned()]),
@@ -1765,33 +1787,33 @@ async fn modules_delegation(
     );
     // Module `watch` (`Must` (c2), amendement du 2026-12-08, DSD `delegation-sessions` `DEC-9`) :
     // les collections du pilote, l'horloge de la session et les réglages posés par l'hôte sur la
-    // table. La preuve est une seconde lecture de la même définition — `delegate_module` a consommé
-    // la première ; cette définition vient d'être acceptée plus haut, la branche défensive ne monte
-    // donc rien plutôt que de paniquer.
-    let watch_settings = deps
-        .delegation
-        .as_ref()
-        .map_or_else(::lymaille::WatchSettings::default, |table| table.watch_settings());
-    let Some(main_watch) = ::lymaille::MainAgent::from_definition(&resolved.definition) else {
-        return Ok((Vec::new(), None, false, Vec::new()));
-    };
-    let watch = ::lymaille::watch_module(
-        main_watch,
-        entry.driver.watchers(),
-        entry.driver.timers(),
-        Arc::clone(&deps.clock),
-        watch_settings,
-    );
-    Ok((
-        vec![
-            ("delegate".to_owned(), delegate),
-            ("todo".to_owned(), todo),
-            ("watch".to_owned(), watch),
-        ],
-        Some(list),
-        todo_illisible,
-        notices,
-    ))
+    // table. Amendement du 2026-12-09 (`Must` (c2) (i)) : quand l'état de délégation a été refusé
+    // (`preserve_state`), `watch` n'est **pas monté** — ce que l'agent armerait ne serait jamais
+    // écrit — et l'avis fixe [`WATCH_UNAVAILABLE`] est rendu à chaque assemblage.
+    let mut modules = vec![("delegate".to_owned(), delegate), ("todo".to_owned(), todo)];
+    if entry.preserve_state {
+        notices.push(WATCH_UNAVAILABLE.to_owned());
+    } else {
+        // La preuve est une seconde lecture de la même définition — `delegate_module` a consommé
+        // la première ; cette définition vient d'être acceptée plus haut, la branche défensive ne
+        // monte donc rien plutôt que de paniquer.
+        let watch_settings = deps
+            .delegation
+            .as_ref()
+            .map_or_else(::lymaille::WatchSettings::default, |table| table.watch_settings());
+        let Some(main_watch) = ::lymaille::MainAgent::from_definition(&resolved.definition) else {
+            return Ok((Vec::new(), None, false, Vec::new()));
+        };
+        let watch = ::lymaille::watch_module(
+            main_watch,
+            entry.driver.watchers(),
+            entry.driver.timers(),
+            Arc::clone(&deps.clock),
+            watch_settings,
+        );
+        modules.push(("watch".to_owned(), watch));
+    }
+    Ok((modules, Some(list), todo_illisible, notices))
 }
 
 /// La portée de tour posée sur le pilote à chaque assemblage (lot 9, run G-b, case G4,
@@ -3321,6 +3343,415 @@ mod tests {
             ),
             "une session Config n'a pas de module `watch` : {:?}",
             brut_config.status()
+        );
+    }
+
+    // ── Lot 9, run W2, case W2b (`Must` (c2), amendement du 2026-12-09) : état refusé,
+    //    révocation, horloge de l'assemblage et tour automatique ─────────────────────────────
+
+    /// Scenario « un état refusé ne monte pas watch » (lot 9, run W2, 2026-12-09, `Must` (c2)
+    /// (i)) : quand la restauration de l'état de délégation a été refusée (`preserve_state`),
+    /// `watch` n'est **pas** monté — ce que l'agent armerait ne serait jamais écrit — et l'avis
+    /// fixe « watch unavailable: the saved delegation state was refused » est rendu à chaque
+    /// assemblage ; `delegate` et `todo` restent montés et l'état persisté est inchangé.
+    #[cfg(feature = "workflow")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn un_etat_refuse_ne_monte_pas_watch() {
+        let db = db_test().await;
+        wire_catalog(&db).await;
+        let alice = compte(&db, "alice", false).await;
+        put_active_toolset(&db, &toolset("G_ping", "1.0.0", None), None).await;
+        put_active_toolset(&db, &toolset_watch(), None).await;
+        put_active_toolset(&db, &toolset_delegation(), None).await;
+        inserer_contexte(
+            &db,
+            alice.user_id,
+            "moncontexte",
+            &["G_ping", "G_watch", "G_del"],
+            &[],
+        )
+        .await;
+        put_agent(&db, &alice, &agent_deleguant("dev", &["reviewer"])).await;
+        put_agent(
+            &db,
+            &alice,
+            &sous_agent_avec_schema("reviewer", json!({"type": "object"})),
+        )
+        .await;
+        let provider = Arc::new(ScriptedProvider::new(vec![
+            // Lecture seule : ni todo ni délégation ne sont écrites par ce tour.
+            Ok(pad_call("G_del::agents(); G_del::todos()")),
+            Ok(final_text("fait")),
+        ]));
+        let mut deps = deps_with(db.clone(), Arc::clone(&provider), SpyFactory::new());
+        deps.delegation = Some(table_pilotes().await);
+        let session = SessionId::new("s-w2-refuse").expect("identifiant de session de test");
+        // Un watcher mal formé refuse la restauration : l'entrée sera « état préservé ».
+        let watcher_malforme = json!({"id": "w1"});
+        inserer_session_avec_watchers(
+            &deps,
+            &alice,
+            &session,
+            "moncontexte",
+            SessionKind::Work,
+            vec![watcher_malforme.clone()],
+        )
+        .await;
+
+        let assembled = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("un état refusé n'échoue pas l'assemblage");
+        assert!(
+            assembled
+                .notices()
+                .iter()
+                .any(|notice| notice == "watch unavailable: the saved delegation state was refused"),
+            "l'avis fixe est rendu à chaque assemblage : {:?}",
+            assembled.notices()
+        );
+        assert!(
+            assembled
+                .notices()
+                .iter()
+                .any(|notice| notice.contains("toolset omitted") && notice.contains("G_watch")),
+            "le toolset qui déclare `watch` est omis — le module n'est pas monté : {:?}",
+            assembled.notices()
+        );
+
+        // L'appel `watch::on` échoue : le module est absent du moteur ; `delegate` et `todo`
+        // restent montés.
+        let pad = Scratchpad::new(assembled.engine());
+        let clock = SystemClock::new();
+        let redactor = Redactor::default();
+        let env = RunEnv::new("dev", &redactor, &clock);
+        let watch_appel = pad.run("G_watch::arm(\"x\")", &CancelHandle::new(), &env).await;
+        assert!(
+            !matches!(watch_appel.status(), RunStatus::Ok),
+            "l'appel `watch::on` échoue : le module n'est pas monté — {:?}",
+            watch_appel.status()
+        );
+        let del_appel = pad
+            .run("G_del::agents(); G_del::todos()", &CancelHandle::new(), &env)
+            .await;
+        assert!(
+            matches!(del_appel.status(), RunStatus::Ok),
+            "`delegate` et `todo` restent montés : {:?}",
+            del_appel.status()
+        );
+
+        // Un tour se joue : l'état persisté est inchangé — le watcher d'origine est préservé.
+        let mut assembled = assembled;
+        assembled
+            .run_turn("relit les modules")
+            .await
+            .expect("le tour se joue");
+        let etat = LymailleStores::new(db.clone(), alice.subject.clone())
+            .sessions()
+            .load(&session)
+            .await
+            .expect("l'état se relit")
+            .expect("l'état est persisté");
+        let watchers_relus = etat.watchers();
+        assert_eq!(
+            watchers_relus.len(),
+            1,
+            "le watcher d'origine est préservé : {watchers_relus:?}"
+        );
+        assert_eq!(
+            watchers_relus[0], watcher_malforme,
+            "le watcher d'origine est préservé à l'identique"
+        );
+    }
+
+    /// Correctif du 2026-12-10 (lot 9, run W2, `Must` (c2)) : le nom `watch` entre dans `taken`
+    /// dès que la délégation est active, **même** quand le module n'est pas monté parce que
+    /// l'état de délégation persisté a été refusé (`preserve_state`) — un rôle MCP de ce nom est
+    /// refusé comme tout nom pris, au lieu de prendre la place du module natif.
+    #[cfg(feature = "workflow")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn un_role_watch_est_refuse_sur_un_etat_delegation_refuse() {
+        let db = db_test().await;
+        wire_catalog(&db).await;
+        let alice = compte(&db, "alice", false).await;
+        put_type(&db, "T_watch", &[("watch", false)]).await;
+        inserer_serveur(
+            &db,
+            "srv_watch_refuse",
+            "http://espion.invalid/watch-refuse",
+            "none",
+            json!(["all"]),
+        )
+        .await;
+        put_active_toolset(&db, &toolset("G_req_watch", "1.0.0", Some("T_watch")), None).await;
+        put_agent(&db, &alice, &agent_deleguant("dev", &["reviewer"])).await;
+        put_agent(
+            &db,
+            &alice,
+            &sous_agent_avec_schema("reviewer", json!({"type": "object"})),
+        )
+        .await;
+        inserer_contexte(
+            &db,
+            alice.user_id,
+            "ctx_watch",
+            &["G_req_watch"],
+            &[("watch", "srv_watch_refuse")],
+        )
+        .await;
+        let spy = SpyFactory::new();
+        let mut deps = deps_with(
+            db.clone(),
+            Arc::new(ScriptedProvider::new(Vec::new())),
+            spy.clone(),
+        );
+        deps.delegation = Some(table_pilotes().await);
+        let session = SessionId::new("s-w2-role-watch-refuse").expect("identifiant de session de test");
+        // Un watcher mal formé refuse la restauration : l'entrée sera « état préservé » et le
+        // module `watch` n'est pas monté — le nom reste pris.
+        inserer_session_avec_watchers(
+            &deps,
+            &alice,
+            &session,
+            "ctx_watch",
+            SessionKind::Work,
+            vec![json!({"id": "w1"})],
+        )
+        .await;
+
+        match assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None).await {
+            Err(LymailleError::Config(message)) => assert!(
+                message.contains("mcp role name collides with a module:") && message.contains("watch"),
+                "le rôle `watch` est refusé comme nom pris : {message}"
+            ),
+            Ok(_) => panic!("le rôle `watch` doit être refusé à l'assemblage"),
+            Err(erreur) => panic!("le rôle `watch` doit être refusé en Config : {erreur:?}"),
+        }
+        assert_eq!(
+            spy.calls(),
+            0,
+            "la garde précède tout montage : aucun connecteur n'est rendu"
+        );
+    }
+
+    /// Scenario « l'interrupteur de l'hôte révoque les tours persistés » (lot 9, run W2,
+    /// 2026-12-09, `Must` (c2) (ii)) : à la construction d'un pilote, l'assemblage pose le
+    /// réglage de l'hôte ; un watcher `LaunchTurn` déjà persisté est désarmé par l'avance et
+    /// aucun tour n'est demandé.
+    #[cfg(feature = "workflow")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn l_interrupteur_de_l_hote_revoque_les_tours_persistes() {
+        let db = db_test().await;
+        wire_catalog(&db).await;
+        let alice = compte(&db, "alice", false).await;
+        put_active_toolset(&db, &toolset("G_ping", "1.0.0", None), None).await;
+        put_active_toolset(&db, &toolset_watch(), None).await;
+        inserer_contexte(&db, alice.user_id, "moncontexte", &["G_ping", "G_watch"], &[]).await;
+        put_agent(&db, &alice, &agent_deleguant("dev", &["reviewer"])).await;
+        put_agent(
+            &db,
+            &alice,
+            &sous_agent_avec_schema("reviewer", json!({"type": "object"})),
+        )
+        .await;
+        // Table refusant les tours automatiques (réglage explicite).
+        let table = Arc::new(
+            DelegationSessions::new(DelegationLimits::default(), table_step().await)
+                .expect("la table de test se construit")
+                .with_watch(::lymaille::WatchSettings::default().allow_turn_launch(false)),
+        );
+        let mut deps = deps_with(
+            db.clone(),
+            Arc::new(ScriptedProvider::new(Vec::new())),
+            SpyFactory::new(),
+        );
+        deps.delegation = Some(table);
+        let session = SessionId::new("s-w2-revoque").expect("identifiant de session de test");
+        // Un watcher `LaunchTurn` persisté, que la restauration accepte.
+        let watcher_tour = json!({
+            "id": "w-turn",
+            "source": "mcp",
+            "predicate": "true",
+            "action": {"kind": "launch_turn", "text": "relance"},
+        });
+        inserer_session_avec_watchers(
+            &deps,
+            &alice,
+            &session,
+            "moncontexte",
+            SessionKind::Work,
+            vec![watcher_tour],
+        )
+        .await;
+
+        let assembled = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("la session s'assemble");
+        let pilote = assembled.delegation.as_ref().expect("le pilote est construit");
+        assert_eq!(
+            ids_des_watchers(pilote),
+            vec!["w-turn".to_owned()],
+            "le watcher persisté est restauré dans le pilote neuf"
+        );
+
+        // L'événement que le watcher accepte, livré au concentrateur de session du pilote.
+        let instant = Timestamp::from_millis(1_000_000);
+        pilote
+            .driver
+            .hub()
+            .notify("mcp", "x", json!({}), instant)
+            .expect("la notification est reçue par le concentrateur");
+        let report = pilote.driver.tick(instant, false).expect("l'avance se joue");
+        assert!(
+            report.auto_turn.is_none(),
+            "l'interrupteur de l'hôte refuse les tours : aucun tour n'est demandé"
+        );
+        assert_eq!(
+            report.disarmed,
+            vec!["w-turn".to_owned()],
+            "le watcher de tour persisté est désarmé"
+        );
+        assert!(
+            ids_des_watchers(pilote).is_empty(),
+            "le watcher désarmé est retiré du `WatcherSet`"
+        );
+    }
+
+    /// Toolset qui pose une échéance et la relit (lot 9, run W2, `Must` (c2), Scenario «
+    /// l'échéance posée suit l'horloge de l'assemblage ») : `echeance` rend l'instant dû du
+    /// minuteur dans sa forme persistée.
+    #[cfg(feature = "workflow")]
+    fn toolset_watch_echeance() -> Toolset {
+        toolset_depends(
+            "G_watch_ech",
+            "import \"watch\" as w;\nfn poser(id, secondes) { w::after(id, secondes) }\nfn echeance(id) { let l = w::list(); l.timers[0].schedule.due }",
+            &["watch"],
+        )
+    }
+
+    /// Scenario « l'échéance posée suit l'horloge de l'assemblage » (lot 9, run W2,
+    /// 2026-12-09) : le minuteur posé par `watch::after` est dû à l'instant de l'horloge de
+    /// l'assemblage plus le délai — jamais l'heure du mur.
+    #[cfg(feature = "workflow")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn l_echeance_posee_suit_l_horloge_de_l_assemblage() {
+        // L'horloge de l'assemblage est pilotée par le test : `t0`.
+        const T0: u64 = 1_000_000;
+        let db = db_test().await;
+        wire_catalog(&db).await;
+        let alice = compte(&db, "alice", false).await;
+        put_active_toolset(&db, &toolset("G_ping", "1.0.0", None), None).await;
+        put_active_toolset(&db, &toolset_watch_echeance(), None).await;
+        inserer_contexte(&db, alice.user_id, "moncontexte", &["G_ping", "G_watch_ech"], &[]).await;
+        put_agent(&db, &alice, &agent_deleguant("dev", &["reviewer"])).await;
+        put_agent(
+            &db,
+            &alice,
+            &sous_agent_avec_schema("reviewer", json!({"type": "object"})),
+        )
+        .await;
+        let horloge = Arc::new(ManualClock::new(Timestamp::from_millis(T0)));
+        let mut deps = deps_avec_horloge(db.clone(), Arc::new(ScriptedProvider::new(Vec::new())), &horloge);
+        deps.delegation = Some(table_pilotes().await);
+        let session = SessionId::new("s-w2-echeance").expect("identifiant de session de test");
+        inserer_session(&deps, &alice, &session, "moncontexte", SessionKind::Work).await;
+        let assembled = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("la session s'assemble");
+
+        let clock = SystemClock::new();
+        let redactor = Redactor::default();
+        let env = RunEnv::new("dev", &redactor, &clock);
+        let rendu = Scratchpad::new(assembled.engine())
+            .run(
+                "G_watch_ech::poser(\"t\", 120); G_watch_ech::echeance(\"t\")",
+                &CancelHandle::new(),
+                &env,
+            )
+            .await;
+        assert!(
+            matches!(rendu.status(), RunStatus::Ok),
+            "l'échéance est posée et relue : {:?}",
+            rendu.status()
+        );
+        assert_eq!(
+            rendu.text().trim(),
+            (T0 + 120_000).to_string(),
+            "le minuteur est dû à `t0` + 120 s : {}",
+            rendu.text()
+        );
+    }
+
+    /// Scenario « un tour automatique monte watch » (lot 9, run W2, 2026-12-09) : en origine
+    /// automatique, le module `watch` est monté avec les **mêmes réglages** que pour un tour
+    /// humain — `launch_on` existe (réglage de la table) et les bornes de la table s'appliquent.
+    #[cfg(feature = "workflow")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn un_tour_automatique_monte_watch() {
+        let db = db_test().await;
+        wire_catalog(&db).await;
+        let alice = compte(&db, "alice", false).await;
+        put_active_toolset(&db, &toolset("G_ping", "1.0.0", None), None).await;
+        put_active_toolset(&db, &toolset_watch(), None).await;
+        inserer_contexte(&db, alice.user_id, "moncontexte", &["G_ping", "G_watch"], &[]).await;
+        put_agent(&db, &alice, &agent_deleguant("dev", &["reviewer"])).await;
+        put_agent(
+            &db,
+            &alice,
+            &sous_agent_avec_schema("reviewer", json!({"type": "object"})),
+        )
+        .await;
+        // Table autorisant les tours et bornée à un seul watcher : ce sont les réglages de la
+        // table que le module `watch` du tour automatique doit porter.
+        let table = Arc::new(
+            DelegationSessions::new(DelegationLimits::default(), table_step().await)
+                .expect("la table de test se construit")
+                .with_watch(
+                    ::lymaille::WatchSettings::default()
+                        .allow_turn_launch(true)
+                        .max_watchers(1),
+                ),
+        );
+        let mut deps = deps_with(
+            db.clone(),
+            Arc::new(ScriptedProvider::new(Vec::new())),
+            SpyFactory::new(),
+        );
+        deps.delegation = Some(table);
+        let session = SessionId::new("s-w2-auto").expect("identifiant de session de test");
+        inserer_session(&deps, &alice, &session, "moncontexte", SessionKind::Work).await;
+        let assembled = assemble_auto_session(&deps, &alice, SessionKind::Work, "dev", &session, None)
+            .await
+            .expect("le tour automatique s'assemble");
+
+        let clock = SystemClock::new();
+        let redactor = Redactor::default();
+        let env = RunEnv::new("dev", &redactor, &clock);
+        let pad = Scratchpad::new(assembled.engine());
+        let lance = pad
+            .run("G_watch::lancer(\"tour auto\")", &CancelHandle::new(), &env)
+            .await;
+        assert!(
+            matches!(lance.status(), RunStatus::Ok),
+            "en tour automatique, `launch_on` existe avec les réglages de la table : {:?}",
+            lance.status()
+        );
+        let second = pad
+            .run("G_watch::arm(\"second\")", &CancelHandle::new(), &env)
+            .await;
+        assert!(
+            !matches!(second.status(), RunStatus::Ok),
+            "la borne `max_watchers` de la table s'applique au tour automatique : {:?}",
+            second.status()
+        );
+        let arme = assembled
+            .delegation
+            .as_ref()
+            .expect("le pilote est construit")
+            .driver
+            .is_armed();
+        assert!(
+            arme,
+            "le watcher de tour est armé en tour automatique, comme pour un tour humain"
         );
     }
 
