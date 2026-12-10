@@ -70,6 +70,8 @@ use super::assemble::AssembleDeps;
 #[cfg(feature = "workflow")]
 use super::assemble::AssembledSession;
 use super::assemble::assemble_session;
+#[cfg(feature = "workflow")]
+use super::event::SessionEventKind;
 use super::hub::EventHub;
 use super::hub::RelayCommand;
 use super::hub::Subscription;
@@ -199,6 +201,27 @@ struct Inner {
     deps: ManagerDeps,
     identity: Identity,
     turns: Mutex<Table>,
+    /// Sérialisation de [`SessionManager::tick_once`] (`Must` (c) de ./manager.sdd, amendement du
+    /// 2026-12-07) : une session épinglée n'est jamais avancée deux fois en parallèle.
+    #[cfg(feature = "workflow")]
+    advance_lock: tokio::sync::Mutex<()>,
+    /// L'anse de la tâche d'avance unique par processus (`Must` (c) de ./manager.sdd) : interrompue
+    /// quand le dernier clone du gestionnaire tombe ([`Drop`] ci-dessous) ; `None` sans table des
+    /// pilotes ni runtime courant.
+    #[cfg(feature = "workflow")]
+    advance_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+}
+
+/// Le dernier clone du gestionnaire tombe : la tâche d'avance est interrompue (`Must` (c) de
+/// ./manager.sdd, amendement du 2026-12-07). La tâche s'arrête aussi d'elle-même quand son `Weak`
+/// ne se promeut plus — les deux voies convergent vers la même fin.
+#[cfg(feature = "workflow")]
+impl Drop for Inner {
+    fn drop(&mut self) {
+        if let Some(handle) = lock(&self.advance_task).take() {
+            handle.abort();
+        }
+    }
 }
 
 /// Mémoire des sessions ouvertes de ce processus : entrées par session (annulation, dernier
@@ -294,6 +317,10 @@ impl SessionManager {
             deps,
             identity,
             turns: Mutex::new(Table::default()),
+            #[cfg(feature = "workflow")]
+            advance_lock: tokio::sync::Mutex::new(()),
+            #[cfg(feature = "workflow")]
+            advance_task: Mutex::new(None),
         });
         // `Weak` : le hub tient le gestionnaire par sa couture de commandes, le gestionnaire
         // tient le hub par ses deps — un `Arc` ici serait un cycle.
@@ -303,6 +330,10 @@ impl SessionManager {
                 apply_relay_command(&inner, command);
             }
         }));
+        // Amendement du 2026-12-07 (`Must` (c)) : la tâche d'avance unique par processus — sans
+        // table des pilotes ni runtime courant, aucune tâche n'est lancée.
+        #[cfg(feature = "workflow")]
+        spawn_advance(&inner);
         Self { inner }
     }
 
@@ -650,14 +681,59 @@ impl SessionManager {
 
     /// La session `id` est-elle épinglée dans la table des pilotes ? (`Must` (a) de
     /// ./manager.sdd, amendement du 2026-12-07) — sans table de délégation, jamais.
-    // Allow provisoire : lus par les tests de ce fichier (Scenarios `Must` (a) et (b)) ; la
-    // boucle d'avance (run H-b, case H3) les complètera ; l'allow disparaît avec eux.
-    // ./manager.sdd.
+    // Allow conservé : la boucle d'avance (case H3) passe par la table (`pinned()`), pas par
+    // cette méthode ; dans un build bibliothèque (sans tests), aucun consommateur de production —
+    // l'indicateur `armed` de ../http/routes.sdd (case H7) le complètera. ./manager.sdd.
     #[cfg(feature = "workflow")]
     #[allow(dead_code)]
     #[must_use]
     pub(crate) fn is_pinned(&self, id: &SessionId) -> bool {
         is_pinned_here(&self.inner, id)
+    }
+
+    /// Une avance de la délégation (`Must` (c) de ./manager.sdd, amendement du 2026-12-07) :
+    /// (1) `maintenant` de l'horloge du gestionnaire ; (2) `expire` — les épinglages atteints de
+    /// `max_pin_duration` sont désépinglés, leur pilote reste jusqu'au déchargement ; (3) chaque
+    /// session épinglée est avancée (`DelegationDriver::tick`) — une erreur de `tick` laisse une
+    /// trace `warn` à message fixe et passe à la session suivante ; chaque watcher désarmé du
+    /// rapport est publié (`WatcherDisarmed`) ; un pilote qui n'est plus armé est désépinglé.
+    /// Sérialisée par le verrou async du gestionnaire : une session épinglée n'est jamais avancée
+    /// deux fois en parallèle. Sans table des pilotes, inert.
+    ///
+    /// Case H3 : un `auto_turn` du rapport est **consommé et ignoré** — `send_auto` arrive à la
+    /// case suivante (Tasks de ./manager.sdd) ; le nombre de tours automatiques **démarrés** est
+    /// donc toujours 0 à cette case.
+    #[cfg(feature = "workflow")]
+    pub(crate) async fn tick_once(&self) -> usize {
+        let _garde = self.inner.advance_lock.lock().await;
+        let Some(table) = self.inner.deps.assemble.delegation.as_ref() else {
+            return 0;
+        };
+        let maintenant = self.inner.deps.assemble.clock.now();
+        // (2) Les épinglages expirés sont désépinglés ; leur pilote reste jusqu'au déchargement.
+        let _expires = table.expire(maintenant);
+        // (3) Les sessions épinglées sont avancées, une par une.
+        for (id, entree) in table.pinned() {
+            let rapport = match entree
+                .driver
+                .tick(maintenant, self.inner.deps.gate.is_active(&id))
+            {
+                Ok(rapport) => rapport,
+                Err(erreur) => {
+                    tracing::warn!(error = %erreur, "lymaille manager: delegation tick failed, session skipped");
+                    continue;
+                }
+            };
+            for watcher in &rapport.disarmed {
+                publier_watcher_desarme(&self.inner, &id, watcher);
+            }
+            // Case H3 : `send_auto` n'existe pas encore — `auto_turn` est consommé et ignoré.
+            let _ = rapport.auto_turn;
+            if !entree.driver.is_armed() {
+                table.unpin(&id);
+            }
+        }
+        0
     }
 
     // ── Aides internes ──────────────────────────────────────────────────────
@@ -1036,6 +1112,9 @@ fn apply_relay_command(inner: &Inner, command: RelayCommand) {
     if is_close {
         inner.deps.assemble.hub.close(&id);
         lock(&inner.turns).close(&id);
+        // Amendement du 2026-12-07 (`Must` (b)) : la fermeture reçue du relais oublie le pilote
+        // comme `close` local — épinglage compris.
+        forget_pilot(inner, &id);
     }
 }
 
@@ -1074,6 +1153,50 @@ fn forget_pilot(inner: &Inner, id: &SessionId) {
 /// `touch` — ne sont pas gateées par la feature).
 #[cfg(not(feature = "workflow"))]
 fn forget_pilot(_inner: &Inner, _id: &SessionId) {}
+
+/// Lance la tâche d'avance unique par processus (`Must` (c) de ./manager.sdd, amendement du
+/// 2026-12-07) : elle tient un `Weak` du gestionnaire, appelle `tick_once` toutes les
+/// `tick_interval` (rattrapage `Skip`) et s'arrête quand le `Weak` ne se promeut plus. Son
+/// `JoinHandle` est interrompu quand le dernier clone du gestionnaire tombe ([`Drop`] de `Inner`).
+/// Sans table des pilotes ou sans runtime `tokio` courant, aucune tâche n'est lancée (les tests
+/// pilotent `tick_once` à la main).
+#[cfg(feature = "workflow")]
+fn spawn_advance(inner: &Arc<Inner>) {
+    let Some(table) = inner.deps.assemble.delegation.as_ref() else {
+        return;
+    };
+    if tokio::runtime::Handle::try_current().is_err() {
+        tracing::debug!("lymaille manager: no tokio runtime, the advance task is not launched");
+        return;
+    }
+    let tick_interval = table.limits().tick_interval;
+    let weak = Arc::downgrade(inner);
+    let handle = tokio::spawn(async move {
+        let mut interval = tokio::time::interval(tick_interval);
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            interval.tick().await;
+            let Some(inner) = weak.upgrade() else {
+                break;
+            };
+            let _demarres = SessionManager { inner }.tick_once().await;
+        }
+        tracing::debug!("lymaille manager: advance task stopped");
+    });
+    *lock(&inner.advance_task) = Some(handle);
+}
+
+/// Publie `WatcherDisarmed` pour un watcher désarmé (`Must` (c) de ./manager.sdd) : un refus du
+/// hub laisse une trace `warn` à message fixe, sans contenu, et n'arrête pas l'avance.
+#[cfg(feature = "workflow")]
+fn publier_watcher_desarme(inner: &Inner, id: &SessionId, watcher: &str) {
+    let kind = SessionEventKind::WatcherDisarmed {
+        watcher: watcher.to_owned(),
+    };
+    if let Err(erreur) = inner.deps.assemble.hub.publish_delegation(id, kind) {
+        tracing::warn!(error = %erreur, "lymaille manager: watcher disarmed event refused");
+    }
+}
 
 /// La session `id` est-elle épinglée dans la table des pilotes ? (`Must` (a) de ./manager.sdd,
 /// amendement du 2026-12-07) — sans table des pilotes, jamais.
@@ -1165,6 +1288,10 @@ mod tests {
     use ::lymaille::ToolCall;
     #[cfg(feature = "workflow")]
     use ::lymaille::Toolset;
+    #[cfg(feature = "workflow")]
+    use ::lymaille::Watcher;
+    #[cfg(feature = "workflow")]
+    use ::lymaille::WatcherAction;
 
     use sea_orm::ConnectionTrait as _;
     use sea_orm::DatabaseConnection;
@@ -1208,6 +1335,8 @@ mod tests {
     use super::ManagerDeps;
     use super::SESSIONS_TABLE;
     use super::SessionManager;
+    #[cfg(feature = "workflow")]
+    use super::lock;
     use crate::lymaille::host::HostError;
     use crate::lymaille::host::LymailleHost;
     use crate::lymaille::host::SharedHost;
@@ -3961,6 +4090,407 @@ mod tests {
         assert!(
             refuse.to_string().contains("MRD-LYMAILLE-010"),
             "send rend le meme NotFound qu'une session absente : {refuse}"
+        );
+    }
+
+    // ── Lot 9, run H-b (./manager.sdd, `Must` (b) relais et `Must` (c)) ──
+
+    /// Scenario « une fermeture reçue du relais oublie le pilote » (`Must` (b) de
+    /// ./manager.sdd, amendement du 2026-12-07) : une session épinglée, une commande `Close`
+    /// injectée par le relais — le pilote quitte la table, épinglage compris, comme par `close`
+    /// local.
+    #[cfg(feature = "workflow")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn une_fermeture_recue_du_relais_oublie_le_pilote() {
+        let db = test_db().await;
+        setup_work_delegation(&db).await;
+        let table = table_pilotes_avec(db.clone(), DelegationLimits::default());
+        let gate = TurnGate::new();
+        let provider = Arc::new(ScriptedProvider::new(vec![
+            Ok(pad_call("G_watch::minuter(\"t-hb-relais\", 3600)")),
+            Ok(final_text("arme")),
+        ]));
+        let mut deps = deps_delegation(
+            db.clone(),
+            Arc::new(ScriptFactory(Arc::clone(&provider))),
+            Arc::new(SystemClock::new()),
+            gate.clone(),
+            Some(Arc::clone(&table)),
+            Limits::default(),
+        );
+        let (entree, recu) = mpsc::channel::<RelayMessage>(64);
+        let canal = Arc::new(CanalDeTest {
+            entree: std::sync::Mutex::new(Some(recu)),
+        });
+        deps.assemble.hub = Arc::new(EventHub::new(None, 256).with_relay(canal));
+        let manager = SessionManager::new(deps);
+        let handle = manager.open("alice", "c1", None).await.expect("ouverture");
+        let mut sub = manager.subscribe("alice", &handle.id).await.expect("abonnement");
+        manager
+            .send("alice", &handle.id, "arme".to_owned(), None)
+            .await
+            .expect("le tour est lance");
+        drain(&mut sub).await;
+        attendre_tour_fin(&gate, &handle.id).await;
+        assert!(manager.is_pinned(&handle.id), "la session est epinglee");
+        entree
+            .send(RelayMessage {
+                origin: "autre-replique".to_owned(),
+                session: handle.id.as_str().to_owned(),
+                body: RelayBody::Close,
+            })
+            .await
+            .expect("la commande est injectee par le relais");
+        // La tâche de lecture du relais applique la commande : le pilote quitte la table (attente
+        // bornée — la fermeture est asynchrone côté relais).
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while table.get(&handle.id).is_some() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "la fermeture recue du relais n'a jamais oublie le pilote"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(
+            !manager.is_pinned(&handle.id),
+            "la fermeture recue du relais desepingle, epinglage compris"
+        );
+    }
+
+    /// Scenario « la tâche d'avance s'arrête avec le dernier clone » (`Must` (c) de
+    /// ./manager.sdd, amendement du 2026-12-07) : un gestionnaire avec délégation sous un runtime
+    /// à horloge en pause, et un clone ; les deux lâchés, le temps avance de `tick_interval` — le
+    /// `JoinHandle` de la tâche est fini. L'anse est reprise de la mémoire pour être observée :
+    /// l'interruption par [`Drop`] et l'arrêt propre du `Weak` convergent vers la même fin.
+    #[cfg(feature = "workflow")]
+    #[tokio::test(start_paused = true)]
+    async fn la_tache_d_avance_s_arrete_avec_le_dernier_clone() {
+        // L'horloge est reprise le temps d'ouvrir la base : une horloge en pause auto-avance
+        // vers l'échéance du pool de connexion, qui expirerait (`PoolTimedOut`).
+        tokio::time::resume();
+        let db = test_db().await;
+        tokio::time::pause();
+        let table = table_pilotes_avec(db.clone(), DelegationLimits::default());
+        let cadence = table.limits().tick_interval;
+        let provider = Arc::new(ScriptedProvider::new(Vec::new()));
+        let deps = deps_delegation(
+            db,
+            Arc::new(ScriptFactory(provider)),
+            Arc::new(SystemClock::new()),
+            TurnGate::new(),
+            Some(Arc::clone(&table)),
+            Limits::default(),
+        );
+        let manager = SessionManager::new(deps);
+        let clone = manager.clone();
+        let handle = lock(&manager.inner.advance_task)
+            .take()
+            .expect("la tache d'avance est lancee sous un runtime courant");
+        assert!(
+            !handle.is_finished(),
+            "la tache d'avance vit tant qu'un clone du gestionnaire vit"
+        );
+        drop(manager);
+        drop(clone);
+        // Le temps avance par pas de `tick_interval` : selon que la tâche ait eu sa première
+        // poll avant ou après l'avance (l'intervalle est créé à sa première poll), son tick
+        // suivant chute dans un pas ; le `Weak` ne se promeut plus, et la tâche s'arrête.
+        // Boucle bornée — aucun `sleep` réel.
+        let mut pas = 0;
+        while !handle.is_finished() && pas < 4 {
+            tokio::time::advance(cadence).await;
+            let mut tours = 0;
+            while !handle.is_finished() && tours < 100 {
+                tokio::task::yield_now().await;
+                tours += 1;
+            }
+            pas += 1;
+        }
+        assert!(
+            handle.is_finished(),
+            "la tache d'avance s'arrete avec le dernier clone du gestionnaire"
+        );
+    }
+
+    /// Scenario « sans délégation, aucune tâche d'avance n'est lancée » (seconde branche du
+    /// Scenario « la tâche d'avance s'arrête avec le dernier clone » de ./manager.sdd,
+    /// `Must` (c)) : `delegation: None`, runtime courant ayant — aucune tâche n'est jamais
+    /// lancée.
+    #[cfg(feature = "workflow")]
+    #[tokio::test]
+    async fn sans_dlegation_aucune_tache_d_avance_n_est_lancee() {
+        let db = test_db().await;
+        let provider = Arc::new(ScriptedProvider::new(Vec::new()));
+        let deps = deps_delegation(
+            db,
+            Arc::new(ScriptFactory(provider)),
+            Arc::new(SystemClock::new()),
+            TurnGate::new(),
+            None,
+            Limits::default(),
+        );
+        let manager = SessionManager::new(deps);
+        assert!(
+            lock(&manager.inner.advance_task).is_none(),
+            "sans table des pilotes, aucune tache d'avance n'est lancee"
+        );
+    }
+
+    /// Scenario « sans runtime courant, aucune tâche d'avance n'est lancée » (seconde branche du
+    /// Scenario « la tâche d'avance s'arrête avec le dernier clone » de ./manager.sdd,
+    /// `Must` (c)) : le gestionnaire est construit hors de tout runtime `tokio` courant — aucune
+    /// tâche n'est jamais lancée (les tests pilotent `tick_once` à la main).
+    #[cfg(feature = "workflow")]
+    #[test]
+    fn sans_runtime_courant_aucune_tache_d_avance_n_est_lancee() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("le runtime de test se construit");
+        let db = runtime.block_on(test_db());
+        let table = table_pilotes_avec(db.clone(), DelegationLimits::default());
+        let provider = Arc::new(ScriptedProvider::new(Vec::new()));
+        let deps = deps_delegation(
+            db,
+            Arc::new(ScriptFactory(provider)),
+            Arc::new(SystemClock::new()),
+            TurnGate::new(),
+            Some(Arc::clone(&table)),
+            Limits::default(),
+        );
+        // Construit hors de tout contexte de runtime : `try_current` échoue, aucune tâche.
+        let manager = SessionManager::new(deps);
+        assert!(
+            lock(&manager.inner.advance_task).is_none(),
+            "sans runtime courant, aucune tache d'avance n'est lancee"
+        );
+    }
+
+    /// Scenario « `tick_once` n'avance que les pilotes épinglés » (`Must` (c) de ./manager.sdd,
+    /// amendement du 2026-12-07) : deux sessions portant chacune un minuteur échu, dont une seule
+    /// épinglée — `tick_once` tire le minuteur du pilote épinglé ; l'autre reste armé. `tick_once`
+    /// est piloté à la main ; la cadence d'avance est repoussée loin pour que la tâche de fond
+    /// n'intervienne jamais (la borne `tick_interval <= auto_turn_min_interval` de `validate`
+    /// l'impose).
+    #[cfg(feature = "workflow")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn tick_once_n_avance_que_les_pilotes_epingles() {
+        let db = test_db().await;
+        setup_work_delegation(&db).await;
+        let horloge = Arc::new(ManualClock::new(Timestamp::from_millis(1_000_000)));
+        let table = table_pilotes_avec(
+            db.clone(),
+            DelegationLimits {
+                max_pinned_sessions: 1,
+                auto_turn_min_interval: Duration::from_secs(3_600),
+                tick_interval: Duration::from_secs(3_600),
+                ..DelegationLimits::default()
+            },
+        );
+        let gate = TurnGate::new();
+        let provider = Arc::new(ScriptedProvider::new(vec![
+            Ok(pad_call("G_watch::minuter(\"t-hb-d1\", 60)")),
+            Ok(final_text("arme")),
+            Ok(pad_call("G_watch::minuter(\"t-hb-d2\", 60)")),
+            Ok(final_text("arme aussi")),
+        ]));
+        let limites = Limits {
+            idle_ttl: Duration::from_secs(60),
+            ..Limits::default()
+        };
+        let brute = Arc::clone(&horloge);
+        let clock: Arc<dyn Clock> = brute;
+        let deps = deps_delegation(
+            db.clone(),
+            Arc::new(ScriptFactory(Arc::clone(&provider))),
+            clock,
+            gate.clone(),
+            Some(Arc::clone(&table)),
+            limites,
+        );
+        let manager = SessionManager::new(deps);
+        let s1 = manager.open("alice", "c1", None).await.expect("session 1");
+        let mut sub1 = manager.subscribe("alice", &s1.id).await.expect("abonnement 1");
+        manager
+            .send("alice", &s1.id, "arme".to_owned(), None)
+            .await
+            .expect("tour de s1");
+        drain(&mut sub1).await;
+        attendre_tour_fin(&gate, &s1.id).await;
+        assert!(manager.is_pinned(&s1.id), "s1 est epinglee");
+        let s2 = manager.open("alice", "c1", None).await.expect("session 2");
+        let mut sub2 = manager.subscribe("alice", &s2.id).await.expect("abonnement 2");
+        manager
+            .send("alice", &s2.id, "arme".to_owned(), None)
+            .await
+            .expect("tour de s2");
+        drain(&mut sub2).await;
+        attendre_tour_fin(&gate, &s2.id).await;
+        assert!(
+            !manager.is_pinned(&s2.id),
+            "le plafond refuse s2 : elle n'est pas epinglee"
+        );
+        // Les deux minuteurs sont échus (120 s écoulées) ; seul le pilote épinglé est avancé.
+        horloge.advance(Duration::from_secs(120));
+        let demarres = manager.tick_once().await;
+        assert_eq!(demarres, 0, "aucun tour automatique ne demarre a cette case");
+        let pilote1 = table.get(&s1.id).expect("le pilote de s1 est dans la table");
+        assert!(
+            pilote1.driver.timers().to_values().is_empty(),
+            "le minuteur du pilote epingle est tire"
+        );
+        let pilote2 = table.get(&s2.id).expect("le pilote de s2 est dans la table");
+        assert!(
+            !pilote2.driver.timers().to_values().is_empty(),
+            "le pilote non epingle n'a pas vu de tick, son minuteur reste armé"
+        );
+    }
+
+    /// Scenario « une expiration désépingle sans décharger » (`Must` (c) de ./manager.sdd,
+    /// amendement du 2026-12-07) : une session épinglée à `t0`, l'horloge à `t0 + 4 h` —
+    /// `tick_once` la désépingle ; le pilote reste dans la table jusqu'au prochain déchargement.
+    #[cfg(feature = "workflow")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn une_expiration_desepingle_sans_decharger() {
+        let db = test_db().await;
+        setup_work_delegation(&db).await;
+        let horloge = Arc::new(ManualClock::new(Timestamp::from_millis(1_000_000)));
+        let table = table_pilotes_avec(
+            db.clone(),
+            DelegationLimits {
+                auto_turn_min_interval: Duration::from_secs(3_600),
+                tick_interval: Duration::from_secs(3_600),
+                ..DelegationLimits::default()
+            },
+        );
+        let gate = TurnGate::new();
+        let provider = Arc::new(ScriptedProvider::new(vec![
+            Ok(pad_call("G_watch::minuter(\"t-hb-e\", 3600)")),
+            Ok(final_text("arme")),
+        ]));
+        let brute = Arc::clone(&horloge);
+        let clock: Arc<dyn Clock> = brute;
+        let deps = deps_delegation(
+            db.clone(),
+            Arc::new(ScriptFactory(Arc::clone(&provider))),
+            clock,
+            gate.clone(),
+            Some(Arc::clone(&table)),
+            Limits::default(),
+        );
+        let manager = SessionManager::new(deps);
+        let handle = manager.open("alice", "c1", None).await.expect("ouverture");
+        let mut sub = manager.subscribe("alice", &handle.id).await.expect("abonnement");
+        manager
+            .send("alice", &handle.id, "arme".to_owned(), None)
+            .await
+            .expect("le tour est lance");
+        drain(&mut sub).await;
+        attendre_tour_fin(&gate, &handle.id).await;
+        assert!(manager.is_pinned(&handle.id), "la session est epinglee a t0");
+        // 4 h écoulées : l'épinglage atteint `max_pin_duration` (4 h par défaut).
+        horloge.advance(Duration::from_secs(14_400));
+        let demarres = manager.tick_once().await;
+        assert_eq!(demarres, 0, "aucun tour automatique ne demarre a cette case");
+        assert!(
+            !manager.is_pinned(&handle.id),
+            "l'expiration desepingle la session"
+        );
+        assert!(
+            table.get(&handle.id).is_some(),
+            "le pilote reste dans la table jusqu'au prochain dechargement"
+        );
+    }
+
+    /// Scenario « un watcher désarmé est publié » (`Must` (c) de ./manager.sdd, amendement du
+    /// 2026-12-07) : un watcher `LaunchTurn` dont le plafond horaire est atteint (plafond abaissé
+    /// à 1 tour par heure) et un abonné — `tick_once` publie `WatcherDisarmed { watcher }`, le
+    /// watcher quitte le pilote, et aucun tour ne démarre (`auto_turn` est consommé et ignoré à
+    /// cette case : les deux requêtes du fournisseur sont celles du seul tour humain).
+    #[cfg(feature = "workflow")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn un_watcher_desarme_est_publie() {
+        let db = test_db().await;
+        setup_work_delegation(&db).await;
+        let horloge = Arc::new(ManualClock::new(Timestamp::from_millis(1_000_000)));
+        let table = table_pilotes_avec(
+            db.clone(),
+            DelegationLimits {
+                auto_turns_per_hour: 1,
+                auto_turn_min_interval: Duration::from_secs(3_600),
+                tick_interval: Duration::from_secs(3_600),
+                ..DelegationLimits::default()
+            },
+        );
+        let gate = TurnGate::new();
+        let provider = Arc::new(ScriptedProvider::new(vec![
+            Ok(pad_call("G_watch::minuter(\"t-hb-f\", 3600)")),
+            Ok(final_text("arme")),
+        ]));
+        let brute = Arc::clone(&horloge);
+        let clock: Arc<dyn Clock> = brute;
+        let deps = deps_delegation(
+            db.clone(),
+            Arc::new(ScriptFactory(Arc::clone(&provider))),
+            clock,
+            gate.clone(),
+            Some(Arc::clone(&table)),
+            Limits::default(),
+        );
+        let manager = SessionManager::new(deps);
+        let handle = manager.open("alice", "c1", None).await.expect("ouverture");
+        let mut sub = manager.subscribe("alice", &handle.id).await.expect("abonnement");
+        manager
+            .send("alice", &handle.id, "arme".to_owned(), None)
+            .await
+            .expect("le tour est lance");
+        drain(&mut sub).await;
+        attendre_tour_fin(&gate, &handle.id).await;
+        assert!(manager.is_pinned(&handle.id), "la session est epinglee");
+        let pilote = table.get(&handle.id).expect("le pilote est dans la table");
+        // Le watcher s'arme sur le concentrateur de session ; la première avance le déclenche
+        // (la garde enregistre un démarrage), la seconde — plafond atteint — le désarme.
+        let watcher = Watcher::new(
+            "w-hb",
+            "mcp",
+            "true",
+            WatcherAction::LaunchTurn("relance".to_owned()),
+        )
+        .expect("le watcher de test se construit");
+        pilote.driver.watchers().add(watcher).expect("le watcher s'arme");
+        pilote
+            .driver
+            .hub()
+            .notify("mcp", "x", json!({}), horloge.now())
+            .expect("la premiere notification est recue par le concentrateur");
+        let premier = manager.tick_once().await;
+        assert_eq!(premier, 0, "a cette case, aucun tour automatique ne demarre");
+        pilote
+            .driver
+            .hub()
+            .notify("mcp", "x", json!({}), horloge.now())
+            .expect("la seconde notification est recue par le concentrateur");
+        let second = manager.tick_once().await;
+        assert_eq!(second, 0, "a cette case, aucun tour automatique ne demarre");
+        let evenement = tokio::time::timeout(Duration::from_secs(5), sub.recv())
+            .await
+            .expect("un evenement arrive avant 5 s")
+            .expect("le canal est ouvert");
+        match &evenement.kind {
+            SessionEventKind::WatcherDisarmed { watcher } => assert_eq!(
+                watcher, "w-hb",
+                "l'abonné reçoit le watcher désarmé : {evenement:?}"
+            ),
+            autre => panic!("WatcherDisarmed attendu en receipt : {autre:?}"),
+        }
+        assert!(
+            pilote.driver.watchers().watchers().is_empty(),
+            "le watcher désarmé est retiré du pilote"
+        );
+        assert_eq!(
+            provider.requests().len(),
+            2,
+            "seul le tour humain a appelé le fournisseur : aucun tour ne démarre"
         );
     }
 }

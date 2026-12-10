@@ -228,10 +228,9 @@ impl DelegationSessions {
     /// Les sessions dont l'épinglage a atteint `max_pin_duration`, **déjà désépinglées** (leur
     /// pilote reste dans la table : le gestionnaire décide du déchargement). La comparaison
     /// `now − épinglée_à` se fait en arithmétique saturée : une horloge qui recule n'expire
-    /// rien (`Must`).
-    // Allow provisoire : consommateur `tick_once` de ./../interactive/manager.sdd (run H-b,
-    // case H3) ; les tests de ce fichier les lisent ; l'allow disparaît avec eux. ./sessions.sdd.
-    #[allow(dead_code)]
+    /// rien (`Must`). Consommée par `tick_once` de ./../interactive/manager.sdd (case H3) — ce
+    /// module n'est gatinguée que sous `workflow` + `lymaille`, le profil qui la consomme.
+    /// ./sessions.sdd.
     #[must_use]
     pub(crate) fn expire(&self, now: Timestamp) -> Vec<SessionId> {
         let Some(mut etat) = lock(&self.inner) else {
@@ -253,10 +252,9 @@ impl DelegationSessions {
     }
 
     /// Les sessions épinglées et leur entrée, en **ordre croissant de l'identifiant**
-    /// (`./sessions.sdd`).
-    // Allow provisoire : consommateur `tick_once` de ./../interactive/manager.sdd (run H-b,
-    // case H3) ; les tests de ce fichier les lisent ; l'allow disparaît avec eux. ./sessions.sdd.
-    #[allow(dead_code)]
+    /// (`./sessions.sdd`). Consommée par `tick_once` de ./../interactive/manager.sdd (case H3) —
+    /// ce module n'est gatinguée que sous `workflow` + `lymaille`, le profil qui la consomme.
+    /// ./sessions.sdd.
     #[must_use]
     pub(crate) fn pinned(&self) -> Vec<(SessionId, Arc<SessionDelegation>)> {
         let Some(etat) = lock(&self.inner) else {
