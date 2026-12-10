@@ -1,0 +1,1365 @@
+//! Les 8 `Scenario` de `./routes.sdd` exercés par `tower::ServiceExt::oneshot` sur le même
+//! montage que ./mod.rs (routeur + `Extension(manager)` + `DefaultBodyLimit`), SQLite
+//! mémoire, provider scripté.
+
+use super::activate_toolset_route;
+use super::cancel_conversation;
+use super::close_conversation;
+use super::create_conversation;
+use super::discard_draft_route;
+use super::forward_token;
+use super::history;
+use super::history_events;
+use super::list_conversations;
+use super::render_history;
+use super::resume_conversation;
+use super::send_message;
+use super::to_rest;
+use crate::auth::AuthPrincipal;
+use crate::auth::PrincipalSource;
+use crate::lymaille::error::LymailleError;
+use crate::lymaille::http::sse;
+use crate::lymaille::interactive::manager::SessionManager;
+
+use crate::auth::MiryadAuthState;
+use crate::auth::MockOidcClient;
+use crate::auth::OidcIdentity;
+use crate::lymaille::http::routes::fix;
+use ::lymaille::SessionId;
+use axum::Router;
+use axum::body::Body;
+use axum::extract::DefaultBodyLimit;
+use axum::http::{Request, StatusCode};
+use axum::response::IntoResponse as _;
+use axum::routing::delete;
+use axum::routing::get;
+use axum::routing::post;
+use fix::*;
+use sea_orm::DatabaseConnection;
+use serde_json::json;
+use std::sync::Arc;
+use tower::ServiceExt;
+
+/// Le montage complet des handlers — miroir de `conversations_router` (l'agrégation exacte
+/// est sous contrat de ./mod.rs, testée là-bas).
+fn app(manager: SessionManager, db: DatabaseConnection) -> Router {
+    app_on(manager, test_state(db))
+}
+
+/// Le même montage sur un état d'authentification fourni (le `MockOidcClient` de
+/// `test_state` est configurable par appelant : branche Bearer des scénarios).
+fn app_on(manager: SessionManager, state: MiryadAuthState) -> Router {
+    Router::new()
+        .nest(
+            "/api/v1/lymaille",
+            Router::new()
+                .route(
+                    "/conversations",
+                    post(create_conversation).get(list_conversations),
+                )
+                .route("/conversations/{id}/messages", post(send_message))
+                .route("/conversations/{id}/events", get(sse::events))
+                .route("/conversations/{id}/history", get(history))
+                .route("/conversations/{id}/cancel", post(cancel_conversation))
+                .route("/conversations/{id}/resume", post(resume_conversation))
+                .route("/conversations/{id}", delete(close_conversation))
+                .route("/toolsets/{name}/activate", post(activate_toolset_route))
+                .route("/toolsets/{name}/draft", delete(discard_draft_route)),
+        )
+        .layer(axum::Extension(manager))
+        .layer(DefaultBodyLimit::max(64 * 1024))
+        .with_state(state)
+}
+
+async fn serve_json(app: Router, request: Request<Body>) -> (StatusCode, serde_json::Value) {
+    let response = app.oneshot(request).await.expect("le routeur repond");
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("corps lisible");
+    let value = if bytes.is_empty() {
+        serde_json::Value::Null
+    } else {
+        match serde_json::from_slice(&bytes) {
+            Ok(value) => value,
+            // les rendus d'erreur de `RestError` sont du texte porteur de code, pas du JSON
+            Err(_cause) => serde_json::Value::String(String::from_utf8_lossy(&bytes).into_owned()),
+        }
+    };
+    (status, value)
+}
+
+async fn serve_raw(app: Router, request: Request<Body>) -> (StatusCode, Vec<u8>, Vec<String>) {
+    let response = app.oneshot(request).await.expect("le routeur repond");
+    let status = response.status();
+    let headers = response
+        .headers()
+        .iter()
+        .map(|(name, value)| format!("{name}: {}", value.to_str().unwrap_or("?")))
+        .collect();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("corps lisible");
+    (status, bytes.to_vec(), headers)
+}
+
+/// Réponse streaming (SSE) : statut lu, corps rendu comme flux de fragments UTF-8 — le
+/// corps ne se lit jamais entier (`to_bytes` bouclerait sur un flux vivant).
+async fn serve_stream(
+    app: Router,
+    request: Request<Body>,
+) -> (StatusCode, impl futures::Stream<Item = String> + Unpin) {
+    let response = app.oneshot(request).await.expect("le routeur repond");
+    let status = response.status();
+    (status, body_stream(response))
+}
+
+// ── Scénarios ────────────────────────────────────────────────────────────
+
+/// Scenario « ouvrir puis envoyer rend 202 sans attendre » : provider lent (bloque),
+/// l'ouverture rend la nature portée par le type, l'envoi revient `202` sans attendre la fin.
+#[tokio::test(flavor = "multi_thread")]
+async fn ouvrir_puis_envoyer_rend_202_sans_attendre() {
+    let (db, _hub, hang, manager) = setup_with(hang_factory()).await;
+    let alice = token_for(&db, "alice").await;
+    let (status, body) = serve_json(
+        app(manager.clone(), db.clone()),
+        post_json(
+            "/api/v1/lymaille/conversations",
+            &alice,
+            &json!({ "context": "c1" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "ouverture par contexte : {body}");
+    assert_eq!(body["kind"], json!("work"), "la nature vient du type : {body}");
+    assert_eq!(
+        body["agent_id"],
+        json!("dev"),
+        "l'agent est le defaut du type : {body}"
+    );
+    assert_eq!(body["context"], json!("c1"), "le contexte est rendu : {body}");
+    let id = body["id"].as_str().expect("un id est rendu").to_owned();
+
+    let started = std::time::Instant::now();
+    let (status, _) = serve_json(
+        app(manager.clone(), db.clone()),
+        post_json(
+            &format!("/api/v1/lymaille/conversations/{id}/messages"),
+            &alice,
+            &json!({ "text": "bonjour" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "le tour est lance sans attente");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(2),
+        "le 202 n'a pas attendu le tour : {:?}",
+        started.elapsed()
+    );
+    wait_entered(&hang).await;
+    hang.release.add_permits(8);
+}
+
+/// Scenario « historique puis abonnement, mêmes types » (amendement historique complet, DSD
+/// `DEC-30`) : après un tour terminé, l'historique rend dans l'ordre `user_message` puis
+/// `turn_ended` (types exportés du flux SSE, teneurs passées au `Redactor`) ; l'abonnement au
+/// flux puis un nouveau tour enchaînent sans trou de type. Le `tool_call_summary` du `Then`
+/// est verrouillé au niveau du mapping (`l_historique_rend_les_trois_variantes_dans_l_ordre_persiste`) :
+/// le provider scripté de la fixture n'émet pas d'appel d'outil.
+#[tokio::test(flavor = "multi_thread")]
+async fn historique_puis_abonnement_memes_types() {
+    let (db, _hub, manager) = setup().await;
+    let alice = token_for(&db, "alice").await;
+    let (status, body) = serve_json(
+        app(manager.clone(), db.clone()),
+        post_json(
+            "/api/v1/lymaille/conversations",
+            &alice,
+            &json!({ "context": "c1" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let id = body["id"].as_str().expect("id").to_owned();
+    let session = SessionId::new(id.clone()).expect("id de session valide");
+    let (status, _) = serve_json(
+        app(manager.clone(), db.clone()),
+        post_json(
+            &format!("/api/v1/lymaille/conversations/{id}/messages"),
+            &alice,
+            &json!({ "text": "bonjour MARQUEUR-VISIBLE" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    wait_state(&db, "alice", &session, |etat| etat.contains("reponse de tour")).await;
+
+    let (status, history) = serve_json(
+        app(manager.clone(), db.clone()),
+        get_json(&format!("/api/v1/lymaille/conversations/{id}/history"), &alice),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "l'historique se relit");
+    let events = history["events"].as_array().expect("evenements en tableau");
+    assert!(!events.is_empty(), "l'historique porte la conversation");
+    for event in events {
+        let kind_type = event["kind"]["type"].as_str().expect("kind.type present");
+        assert!(
+            KNOWN_EVENT_TYPES.contains(&kind_type),
+            "le type rendu est celui du flux SSE : {kind_type}"
+        );
+    }
+    let types: Vec<&str> = events
+        .iter()
+        .map(|event| event["kind"]["type"].as_str().expect("kind.type present"))
+        .collect();
+    assert_eq!(
+        types,
+        vec!["user_message", "turn_ended"],
+        "l'historique rend le tour dans l'ordre de l'etat persiste : {events:?}"
+    );
+    assert_eq!(
+        events[0]["kind"]["text"].as_str().expect("texte rendu"),
+        "bonjour MARQUEUR-VISIBLE",
+        "le message utilisateur est rendu, texte passe par le Redactor (aucun secret configure)"
+    );
+    assert_eq!(
+        events[1]["kind"]["response"].as_str().expect("reponse rendue"),
+        "reponse de tour",
+        "la reponse d'assistant est rendue en turn_ended"
+    );
+
+    let (status, mut body) = serve_stream(
+        app(manager.clone(), db.clone()),
+        get_json(&format!("/api/v1/lymaille/conversations/{id}/events"), &alice),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "l'abonnement suit l'historique");
+    serve_json(
+        app(manager.clone(), db.clone()),
+        post_json(
+            &format!("/api/v1/lymaille/conversations/{id}/messages"),
+            &alice,
+            &json!({ "text": "la suite" }),
+        ),
+    )
+    .await;
+    let stream_text = read_until(&mut body, |text| text.contains("event: turn_ended")).await;
+    assert!(
+        stream_text.contains("event: turn_ended"),
+        "le nouveau tour coule : {stream_text}"
+    );
+    let flux_type = extract_type(&stream_text);
+    assert!(
+        KNOWN_EVENT_TYPES.contains(&flux_type.as_str()),
+        "les memes types traversent l'historique et le direct"
+    );
+}
+
+/// Scenario « deux envois concurrents » : un tour actif, le second envoi est `409`.
+#[tokio::test(flavor = "multi_thread")]
+async fn deux_envois_concurrents() {
+    let (db, _hub, hang, manager) = setup_with(hang_factory()).await;
+    let alice = token_for(&db, "alice").await;
+    let (status, body) = serve_json(
+        app(manager.clone(), db.clone()),
+        post_json(
+            "/api/v1/lymaille/conversations",
+            &alice,
+            &json!({ "context": "c1" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let id = body["id"].as_str().expect("id").to_owned();
+    let (status, _) = serve_json(
+        app(manager.clone(), db.clone()),
+        post_json(
+            &format!("/api/v1/lymaille/conversations/{id}/messages"),
+            &alice,
+            &json!({ "text": "premier" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    wait_entered(&hang).await;
+    let (status, _) = serve_json(
+        app(manager.clone(), db.clone()),
+        post_json(
+            &format!("/api/v1/lymaille/conversations/{id}/messages"),
+            &alice,
+            &json!({ "text": "second" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "un tour est deja actif");
+    hang.release.add_permits(8);
+}
+
+/// Scenario « la session d'un autre est introuvable » : `messages`, `cancel`, `resume`,
+/// `DELETE` par `bob` rendent le même `404` qu'un identifiant inconnu.
+#[tokio::test(flavor = "multi_thread")]
+async fn la_session_d_un_autre_est_introuvable() {
+    let (db, _hub, manager) = setup().await;
+    let alice = token_for(&db, "alice").await;
+    let bob = token_for(&db, "bob").await;
+    let (status, body) = serve_json(
+        app(manager.clone(), db.clone()),
+        post_json(
+            "/api/v1/lymaille/conversations",
+            &alice,
+            &json!({ "context": "c1" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "la conversation d'alice est ouverte");
+    let id = body["id"].as_str().expect("id").to_owned();
+
+    // Ancrage des sondes positives : les mêmes routes, par la propriétaire, rendent leurs
+    // statuts réels (jamais le `404` du trou de comportement).
+    let base = format!("/api/v1/lymaille/conversations/{id}");
+    for (suffixe, attendu) in [
+        ("/messages", StatusCode::ACCEPTED),
+        ("/cancel", StatusCode::OK),
+        ("/resume", StatusCode::OK),
+    ] {
+        let (status, _) = serve_json(
+            app(manager.clone(), db.clone()),
+            post_json(&format!("{base}{suffixe}"), &alice, &json!({ "text": "a moi" })),
+        )
+        .await;
+        assert_eq!(status, attendu, "alice chez elle : {suffixe}");
+    }
+    let (status, _, _) = serve_raw(app(manager.clone(), db.clone()), delete_empty(&base, &alice)).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "alice supprime chez elle");
+
+    let routeur = app(manager.clone(), db.clone());
+    let mut refus = Vec::new();
+    for suffixe in ["/messages", "/cancel", "/resume"] {
+        refus.push(
+            serve_raw(
+                routeur.clone(),
+                post_json(&format!("{base}{suffixe}"), &bob, &json!({ "text": "x" })),
+            )
+            .await,
+        );
+    }
+    refus.push(serve_raw(routeur, delete_empty(&base, &bob)).await);
+    refus.push(
+        serve_raw(
+            app(manager, db.clone()),
+            delete_empty("/api/v1/lymaille/conversations/s-inconnu", &bob),
+        )
+        .await,
+    );
+    let statuses: Vec<StatusCode> = refus.iter().map(|(status, _, _)| *status).collect();
+    let bodies: Vec<Vec<u8>> = refus.iter().map(|(_, body, _)| body.clone()).collect();
+    assert!(
+        statuses.iter().all(|status| *status == StatusCode::NOT_FOUND),
+        "les cinq refus sont des 404 : {statuses:?}"
+    );
+    assert!(
+        bodies.windows(2).all(|pair| pair[0] == pair[1]),
+        "les corps sont indiscernables"
+    );
+}
+
+/// Scenario « le corps d'ouverture à l'ancienne est refusé » : `{ "kind": "work",
+/// "agent_id": "a" }` (contrat d'avant R12), comme tout corps sans `context` ou à champ
+/// inconnu, est `422`.
+#[tokio::test(flavor = "multi_thread")]
+async fn le_corps_d_ouverture_a_l_ancienne_est_refuse() {
+    let (db, _hub, manager) = setup().await;
+    let alice = token_for(&db, "alice").await;
+    for corps in [
+        json!({ "kind": "work", "agent_id": "a" }),
+        json!({}),
+        json!({ "context": "c1", "inconnu": true }),
+    ] {
+        let (status, _) = serve_json(
+            app(manager.clone(), db.clone()),
+            post_json("/api/v1/lymaille/conversations", &alice, &corps),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "corps refuse : {corps}");
+    }
+}
+
+/// Scenario « erreur sans fuite » : un envoi dont le texte porte un secret factice et qui
+/// échoue ne rend jamais le secret.
+#[tokio::test(flavor = "multi_thread")]
+async fn erreur_sans_fuite() {
+    let (db, _hub, manager) = setup().await;
+    let alice = token_for(&db, "alice").await;
+    let (status, body) = serve_json(
+        app(manager.clone(), db.clone()),
+        post_json(
+            "/api/v1/lymaille/conversations",
+            &alice,
+            &json!({ "context": "c1" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let id = body["id"].as_str().expect("id").to_owned();
+    let session = SessionId::new(id.clone()).expect("id valide");
+    // Ancrage : la proprietaire envoie chez elle avant la fermeture (le 404 qui suit n'est
+    // pas le statut par defaut du handler).
+    let (status, _) = serve_json(
+        app(manager.clone(), db.clone()),
+        post_json(
+            &format!("/api/v1/lymaille/conversations/{id}/messages"),
+            &alice,
+            &json!({ "text": "premier tour" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "alice envoie chez elle");
+    wait_state(&db, "alice", &session, |etat| etat.contains("reponse de tour")).await;
+    manager.close("alice", &session).await;
+
+    let (status, rendu, _headers) = serve_raw(
+        app(manager.clone(), db.clone()),
+        post_json(
+            &format!("/api/v1/lymaille/conversations/{id}/messages"),
+            &alice,
+            &json!({ "text": "MARQUEUR-SECRET-DANS-LE-CORPS" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "la session fermee est introuvable");
+    let texte = String::from_utf8_lossy(&rendu).into_owned();
+    assert!(
+        !texte.contains("MARQUEUR-SECRET-DANS-LE-CORPS"),
+        "la reponse d'erreur ne porte pas le texte envoye : {texte}"
+    );
+}
+
+/// Scenario « le jeton Bearer est transmis, le cookie non » (volet mapping à la source) : le
+/// gestionnaire n'a pas de trait espionnable (`SessionManager` est un type concret,
+/// ./manager.rs est hors périmètre) ; l'extraction du matériau par source de principal est
+/// verrouillée ici — `Some` pour `Bearer`, `None` pour cookie et token API. La branche `Some`
+/// exercée de bout en bout par un vrai JWT validé par `MockOidcClient` est verrouillée par
+/// `le_jeton_bearer_est_transmis_de_bout_en_bout`.
+#[test]
+fn le_jeton_bearer_est_transmis_le_cookie_non() {
+    let bearer = AuthPrincipal {
+        subject: "alice".to_owned(),
+        email: None,
+        preferred_username: None,
+        source: PrincipalSource::Bearer {
+            jwt: "aaa.bbb.ccc".to_owned(),
+        },
+    };
+    let cookie = AuthPrincipal {
+        subject: "alice".to_owned(),
+        email: None,
+        preferred_username: None,
+        source: PrincipalSource::Session {
+            id_token: "jwt-de-session".to_owned(),
+        },
+    };
+    let api = AuthPrincipal {
+        subject: "alice".to_owned(),
+        email: None,
+        preferred_username: None,
+        source: PrincipalSource::ApiToken { token_id: 1 },
+    };
+    assert_eq!(
+        forward_token(&bearer.source).map(|token| (*token).clone()),
+        Some("aaa.bbb.ccc".to_owned()),
+        "le Bearer est transmis"
+    );
+    assert!(
+        forward_token(&cookie.source).is_none(),
+        "le cookie ne transmet rien"
+    );
+    assert!(
+        forward_token(&api.source).is_none(),
+        "le token API ne transmet rien"
+    );
+}
+
+/// Scenario « le jeton Bearer est transmis, le cookie non » (volet end-to-end, clôture R12 —
+/// le `SessionManager` concret n'est pas espionnable) : un envoi porté par un JWT Bearer
+/// validé de bout en bout — extracteur dual (`src/auth/dual.rs`), `MockOidcClient` configuré,
+/// `PrincipalSource::Bearer` réel, jamais fabriqué par le test — atteint le handler et lance
+/// le tour (`202`, état persisté). La branche `Some` de `forward_token` est ainsi exercée en
+/// situation par `send_message` ; le mapping (`Some` par Bearer, `None` par cookie et token
+/// API) reste verrouillé à la source par `le_jeton_bearer_est_transmis_le_cookie_non`.
+#[tokio::test(flavor = "multi_thread")]
+async fn le_jeton_bearer_est_transmis_de_bout_en_bout() {
+    let (db, _hub, manager) = setup().await;
+    let alice = token_for(&db, "alice").await;
+    let (status, body) = serve_json(
+        app(manager.clone(), db.clone()),
+        post_json(
+            "/api/v1/lymaille/conversations",
+            &alice,
+            &json!({ "context": "c1" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "ouverture par token API : {body}");
+    let id = body["id"].as_str().expect("id").to_owned();
+    let session = SessionId::new(id.clone()).expect("id de session valide");
+
+    // Un seul appel JWT par état : le résultat de `MockOidcClient::with_bearer_result` est
+    // rendu une fois (`src/auth/oidc.rs`). L'identité rendue porte l'`id_token` = le JWT reçu,
+    // matériau que l'extracteur dépose dans `PrincipalSource::Bearer` et que `forward_token`
+    // relaie en `Some`.
+    let jwt = "aaa.bbb.ccc";
+    let state = MiryadAuthState {
+        oidc_client: Arc::new(MockOidcClient::with_bearer_result(Ok(OidcIdentity {
+            id_token: jwt.to_owned(),
+            subject: "alice".to_owned(),
+            email: None,
+            preferred_username: None,
+        }))),
+        ..test_state(db.clone())
+    };
+    let (status, body) = serve_json(
+        app_on(manager.clone(), state),
+        post_json(
+            &format!("/api/v1/lymaille/conversations/{id}/messages"),
+            jwt,
+            &json!({ "text": "bonjour porteur" }),
+        ),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::ACCEPTED,
+        "l'envoi passe par un JWT verifie de bout en bout : {body}"
+    );
+    wait_state(&db, "alice", &session, |etat| etat.contains("bonjour porteur")).await;
+}
+
+/// Scenario « activer son brouillon » : le toolset privé d'alice portant un brouillon est
+/// promu par `POST /toolsets/{name}/activate`, rapport rendu.
+#[tokio::test(flavor = "multi_thread")]
+async fn activer_son_brouillon() {
+    let (db, _hub, manager) = setup().await;
+    let alice = token_for(&db, "alice").await;
+    let alice_id = user_id(&db, "alice").await;
+    put_toolset_draft(&db, alice_id, "ts_prive", "1.0.0", "2.0.0").await;
+    let (status, body) = serve_json(
+        app(manager.clone(), db.clone()),
+        post_json("/api/v1/lymaille/toolsets/ts_prive/activate", &alice, &json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "le brouillon est promu : {body}");
+    assert_eq!(body["name"], json!("ts_prive"));
+    assert_eq!(body["version"], json!("2.0.0"));
+    assert_eq!(body["previous_version"], json!("1.0.0"));
+}
+
+// ── Contrôles `Must` hors scénarios ──────────────────────────────────────
+
+/// `Must` : liste expurgée et filtres — la liste d'alice rend ses deux résumés à six clés,
+/// un filtre inconnu est un `422`, une session fermée `DELETE` est le `404` indiscernable,
+/// `cancel` sans tour répond `false`.
+#[tokio::test(flavor = "multi_thread")]
+async fn liste_filtres_suppression_et_annulation() {
+    let (db, _hub, manager) = setup().await;
+    let alice = token_for(&db, "alice").await;
+    let premier = manager.open("alice", "c1", None).await.expect("premiere session");
+    let second = manager.open("alice", "c1", None).await.expect("seconde session");
+
+    let (status, body) = serve_json(
+        app(manager.clone(), db.clone()),
+        get_json("/api/v1/lymaille/conversations", &alice),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "la liste se relit");
+    let items = body["items"].as_array().expect("items en tableau");
+    assert_eq!(items.len(), 2, "deux resumés : {items:?}");
+    for item in items {
+        let mut keys: Vec<String> = item.as_object().expect("item objet").keys().cloned().collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            vec!["agent", "armed", "id", "kind", "review", "title", "turns"],
+            "sept clés expurgées (`armed` : amendement du 2026-12-07)"
+        );
+    }
+    let (status, _) = serve_json(
+        app(manager.clone(), db.clone()),
+        get_json("/api/v1/lymaille/conversations?kind=sous", &alice),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "kind inconnu refuse");
+
+    let (status, body) = serve_json(
+        app(manager.clone(), db.clone()),
+        post_json(
+            &format!("/api/v1/lymaille/conversations/{}/cancel", premier.id.as_str()),
+            &alice,
+            &json!({}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, json!({ "cancelled": false }), "aucun tour actif");
+
+    let (status, _) = serve_json(
+        app(manager.clone(), db.clone()),
+        get_json(
+            &format!("/api/v1/lymaille/conversations/{}/history", second.id.as_str()),
+            &alice,
+        ),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "l'historique d'une session neuve se relit"
+    );
+
+    let (status, _, _) = serve_raw(
+        app(manager.clone(), db.clone()),
+        delete_empty(
+            &format!("/api/v1/lymaille/conversations/{}", second.id.as_str()),
+            &alice,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "suppression rend 204");
+    let (status, _, _) = serve_raw(
+        app(manager.clone(), db.clone()),
+        delete_empty(
+            &format!("/api/v1/lymaille/conversations/{}", second.id.as_str()),
+            &alice,
+        ),
+    )
+    .await;
+    // `Must` de la spec (clôture R12) : le re-`DELETE` par la propriétaire est `204` idempotent —
+    // la garde de visibilité (`load_state`) repasse, la fermeture du gestionnaire est silencieuse.
+    assert_eq!(
+        status,
+        StatusCode::NO_CONTENT,
+        "le re-DELETE par la propriétaire est idempotent"
+    );
+}
+
+/// Scenario « la liste dit si une session est épinglée » (2026-12-07, case H7 ; amendement
+/// du 2026-12-07 de `./routes.sdd`, DSD `FR-6`, `AC-6`) : deux sessions de l'appelante, dont
+/// une épinglée **dans ce processus** par le chemin de production — un premier tour arme un
+/// minuteur lointain sur le pilote (`G_watch::minuter`) et la fin du tour épingle la session
+/// (`refresh_pin`, `Must` (a) de `../interactive/manager.sdd`) — `armed` vaut `true` pour la
+/// première, `false` pour la seconde ; sans table de délégation, `armed` vaut `false` partout ;
+/// chaque ligne porte la clé `armed` et la déclaration ts-rs de `SessionItem` déclare
+/// `armed: boolean` (lue dans le test TypeScript existant).
+#[cfg(feature = "workflow")]
+#[tokio::test(flavor = "multi_thread")]
+async fn la_liste_dit_si_une_session_est_epinglee() {
+    let db = crate::lymaille::store::test_support::test_db().await;
+    wire_catalog(&db).await;
+    compte(&db, "alice", false).await;
+    compte(&db, "bob", false).await;
+    put_active_toolset(&db, &toolset_watch()).await;
+    put_agent(&db, "alice", &agent_deleguant("dev", &["reviewer"])).await;
+    put_agent(
+        &db,
+        "alice",
+        &sous_agent_avec_schema("reviewer", json!({"type": "object"})),
+    )
+    .await;
+    put_type(
+        &db,
+        "t",
+        Some(::lymaille::SessionKind::Work),
+        Some("dev"),
+        &["dev"],
+    )
+    .await;
+    let alice = user_id(&db, "alice").await;
+    inserer_contexte_prive_avec_toolsets(&db, alice, "c1", Some("t"), &["G_watch"]).await;
+    let hub = Arc::new(crate::lymaille::interactive::hub::EventHub::new(None, 256));
+    let table = Arc::new(
+        crate::lymaille::DelegationSessions::new(
+            crate::lymaille::DelegationLimits::default(),
+            step_delegation(db.clone()),
+        )
+        .expect("la table de test se construit"),
+    );
+    // Le premier tour arme un minuteur lointain sur le pilote (`G_watch::minuter`) ; la
+    // seconde réponse ferme le tour.
+    let provider = Arc::new(::lymaille::ScriptedProvider::new(vec![
+        Ok(pad_call("G_watch::minuter(\"t-h7\", 3600)")),
+        Ok(final_text("armee")),
+    ]));
+    let mut deps = deps_with(
+        db.clone(),
+        Arc::new(fix::ScriptFactory(provider)),
+        Arc::clone(&hub),
+    );
+    deps.assemble.delegation = Some(Arc::clone(&table));
+    let manager = SessionManager::new(deps);
+    let alice = token_for(&db, "alice").await;
+    let armee = manager.open("alice", "c1", None).await.expect("session armee");
+    let ordinaire = manager
+        .open("alice", "c1", None)
+        .await
+        .expect("session ordinaire");
+    // Given : la session est épinglée dans ce processus — le premier tour arme le minuteur,
+    // le rafraîchissement de fin de tour épingle la session (`Must` (a) de
+    // `../interactive/manager.sdd`, case H1).
+    manager
+        .send("alice", &armee.id, "arme un minuteur".to_owned(), None)
+        .await
+        .expect("le premier tour est lance");
+    attendre_epinglage(&manager, &armee.id).await;
+    assert!(
+        !manager.is_pinned(&ordinaire.id),
+        "la session sans tour n'est pas epinglee"
+    );
+    let (status, body) = serve_json(
+        app(manager.clone(), db.clone()),
+        get_json("/api/v1/lymaille/conversations", &alice),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "la liste se relit : {body}");
+    let items = body["items"].as_array().expect("items en tableau");
+    assert_eq!(items.len(), 2, "deux resumés : {items:?}");
+    let ligne = |id: &SessionId| {
+        items
+            .iter()
+            .find(|item| item["id"] == json!(id.as_str()))
+            .unwrap_or_else(|| panic!("la session {id} est dans la liste"))
+    };
+    assert_eq!(
+        ligne(&armee.id)["armed"],
+        json!(true),
+        "la session epinglee dans ce processus est armee"
+    );
+    assert_eq!(
+        ligne(&ordinaire.id)["armed"],
+        json!(false),
+        "la session non epinglee n'est pas armee"
+    );
+    // Sans table de délégation, `armed` vaut `false` partout (le volet « sans délégation » ;
+    // la déclaration ts-rs `armed: boolean` est lue dans le test TypeScript existant —
+    // `les_corps_de_la_surface_de_session_sont_types_pour_typescript`).
+    let (db, _hub, manager) = setup().await;
+    let alice = token_for(&db, "alice").await;
+    let session = manager.open("alice", "c1", None).await.expect("session");
+    assert!(
+        !manager.is_pinned(&session.id),
+        "sans table de delegations, aucune session n'est epinglee"
+    );
+    let (status, body) = serve_json(
+        app(manager.clone(), db.clone()),
+        get_json("/api/v1/lymaille/conversations", &alice),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let items = body["items"].as_array().expect("items en tableau");
+    assert!(
+        items.iter().all(|item| item["armed"] == json!(false)),
+        "sans delegation, armed vaut false partout : {items:?}"
+    );
+}
+
+/// Attend (5 s max) que la tâche détachée du tour épingle la session : le minuteur armé
+/// pendant le tour est rafraîchi en fin de tour (`refresh_pin`).
+#[cfg(feature = "workflow")]
+async fn attendre_epinglage(manager: &SessionManager, id: &SessionId) {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !manager.is_pinned(id) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "la session n'a jamais ete epinglee"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+}
+
+/// `Must` : texte du message borné — vide et > 32 Ko sont `422`, avant tout tour.
+#[tokio::test(flavor = "multi_thread")]
+async fn le_texte_d_un_message_est_borne() {
+    let (db, _hub, manager) = setup().await;
+    let alice = token_for(&db, "alice").await;
+    let (status, body) = serve_json(
+        app(manager.clone(), db.clone()),
+        post_json(
+            "/api/v1/lymaille/conversations",
+            &alice,
+            &json!({ "context": "c1" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let id = body["id"].as_str().expect("id").to_owned();
+    for texte in [String::new(), "x".repeat(32 * 1024 + 1)] {
+        let (status, _) = serve_json(
+            app(manager.clone(), db.clone()),
+            post_json(
+                &format!("/api/v1/lymaille/conversations/{id}/messages"),
+                &alice,
+                &json!({ "text": texte }),
+            ),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "texte refuse : {}",
+            texte.len()
+        );
+    }
+}
+
+/// `Must` : `DELETE /toolsets/{name}/draft` rend `204` si un brouillon existait, `404` sinon.
+#[tokio::test(flavor = "multi_thread")]
+async fn jeter_le_brouillon() {
+    let (db, _hub, manager) = setup().await;
+    let alice = token_for(&db, "alice").await;
+    let alice_id = user_id(&db, "alice").await;
+    put_toolset_draft(&db, alice_id, "ts_jete", "1.0.0", "2.0.0").await;
+    let (status, _, _) = serve_raw(
+        app(manager.clone(), db.clone()),
+        delete_empty("/api/v1/lymaille/toolsets/ts_jete/draft", &alice),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "le brouillon existait");
+    let (status, _, _) = serve_raw(
+        app(manager.clone(), db.clone()),
+        delete_empty("/api/v1/lymaille/toolsets/ts_jete/draft", &alice),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "plus de brouillon a jeter");
+}
+
+/// Scenario « historique puis abonnement, mêmes types » (volet mapping, amendement historique
+/// complet DSD `DEC-30`) : l'état persisté est rendu dans son ordre, sous les trois variantes
+/// de l'historique — `user_message`, `tool_call_summary` (les appels viennent avant la
+/// réponse du même tour), `turn_ended` — `turn` numerote a 1, `outcome` `valid`, `at` l'instant
+/// de creation de la session (fixture sans instant par message, repli du lot 4 M0b), aucune
+/// donnee brute : ni prompt systeme, ni contenu de resultat d'outil, ni frontiere de segment.
+#[test]
+fn l_historique_rend_les_trois_variantes_dans_l_ordre_persiste() {
+    let state = state_with_history();
+    let events = history_events(&state);
+    let json = serde_json::to_value(&events).expect("le rendu serialise");
+    assert_eq!(
+        json,
+        json!([
+            {
+                "session": "s-mapping",
+                "at": state_at_rfc3339(),
+                "kind": { "type": "user_message", "turn": 1, "text": "bonjour" }
+            },
+            {
+                "session": "s-mapping",
+                "at": state_at_rfc3339(),
+                "kind": {
+                    "type": "tool_call_summary",
+                    "turn": 1,
+                    "tool": "lookup",
+                    "call_id": "call-1",
+                    "has_result": true
+                }
+            },
+            {
+                "session": "s-mapping",
+                "at": state_at_rfc3339(),
+                "kind": { "type": "turn_ended", "turn": 1, "outcome": "valid", "response": "reponse" }
+            }
+        ]),
+        "l'historique rend l'etat persiste dans son ordre, sous les trois variantes"
+    );
+}
+
+/// Scenario « l'historique ne rend ni arguments ni résultats d'outil » : l'appel d'outil est
+/// rendu par son nom et son `has_result`, jamais par ses arguments ni par le contenu de son
+/// resultat, tous deux porteurs de secrets factices dans la fixture.
+#[test]
+fn l_historique_ne_rend_ni_arguments_ni_contenus_de_resultat() {
+    let state = state_with_history();
+    let rendu = serde_json::to_string(&history_events(&state)).expect("le rendu serialise");
+    assert!(rendu.contains("lookup"), "le nom de l'outil est rendu : {rendu}");
+    assert!(
+        rendu.contains("call-1"),
+        "l'identifiant d'appel est rendu : {rendu}"
+    );
+    assert!(rendu.contains("has_result"), "has_result est rendu : {rendu}");
+    assert!(
+        !rendu.contains("ARGUMENT-MCP-PRIVE"),
+        "les arguments d'outil ne sont jamais rendus : {rendu}"
+    );
+    assert!(
+        !rendu.contains("CONTENU-RESULTAT-PRIVE"),
+        "le contenu du resultat d'outil n'est jamais rendu : {rendu}"
+    );
+}
+
+/// Tâche « historique complet » : `has_result` est `false` quand aucun `Message::ToolResult`
+/// de meme `call_id` ne suit l'appel — et une reponse d'assistant vide, meme chargee d'appels,
+/// ne rend pas de `turn_ended`.
+#[test]
+fn l_historique_marque_un_appel_sans_resultat() {
+    let state = state_history_fixture(
+        "s-sans-resultat",
+        json!([
+            { "role": "user", "content": "lanca" },
+            {
+                "role": "assistant",
+                "content": "",
+                "reasoning": null,
+                "tool_calls": [
+                    { "id": "call-2", "name": "rhai_pad", "arguments": { "corps": "secret-factice-d-arguments" } }
+                ]
+            }
+        ]),
+    );
+    let json = serde_json::to_value(history_events(&state)).expect("le rendu serialise");
+    assert_eq!(
+        json,
+        json!([
+            {
+                "session": "s-sans-resultat",
+                "at": state_at_rfc3339(),
+                "kind": { "type": "user_message", "turn": 1, "text": "lanca" }
+            },
+            {
+                "session": "s-sans-resultat",
+                "at": state_at_rfc3339(),
+                "kind": {
+                    "type": "tool_call_summary",
+                    "turn": 1,
+                    "tool": "rhai_pad",
+                    "call_id": "call-2",
+                    "has_result": false
+                }
+            }
+        ]),
+        "un appel sans resultat suit, a has_result faux, sans turn_ended sur texte vide"
+    );
+}
+
+/// Tâche « historique complet » : le rang des tours suit les seuls messages utilisateur —
+/// chaque tour acheve rend son `user_message` puis son `turn_ended`, numerotes.
+#[test]
+fn l_historique_numerote_les_tours_successifs() {
+    let state = state_history_fixture(
+        "s-deux-tours",
+        json!([
+            { "role": "user", "content": "premier" },
+            { "role": "assistant", "content": "reponse un", "reasoning": null, "tool_calls": [] },
+            { "role": "user", "content": "second" },
+            { "role": "assistant", "content": "reponse deux", "reasoning": null, "tool_calls": [] }
+        ]),
+    );
+    let json = serde_json::to_value(history_events(&state)).expect("le rendu serialise");
+    assert_eq!(
+        json,
+        json!([
+            {
+                "session": "s-deux-tours",
+                "at": state_at_rfc3339(),
+                "kind": { "type": "user_message", "turn": 1, "text": "premier" }
+            },
+            {
+                "session": "s-deux-tours",
+                "at": state_at_rfc3339(),
+                "kind": { "type": "turn_ended", "turn": 1, "outcome": "valid", "response": "reponse un" }
+            },
+            {
+                "session": "s-deux-tours",
+                "at": state_at_rfc3339(),
+                "kind": { "type": "user_message", "turn": 2, "text": "second" }
+            },
+            {
+                "session": "s-deux-tours",
+                "at": state_at_rfc3339(),
+                "kind": { "type": "turn_ended", "turn": 2, "outcome": "valid", "response": "reponse deux" }
+            }
+        ]),
+        "les tours sont numerotes par les seuls messages utilisateur, dans l'ordre persiste"
+    );
+}
+
+/// Tâche « historique complet » (`Must` : « textes passés au `Redactor` ») : les teneurs de
+/// `user_message` et de `turn_ended` traversent le `Redactor` — un secret declare est remplace
+/// par le masque, la donnee brute ne sort jamais de l'historique.
+#[test]
+fn l_historique_expurge_les_teneurs_par_le_redacteur() {
+    let state = state_history_fixture(
+        "s-redaction",
+        json!([
+            { "role": "user", "content": "bonjour CLE-SECRETE-DE-TEST" },
+            { "role": "assistant", "content": "voila CLE-SECRETE-DE-TEST", "reasoning": null, "tool_calls": [] }
+        ]),
+    );
+    let mut redactor = ::lymaille::Redactor::new();
+    redactor
+        .add_secret("CLE-SECRETE-DE-TEST")
+        .expect("le secret de fixture est assez long");
+    let json = serde_json::to_value(render_history(&state, &redactor)).expect("le rendu serialise");
+    assert_eq!(
+        json,
+        json!([
+            {
+                "session": "s-redaction",
+                "at": state_at_rfc3339(),
+                "kind": {
+                    "type": "user_message",
+                    "turn": 1,
+                    "text": "bonjour *redacted secret*"
+                }
+            },
+            {
+                "session": "s-redaction",
+                "at": state_at_rfc3339(),
+                "kind": {
+                    "type": "turn_ended",
+                    "turn": 1,
+                    "outcome": "valid",
+                    "response": "voila *redacted secret*"
+                }
+            }
+        ]),
+        "les teneurs de l'historique sont expurgees par le Redactor"
+    );
+}
+
+/// Tâche « Alignement `lymaille` 0.2.0 » (`./routes.sdd`, Clôture R12) : `Message::Discarded`
+/// (réponse écartée, conservée pour audit seulement) n'est **jamais rendue** dans l'historique
+/// et n'ouvre **aucun tour** — le rang des tours suit les seuls messages utilisateur. Contrat
+/// de non-régression : le repli `_unknown_amont` du mapping la couvrait déjà par accident,
+/// le bras explicite le verrouille. L'amendement historique complet (DSD `DEC-30`) ajoute le
+/// `user_message` du tour, que le message écarté ne remplace ni ne décale.
+#[test]
+fn une_reponse_ecartee_n_est_jamais_rendue_ni_comptee_comme_tour() {
+    let state = state_history_fixture(
+        "s-discarded",
+        json!([
+            { "role": "user", "content": "bonjour" },
+            { "role": "discarded", "cause": "empty", "reasoning": null },
+            { "role": "assistant", "content": "reponse", "reasoning": null, "tool_calls": [] }
+        ]),
+    );
+    let events = history_events(&state);
+    let json = serde_json::to_value(&events).expect("le rendu serialise");
+    assert_eq!(
+        json,
+        json!([
+            {
+                "session": "s-discarded",
+                "at": state_at_rfc3339(),
+                "kind": { "type": "user_message", "turn": 1, "text": "bonjour" }
+            },
+            {
+                "session": "s-discarded",
+                "at": state_at_rfc3339(),
+                "kind": { "type": "turn_ended", "turn": 1, "outcome": "valid", "response": "reponse" }
+            }
+        ]),
+        "la reponse ecartee n'est ni rendue, ni comptee comme tour"
+    );
+}
+
+/// Lot 4, case M0b (`./routes.sdd`) : chaque événement porte l'instant de SON message
+/// (`Message::at()`, `lymaille` 0.5.1), pas celui de la création de la session. Trois instants
+/// distincts (utilisateur, appel d'outil, réponse finale) rendent trois `at` distincts, dans
+/// l'ordre ; `ToolCallSummary` prend l'instant de l'assistant qui porte l'appel.
+#[test]
+fn chaque_evenement_porte_l_instant_de_son_message() {
+    let mut history = ::lymaille::History::new();
+    history.push(
+        ::lymaille::Message::user("bonjour"),
+        ::lymaille::Timestamp::from_millis(1_730_000_001_000),
+    );
+    history.push(
+        ::lymaille::Message::assistant(
+            "",
+            None,
+            vec![::lymaille::ToolCall::new("call-1", "lookup", json!({}))],
+        ),
+        ::lymaille::Timestamp::from_millis(1_730_000_002_000),
+    );
+    history.push(
+        ::lymaille::Message::tool_result("call-1", "lookup", "contenu", None),
+        ::lymaille::Timestamp::from_millis(1_730_000_003_000),
+    );
+    history.push(
+        ::lymaille::Message::assistant("reponse", None, vec![]),
+        ::lymaille::Timestamp::from_millis(1_730_000_004_000),
+    );
+    let state = state_avec_historique("s-horodate", &history);
+    let json = serde_json::to_value(history_events(&state)).expect("le rendu serialise");
+    assert_eq!(
+        json,
+        json!([
+            {
+                "session": "s-horodate",
+                "at": rfc3339_de(1_730_000_001_000),
+                "kind": { "type": "user_message", "turn": 1, "text": "bonjour" }
+            },
+            {
+                "session": "s-horodate",
+                "at": rfc3339_de(1_730_000_002_000),
+                "kind": {
+                    "type": "tool_call_summary",
+                    "turn": 1,
+                    "tool": "lookup",
+                    "call_id": "call-1",
+                    "has_result": true
+                }
+            },
+            {
+                "session": "s-horodate",
+                "at": rfc3339_de(1_730_000_004_000),
+                "kind": { "type": "turn_ended", "turn": 1, "outcome": "valid", "response": "reponse" }
+            }
+        ]),
+        "chaque evenement porte l'instant de son message, dans l'ordre"
+    );
+}
+
+/// Lot 4, case M0b : un état sans instant (format antérieur à 1.2) rend l'instant de création
+/// de la session pour tous ses événements — repli, pas une date inventée.
+#[test]
+fn un_etat_sans_instant_date_tous_les_evenements_de_la_creation() {
+    let state = state_with_history();
+    let events = history_events(&state);
+    assert_eq!(events.len(), 3, "trois evenements rendus : {events:?}");
+    for event in &events {
+        let json = serde_json::to_value(event).expect("le rendu serialise");
+        assert_eq!(
+            json["at"].as_str(),
+            Some(state_at_rfc3339().as_str()),
+            "sans instant, l'evenement vaut la creation de la session : {json}"
+        );
+    }
+}
+
+/// Fixture de l'instant par message : l'historique est bâti par `History::push` (API publique
+/// de `lymaille` 0.5.1), puis injecté dans le JSON d'état comme `state_history_fixture`.
+fn state_avec_historique(id: &str, history: &::lymaille::History) -> ::lymaille::SessionState {
+    let state = ::lymaille::SessionState::new(
+        SessionId::new(id).expect("id de fixture"),
+        ::lymaille::AgentRef::new("dev", "empreinte"),
+        "c1",
+        std::collections::BTreeMap::new(),
+        ::lymaille::Timestamp::from_millis(1_730_000_000_000),
+    );
+    let mut value: serde_json::Value =
+        serde_json::from_str(&state.to_json().expect("l'etat se serialise")).expect("JSON d'etat");
+    value["history"] = serde_json::to_value(history).expect("l'historique se serialise");
+    ::lymaille::SessionState::from_json(&value.to_string()).expect("l'etat historise se relit")
+}
+
+/// Un instant d'époque (millisecondes) en RFC 3339 UTC, même conversion que le mapping.
+fn rfc3339_de(millis: i64) -> String {
+    let moment =
+        chrono::DateTime::from_timestamp_millis(millis).expect("un instant d'epoque en portee chrono");
+    moment.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+/// L'instant de création de la fixture d'état (`Timestamp::from_millis(1_730_000_000_000)`)
+/// en RFC 3339 UTC, même conversion que le mapping.
+fn state_at_rfc3339() -> String {
+    rfc3339_de(1_730_000_000_000)
+}
+
+/// `Must` (traduction) : table variante → statut, sans contenu de session dans les textes.
+#[test]
+fn la_traduction_des_erreurs_est_fixe() {
+    let cases = [
+        (LymailleError::UnknownSubject, StatusCode::FORBIDDEN),
+        (LymailleError::Forbidden("x".into()), StatusCode::FORBIDDEN),
+        (
+            LymailleError::NotFound("session s-1".into()),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            LymailleError::Conflict("turn active".into()),
+            StatusCode::CONFLICT,
+        ),
+        (
+            LymailleError::InvalidDefinition("x".into()),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            LymailleError::Store("db down".into()),
+            StatusCode::INTERNAL_SERVER_ERROR,
+        ),
+        (
+            LymailleError::Run {
+                message: "x".into(),
+                retryable: false,
+            },
+            StatusCode::INTERNAL_SERVER_ERROR,
+        ),
+    ];
+    for (error, expected) in cases {
+        let status = to_rest(error).into_response().status();
+        assert_eq!(status, expected, "table de traduction");
+    }
+}
+/// Scenario « les corps de la surface de session sont typés pour TypeScript » (issue #72,
+/// ./routes.sdd) : les corps d'ouverture (`{ context, agent? }`), de message (`{ text }`) et
+/// les réponses de session, sérialisés en JSON, voient chaque clé apparaître comme propriété
+/// de leur déclaration exportée par `export_typescript` de `../interactive/event.sdd`, sans
+/// propriété obligatoire en trop et sans `bigint` (aucun champ `u64` ne doit passer là ; la
+/// sérialisation serde n'a pas changé — mêmes clés que les champs).
+#[test]
+fn les_corps_de_la_surface_de_session_sont_types_pour_typescript() {
+    let dir = crate::lymaille::interactive::event::tests::scratch_dir("export-routes");
+    let rendu =
+        crate::lymaille::interactive::event::export_typescript(&dir).expect("l'export TypeScript réussit");
+    let corps: Vec<(&str, serde_json::Value)> = vec![
+        ("CreateBody", json!({ "context": "c1", "agent": null })),
+        ("TextBody", json!({ "text": "bonjour" })),
+        (
+            "SessionBody",
+            serde_json::to_value(super::SessionBody {
+                id: "s1".to_owned(),
+                kind: ::lymaille::SessionKind::Work,
+                agent_id: "dev".to_owned(),
+                context: "c1".to_owned(),
+            })
+            .expect("le corps d'ouverture serialise"),
+        ),
+        (
+            "ResumeBody",
+            serde_json::to_value(super::ResumeBody {
+                id: "s1".to_owned(),
+                kind: ::lymaille::SessionKind::Config,
+                agent_id: "dev".to_owned(),
+                context: "c1".to_owned(),
+                notices: vec!["empreinte changee".to_owned()],
+            })
+            .expect("le corps de reprise serialise"),
+        ),
+        (
+            "HistoryBody",
+            serde_json::to_value(super::HistoryBody { events: vec![] }).expect("l'historique serialise"),
+        ),
+    ];
+    for (nom, valeur) in corps {
+        let chemin = dir.join(format!("{nom}.ts"));
+        assert!(rendu.contains(&chemin), "`{nom}.ts` est dans les chemins rendus");
+        let texte = std::fs::read_to_string(&chemin).expect("le corps exporté se relit");
+        verifier_declaration(nom, &valeur, &texte);
+    }
+    let session = std::fs::read_to_string(dir.join("SessionBody.ts")).expect("SessionBody.ts est écrit");
+    assert!(
+        session.contains("kind: SessionKind"),
+        "la nature rendue vient du type exporté SessionKind : {session}"
+    );
+    // Issue #72 (arbitré le 2026-11-16) : les quatre corps de ./routes.rs également dérivés
+    // `TS`. Leur ajout à la liste d'`export_typescript` est tâche de ../interactive/event.sdd
+    // (inchangée ici) ; la déclaration est lue à la source par le même générateur que
+    // l'export. Chaque clé du JSON échantillonné est propriété de la déclaration, aucune
+    // propriété obligatoire n'est en trop, et aucun `u64` ne passe en `bigint` (précédent
+    // `#[ts(type = "number")]` de ../interactive/event.rs).
+    let derives: Vec<(&str, serde_json::Value, String)> = vec![
+        (
+            "CancelledBody",
+            serde_json::to_value(super::CancelledBody { cancelled: true })
+                .expect("le corps d'annulation sérialise"),
+            ts_text::<super::CancelledBody>(),
+        ),
+        (
+            "ListBody",
+            serde_json::to_value(super::ListBody {
+                items: vec![session_item_exemple()],
+            })
+            .expect("le corps de liste sérialise"),
+            ts_text::<super::ListBody>(),
+        ),
+        (
+            "SessionItem",
+            serde_json::to_value(session_item_exemple()).expect("la ligne de liste sérialise"),
+            ts_text::<super::SessionItem>(),
+        ),
+        (
+            "ActivationBody",
+            serde_json::to_value(super::ActivationBody {
+                name: "ts_prive".to_owned(),
+                version: "2.0.0".to_owned(),
+                previous_version: Some("1.0.0".to_owned()),
+            })
+            .expect("le rapport d'activation sérialise"),
+            ts_text::<super::ActivationBody>(),
+        ),
+    ];
+    for (nom, valeur, texte) in &derives {
+        verifier_declaration(nom, valeur, texte);
+    }
+    // Amendement du 2026-12-07 (case H7, DSD `FR-6`) : `SessionItem` porte `armed: boolean`.
+    let session_item = std::fs::read_to_string(dir.join("SessionItem.ts")).expect("SessionItem.ts est écrit");
+    assert!(
+        session_item.contains("armed: boolean"),
+        "la déclaration SessionItem.ts porte `armed: boolean` : {session_item}"
+    );
+    // Issue #72 (arbitré le 2026-11-16) : `CreateBody.agent` s'exporte `agent?: string`
+    // (`#[ts(optional)]`) ; côté serde rien ne change — un corps sans `agent` reste accepté
+    // et tombe sur `None` (l'agent par défaut du type du contexte, `DEC-28`).
+    let create = ts_text::<super::CreateBody>();
+    assert!(
+        create.contains("agent?: string"),
+        "le champ agent est typé optionnel : {create}"
+    );
+    let sans_agent: super::CreateBody = serde_json::from_value(json!({ "context": "c1" }))
+        .expect("un corps sans agent reste accepté par serde");
+    assert_eq!(sans_agent.context, "c1", "le contexte est lu");
+    assert!(sans_agent.agent.is_none(), "l'agent absent tombe sur None");
+    std::fs::remove_dir_all(&dir).expect("le répertoire de test se nettoie");
+}
+
+/// Vérification d'une déclaration de corps contre l'échantillon JSON sérialisé : chaque clé
+/// du JSON est une propriété de la déclaration, aucune propriété obligatoire n'est en trop,
+/// et aucun champ `u64` ne passe en `bigint` (contrat de l'amendement du 2026-11-13). Partagée
+/// par les déclarations lues dans les fichiers d'export et par celles lues à la source.
+fn verifier_declaration(nom: &str, valeur: &serde_json::Value, texte: &str) {
+    let champs = crate::lymaille::interactive::event::tests::decl_fields(texte);
+    let noms: std::collections::BTreeSet<&str> = champs.iter().map(|(champ, ..)| champ.as_str()).collect();
+    let cles: std::collections::BTreeSet<&str> = valeur
+        .as_object()
+        .unwrap_or_else(|| panic!("le corps {nom} sérialise en objet"))
+        .keys()
+        .map(String::as_str)
+        .collect();
+    for cle in &cles {
+        assert!(
+            noms.contains(cle),
+            "chaque clé du JSON est propriété de la déclaration : {cle} dans {nom}"
+        );
+    }
+    for (champ, optionnel, _) in &champs {
+        assert!(
+            *optionnel || cles.contains(champ.as_str()),
+            "aucune propriété obligatoire de {nom} n'est en trop : {champ}"
+        );
+    }
+    assert!(!texte.contains("bigint"), "jamais de bigint dans {nom} : {texte}");
+}
+
+/// La déclaration ts-rs d'un corps, générée par le même appel qu'`export_one` de
+/// `export_typescript` (../interactive/event.rs) — la liste d'export elle-même est tâche de
+/// `../interactive/event.sdd` et n'est pas touchée par cette case.
+fn ts_text<T>() -> String
+where
+    T: ts_rs::TS + 'static,
+{
+    T::export_to_string(&ts_rs::Config::new()).expect("la déclaration ts-rs est générée")
+}
+
+/// Ligne de liste d'exemple (mêmes valeurs que la route `GET /conversations`) : la revue
+/// rendue `done`, trois tours, épinglée dans ce processus.
+fn session_item_exemple() -> super::SessionItem {
+    super::SessionItem {
+        id: "s1".to_owned(),
+        title: "titre".to_owned(),
+        agent: "dev".to_owned(),
+        kind: ::lymaille::SessionKind::Work,
+        turns: 3,
+        review: Some("done".to_owned()),
+        armed: true,
+    }
+}
