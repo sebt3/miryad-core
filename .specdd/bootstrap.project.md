@@ -64,8 +64,12 @@ l'écart est un `[!]`.
 - Regrouper 2 à 3 fichiers dans une seule spec n'est admis que si ils forment **un seul
   contrat** (le fichier regroupé n'a pas de comportement indépendant de son hôte). La
   justification du regroupement va dans `Purpose` de la spec. Par défaut : une spec par fichier.
-- Les tests inline `#[cfg(test)] mod tests` vivent dans le fichier source et sont régis par sa
-  spec. Un fichier de `tests/` (crate d'intégration séparée) n'a pas de spec propre : il est
+- Les tests `#[cfg(test)] mod tests` sont régis par la spec de leur fichier source. Ils vivent
+  dans ce fichier tant qu'il reste lisible ; au-delà d'environ 2 000 lignes, le module sort dans
+  son propre fichier (`src/foo.rs` → `mod tests;` → `src/foo/tests.rs` ; pour un `mod.rs`,
+  `tests.rs` à côté). Un tel fichier de tests (ou de fixtures `#[cfg(test)]`) n'a **pas de spec
+  propre** : la spec du fichier hôte le possède et en autorise l'édition.
+- Un fichier de `tests/` (crate d'intégration séparée) n'a pas de spec propre : il est
   rattaché par `Owns` ou `Can modify` à la spec du contrat inter-surface qu'il exerce
   (`tests/resource.rs` est rattaché à `./src/resource.sdd`). **Un fichier de `tests/` a un seul
   propriétaire** (`Owns` ou `Can modify`, jamais deux specs) ; les autres specs qui y logent des
