@@ -575,8 +575,8 @@ mod tests {
     /// `HMAC-SHA256` (RFC 2104) via la crate `hmac` — signature `HS256` des `id_token` du mock
     /// `IdP` (réutilisée depuis le poivre de `token.rs`, `Depends on` de `oidc.sdd`).
     fn hmac_sha256(key: &[u8], message: &[u8]) -> Vec<u8> {
-        use hmac::Mac;
-        <hmac::Hmac<sha2::Sha256> as Mac>::new_from_slice(key)
+        use hmac::{KeyInit, Mac};
+        <hmac::Hmac<sha2::Sha256> as KeyInit>::new_from_slice(key)
             .expect("HMAC accepts any key length")
             .chain_update(message)
             .finalize()

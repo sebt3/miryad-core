@@ -725,7 +725,7 @@ mod tests {
     /// et les groupes, jamais le secret ni son empreinte ; le rejeu ne retrace pas la création.
     #[tokio::test]
     async fn creation_emits_info_audit_trace_replay_silent() {
-        use hmac::{Hmac, Mac};
+        use hmac::{Hmac, KeyInit, Mac};
         use sha2::Sha256;
 
         fn hmac_hex(secret: &str, pepper: &str) -> String {

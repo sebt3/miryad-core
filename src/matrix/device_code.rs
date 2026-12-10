@@ -3,7 +3,7 @@
 use std::future::Future;
 use std::time::Duration;
 
-use rand::Rng;
+use rand::RngExt;
 use reqwest::StatusCode;
 use reqwest::header::CONTENT_TYPE;
 use serde::Deserialize;
@@ -304,8 +304,8 @@ fn form_body(pairs: &[(&str, &str)]) -> Result<String, MatrixError> {
 
 /// Identifiant d'appareil aléatoire de 10 lettres majuscules (étape 3).
 fn new_device_id() -> String {
-    let mut rng = rand::thread_rng();
-    (0..DEVICE_ID_LEN).map(|_| rng.gen_range('A'..='Z')).collect()
+    let mut rng = rand::rng();
+    (0..DEVICE_ID_LEN).map(|_| rng.random_range('A'..='Z')).collect()
 }
 
 /// Identité du jeton (étape 7).

@@ -9,7 +9,7 @@ use crate::embedding::provider::Embedding;
 use crate::embedding::provider::EmbeddingProvider;
 use crate::embedding::provider::ProviderError;
 use async_trait::async_trait;
-use rand::Rng;
+use rand::RngExt;
 use rand::SeedableRng;
 use sea_orm::ConnectOptions;
 use sea_orm::Database;
@@ -157,7 +157,7 @@ fn vecteur_deterministe(texte: &str, dimensions: usize) -> Vec<f64> {
     texte.hash(&mut hasher);
     let graine = hasher.finish();
     let mut rng = rand::rngs::StdRng::seed_from_u64(graine);
-    (0..dimensions).map(|_| rng.gen_range(0.25..1.0)).collect()
+    (0..dimensions).map(|_| rng.random_range(0.25..1.0)).collect()
 }
 
 impl ScriptedProvider {
