@@ -4426,7 +4426,8 @@ mod tests {
     #[test]
     fn sans_runtime_courant_aucune_tache_d_avance_n_est_lancee() {
         let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_time()
+            // `enable_all` : la base de test peut être un PostgreSQL réel, qui exige les E/S.
+            .enable_all()
             .build()
             .expect("le runtime de test se construit");
         let db = runtime.block_on(test_db());
