@@ -831,6 +831,7 @@ mod tests {
     use crate::lymaille::interactive::assemble::AssembleDeps;
     use crate::lymaille::interactive::assemble::DynInference;
     use crate::lymaille::interactive::assemble::InferenceFactory;
+    use crate::lymaille::interactive::event::SessionEventKind;
     use crate::lymaille::interactive::hub::EventHub;
     use crate::lymaille::interactive::manager::Limits;
     use crate::lymaille::interactive::manager::ManagerDeps;
@@ -863,15 +864,21 @@ mod tests {
     use ::lymaille::ContextLevel;
     use ::lymaille::ContextType;
     use ::lymaille::ErrorClass;
+    use ::lymaille::Event;
+    use ::lymaille::EventKind;
+    use ::lymaille::EventSink as _;
     use ::lymaille::InferenceError;
     use ::lymaille::InferenceResponse;
     use ::lymaille::Message;
     use ::lymaille::ModelProfile;
+    use ::lymaille::Outcome;
     use ::lymaille::ProfileStore as _;
     use ::lymaille::Provider;
     use ::lymaille::ProviderLevel;
     use ::lymaille::ProviderStore as _;
+    use ::lymaille::RunId;
     use ::lymaille::ScriptedProvider;
+    use ::lymaille::SessionId;
     use ::lymaille::Timestamp;
     use ::lymaille::ToolsetContext;
     use ::lymaille::TurnGate;
@@ -2078,6 +2085,131 @@ mod tests {
             m.spy.bodies().contains(&"Annulé.".to_owned()),
             "{:?}",
             m.spy.bodies()
+        );
+    }
+
+    /// Scenario « les événements de délégation ne troublent pas la collecte » (2026-12-07, case
+    /// H6 ; amendement du 2026-12-07 de `./bridge.sdd`, DSD `DEC-8`) : le hub publie, avant le
+    /// `turn_ended`, `auto_turn_started`, `watcher_disarmed`, `run_interrupted` et `run_ended`
+    /// (aucune de ces variantes ne peut atteindre le pont par le chemin de production — les
+    /// tours automatiques ne se lancent pas sur une session Matrix et aucun run n'y court —, le
+    /// test les publie directement sur le hub pour vérifier le `continue` de la collecte). La
+    /// réponse du tour est envoyée en salle **une seule fois**, aucun de ces événements n'y
+    /// produit de message, et la collecte se termine au `turn_ended`.
+    // bridge.sdd (Scenario « les événements de délégation ne troublent pas la collecte », case
+    // H6) : le test vérifie chaque assertion du Scenario d'un tenant — découper le test en
+    // sous-fonctions masquerait la couverture du Scenario (précédent `../interactive/manager.rs`
+    // case H4).
+    #[allow(
+        clippy::too_many_lines,
+        reason = "bridge.sdd Scenario case H6 : le test vérifie chaque assertion d'un tenant, le découper masquerait la couverture"
+    )]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn les_evenements_de_dlegation_ne_troublent_pas_la_collecte() {
+        let db = installe().await;
+        let hub = Arc::new(EventHub::new(None, 256));
+        let manager = SessionManager::new(ManagerDeps {
+            assemble: AssembleDeps {
+                db: db.clone(),
+                host_modules: Arc::new(crate::lymaille::host_module::HostModules::new()),
+                upstream: Arc::default(),
+                readers: Arc::new(ResourceRegistry::new()),
+                secrets: Arc::new(FixedSecret("cle-fixe")),
+                hub: Arc::clone(&hub),
+                clock: Arc::new(::lymaille::SystemClock::new()),
+                host: None,
+                #[cfg(feature = "embedding")]
+                embedding: None,
+                #[cfg(feature = "workflow")]
+                delegation: None,
+                inference: Arc::new(ScriptFactory(Arc::new(ScriptedProvider::new(vec![Ok(
+                    final_text("la seule reponse"),
+                )])))),
+                mcp: Arc::new(NoMcp),
+            },
+            gate: TurnGate::new(),
+            turn_lock: None,
+            limits: Limits::default(),
+        });
+        let m = monture(db, manager, FixedClock::at(wall_ms()));
+        m.linked("@alice:srv", "alice").await;
+        // Le message ouvre la session de la salle et lance le tour ; la session est résolue
+        // immédiatement pour que les publications suivent la collecte.
+        let premier = Monture::texte("bonjour", "@alice:srv", "h6a", "!dh6:srv", m.now());
+        let fil = tokio::spawn({
+            let bridge = m.bridge.clone();
+            async move { bridge.on_message(premier).await }
+        });
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let session = loop {
+            let (_sujet, session) = m.rooms_session("!dh6:srv").await;
+            if let Some(session) = session
+                && let Some(id) = SessionId::new(&session)
+            {
+                break id;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "la session de la salle n'a jamais ete ouverte"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        };
+        let at = Timestamp::from_millis(1_800_000_000_000);
+        hub.publish_delegation(
+            &session,
+            SessionEventKind::AutoTurnStarted {
+                watchers: vec!["w-h6".to_owned()],
+            },
+        )
+        .expect("la publication de delegation est valide");
+        hub.publish_delegation(
+            &session,
+            SessionEventKind::WatcherDisarmed {
+                watcher: "w-h6".to_owned(),
+            },
+        )
+        .expect("la publication de delegation est valide");
+        hub.emit(Event::new(
+            session.clone(),
+            at,
+            EventKind::RunInterrupted {
+                run: RunId::new("r-h6").expect("un identifiant de run non vide"),
+                session: session.clone(),
+            },
+        ));
+        hub.emit(Event::new(
+            session.clone(),
+            at,
+            EventKind::RunEnded {
+                run: RunId::new("r-h6").expect("un identifiant de run non vide"),
+                outcome: Outcome::Valid,
+            },
+        ));
+        fil.await.expect("le premier message s'acheve sur le turn_ended");
+        // L'abonné de la collecte est déposé : plus aucun événement ne peut le troubler ; un
+        // tour postérieur au `turn_ended` prouve que la collecte s'est bien arrêtée là.
+        let mut abonnements = hub.subscribe("alice", &session);
+        hub.publish_delegation(
+            &session,
+            SessionEventKind::AutoTurnStarted {
+                watchers: vec!["w-h6-bis".to_owned()],
+            },
+        )
+        .expect("la publication de delegation est valide");
+        let evenement = tokio::time::timeout(Duration::from_secs(5), abonnements.recv())
+            .await
+            .expect("un evenement arrive avant 5 s")
+            .expect("le canal est ouvert");
+        assert!(
+            matches!(evenement.kind, SessionEventKind::AutoTurnStarted { .. }),
+            "l'abonné témoin reçoit bien l'evenement posterieur : {evenement:?}"
+        );
+        drop(abonnements);
+        let envoyes = m.spy.bodies();
+        assert_eq!(
+            envoyes,
+            vec!["la seule reponse".to_owned()],
+            "une seule reponse, aucun message des evenements de delegation : {envoyes:?}"
         );
     }
 

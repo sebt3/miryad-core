@@ -159,6 +159,11 @@ pub(crate) struct SessionItem {
     #[ts(type = "number")]
     turns: u64,
     review: Option<String>,
+    /// Vrai si la session est **épinglée dans ce processus** (amendement du 2026-12-07 de
+    /// `./routes.sdd`, DSD `FR-6` : `SessionManager::is_pinned`) ; faux sans délégation, sans
+    /// état armé ou si le plafond a refusé l'épinglage. Aucune autre information sur la
+    /// délégation n'est exposée.
+    armed: bool,
 }
 
 #[derive(Serialize, ts_rs::TS)]
@@ -232,13 +237,17 @@ pub(super) async fn list_conversations(
     }
     let summaries = manager.list(&principal.subject, &filter).await.map_err(to_rest)?;
     Ok(Json(ListBody {
-        items: summaries.iter().map(session_item).collect(),
+        items: summaries
+            .iter()
+            .map(|summary| session_item(&manager, summary))
+            .collect(),
     }))
 }
 
 /// Ligne expurgée d'un résumé : le titre est déjà masqué par le `Redactor` côté `list` de
-/// `SessionManager` ; l'état de revue ne rend que sa classe, jamais la raison.
-fn session_item(summary: &SessionSummary) -> SessionItem {
+/// `SessionManager` ; l'état de revue ne rend que sa classe, jamais la raison ; `armed` dit si la
+/// session est épinglée dans ce processus (amendement du 2026-12-07, DSD `FR-6`).
+fn session_item(manager: &SessionManager, summary: &SessionSummary) -> SessionItem {
     SessionItem {
         id: summary.id().as_str().to_owned(),
         title: summary.title().to_owned(),
@@ -246,7 +255,21 @@ fn session_item(summary: &SessionSummary) -> SessionItem {
         kind: summary.kind(),
         turns: summary.turns(),
         review: render_review(summary.review()),
+        armed: session_armed(manager, summary),
     }
+}
+
+/// `armed` de la ligne de liste : la session est-elle épinglée dans ce processus
+/// (`SessionManager::is_pinned`, amendement du 2026-12-07 de `./routes.sdd`, DSD `FR-6`) ? Gaté
+/// comme l'indicateur lui-même : sans la feature `workflow`, pas de table des pilotes — jamais.
+#[cfg(feature = "workflow")]
+fn session_armed(manager: &SessionManager, summary: &SessionSummary) -> bool {
+    manager.is_pinned(summary.id())
+}
+
+#[cfg(not(feature = "workflow"))]
+fn session_armed(_manager: &SessionManager, _summary: &SessionSummary) -> bool {
+    false
 }
 
 fn render_review(review: Option<&ReviewState>) -> Option<String> {
@@ -1075,8 +1098,8 @@ mod tests {
             keys.sort();
             assert_eq!(
                 keys,
-                vec!["agent", "id", "kind", "review", "title", "turns"],
-                "six clés expurgées"
+                vec!["agent", "armed", "id", "kind", "review", "title", "turns"],
+                "sept clés expurgées (`armed` : amendement du 2026-12-07)"
             );
         }
         let (status, _) = serve_json(
@@ -1136,6 +1159,139 @@ mod tests {
             StatusCode::NO_CONTENT,
             "le re-DELETE par la propriétaire est idempotent"
         );
+    }
+
+    /// Scenario « la liste dit si une session est épinglée » (2026-12-07, case H7 ; amendement
+    /// du 2026-12-07 de `./routes.sdd`, DSD `FR-6`, `AC-6`) : deux sessions de l'appelante, dont
+    /// une épinglée **dans ce processus** par le chemin de production — un premier tour arme un
+    /// minuteur lointain sur le pilote (`G_watch::minuter`) et la fin du tour épingle la session
+    /// (`refresh_pin`, `Must` (a) de `../interactive/manager.sdd`) — `armed` vaut `true` pour la
+    /// première, `false` pour la seconde ; sans table de délégation, `armed` vaut `false` partout ;
+    /// chaque ligne porte la clé `armed` et la déclaration ts-rs de `SessionItem` déclare
+    /// `armed: boolean` (lue dans le test TypeScript existant).
+    #[cfg(feature = "workflow")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn la_liste_dit_si_une_session_est_epinglee() {
+        let db = crate::lymaille::store::test_support::test_db().await;
+        wire_catalog(&db).await;
+        compte(&db, "alice", false).await;
+        compte(&db, "bob", false).await;
+        put_active_toolset(&db, &toolset_watch()).await;
+        put_agent(&db, "alice", &agent_deleguant("dev", &["reviewer"])).await;
+        put_agent(
+            &db,
+            "alice",
+            &sous_agent_avec_schema("reviewer", json!({"type": "object"})),
+        )
+        .await;
+        put_type(
+            &db,
+            "t",
+            Some(::lymaille::SessionKind::Work),
+            Some("dev"),
+            &["dev"],
+        )
+        .await;
+        let alice = user_id(&db, "alice").await;
+        inserer_contexte_prive_avec_toolsets(&db, alice, "c1", Some("t"), &["G_watch"]).await;
+        let hub = Arc::new(crate::lymaille::interactive::hub::EventHub::new(None, 256));
+        let table = Arc::new(
+            crate::lymaille::DelegationSessions::new(
+                crate::lymaille::DelegationLimits::default(),
+                step_delegation(db.clone()),
+            )
+            .expect("la table de test se construit"),
+        );
+        // Le premier tour arme un minuteur lointain sur le pilote (`G_watch::minuter`) ; la
+        // seconde réponse ferme le tour.
+        let provider = Arc::new(::lymaille::ScriptedProvider::new(vec![
+            Ok(pad_call("G_watch::minuter(\"t-h7\", 3600)")),
+            Ok(final_text("armee")),
+        ]));
+        let mut deps = deps_with(
+            db.clone(),
+            Arc::new(fix::ScriptFactory(provider)),
+            Arc::clone(&hub),
+        );
+        deps.assemble.delegation = Some(Arc::clone(&table));
+        let manager = SessionManager::new(deps);
+        let alice = token_for(&db, "alice").await;
+        let armee = manager.open("alice", "c1", None).await.expect("session armee");
+        let ordinaire = manager
+            .open("alice", "c1", None)
+            .await
+            .expect("session ordinaire");
+        // Given : la session est épinglée dans ce processus — le premier tour arme le minuteur,
+        // le rafraîchissement de fin de tour épingle la session (`Must` (a) de
+        // `../interactive/manager.sdd`, case H1).
+        manager
+            .send("alice", &armee.id, "arme un minuteur".to_owned(), None)
+            .await
+            .expect("le premier tour est lance");
+        attendre_epinglage(&manager, &armee.id).await;
+        assert!(
+            !manager.is_pinned(&ordinaire.id),
+            "la session sans tour n'est pas epinglee"
+        );
+        let (status, body) = serve_json(
+            app(manager.clone(), db.clone()),
+            get_json("/api/v1/lymaille/conversations", &alice),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "la liste se relit : {body}");
+        let items = body["items"].as_array().expect("items en tableau");
+        assert_eq!(items.len(), 2, "deux resumés : {items:?}");
+        let ligne = |id: &SessionId| {
+            items
+                .iter()
+                .find(|item| item["id"] == json!(id.as_str()))
+                .unwrap_or_else(|| panic!("la session {id} est dans la liste"))
+        };
+        assert_eq!(
+            ligne(&armee.id)["armed"],
+            json!(true),
+            "la session epinglee dans ce processus est armee"
+        );
+        assert_eq!(
+            ligne(&ordinaire.id)["armed"],
+            json!(false),
+            "la session non epinglee n'est pas armee"
+        );
+        // Sans table de délégation, `armed` vaut `false` partout (le volet « sans délégation » ;
+        // la déclaration ts-rs `armed: boolean` est lue dans le test TypeScript existant —
+        // `les_corps_de_la_surface_de_session_sont_types_pour_typescript`).
+        let (db, _hub, manager) = setup().await;
+        let alice = token_for(&db, "alice").await;
+        let session = manager.open("alice", "c1", None).await.expect("session");
+        assert!(
+            !manager.is_pinned(&session.id),
+            "sans table de delegations, aucune session n'est epinglee"
+        );
+        let (status, body) = serve_json(
+            app(manager.clone(), db.clone()),
+            get_json("/api/v1/lymaille/conversations", &alice),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let items = body["items"].as_array().expect("items en tableau");
+        assert!(
+            items.iter().all(|item| item["armed"] == json!(false)),
+            "sans delegation, armed vaut false partout : {items:?}"
+        );
+    }
+
+    /// Attend (5 s max) que la tâche détachée du tour épingle la session : le minuteur armé
+    /// pendant le tour est rafraîchi en fin de tour (`refresh_pin`).
+    #[cfg(feature = "workflow")]
+    async fn attendre_epinglage(manager: &SessionManager, id: &SessionId) {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !manager.is_pinned(id) {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "la session n'a jamais ete epinglee"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
     }
 
     /// `Must` : texte du message borné — vide et > 32 Ko sont `422`, avant tout tour.
@@ -1653,6 +1809,13 @@ mod tests {
         for (nom, valeur, texte) in &derives {
             verifier_declaration(nom, valeur, texte);
         }
+        // Amendement du 2026-12-07 (case H7, DSD `FR-6`) : `SessionItem` porte `armed: boolean`.
+        let session_item =
+            std::fs::read_to_string(dir.join("SessionItem.ts")).expect("SessionItem.ts est écrit");
+        assert!(
+            session_item.contains("armed: boolean"),
+            "la déclaration SessionItem.ts porte `armed: boolean` : {session_item}"
+        );
         // Issue #72 (arbitré le 2026-11-16) : `CreateBody.agent` s'exporte `agent?: string`
         // (`#[ts(optional)]`) ; côté serde rien ne change — un corps sans `agent` reste accepté
         // et tombe sur `None` (l'agent par défaut du type du contexte, `DEC-28`).
@@ -1708,7 +1871,7 @@ mod tests {
     }
 
     /// Ligne de liste d'exemple (mêmes valeurs que la route `GET /conversations`) : la revue
-    /// rendue `done`, trois tours.
+    /// rendue `done`, trois tours, épinglée dans ce processus.
     fn session_item_exemple() -> super::SessionItem {
         super::SessionItem {
             id: "s1".to_owned(),
@@ -1717,6 +1880,7 @@ mod tests {
             kind: ::lymaille::SessionKind::Work,
             turns: 3,
             review: Some("done".to_owned()),
+            armed: true,
         }
     }
 }
@@ -2201,6 +2365,171 @@ pub(crate) mod fix {
             hub.clone(),
         ));
         (db, hub, hang, manager)
+    }
+
+    /// Step de délégation minimal du `Scenario` « la liste dit si une session est épinglée »
+    /// (amendement du 2026-12-07 de `./routes.sdd`, case H7) : le `SessionManager` de ce test ne
+    /// lance jamais d'avance — la table porte seulement l'épinglage posé par le test. Motif de
+    /// `../interactive/manager.rs` (`step_delegation`) : une inférence qui ne revient jamais.
+    #[cfg(feature = "workflow")]
+    pub fn step_delegation(db: DatabaseConnection) -> Arc<crate::workflow::subagent_step::SubagentStep> {
+        use crate::workflow::subagent_step::SubagentDeps;
+
+        let step = crate::workflow::subagent_step::SubagentStep::with_inference(
+            SubagentDeps {
+                db,
+                secrets: Arc::new(FixedSecret("cle-fixe")),
+                registry: Arc::new(ResourceRegistry::new()),
+                host: None,
+                upstream: Arc::default(),
+                #[cfg(feature = "embedding")]
+                embedding: None,
+            },
+            Arc::new(JamaisFabrique),
+        );
+        Arc::new(step)
+    }
+
+    /// Fabrique d'inférence du step de la table : une inférence qui ne revient jamais
+    /// (motif de `../interactive/manager.rs`).
+    #[cfg(feature = "workflow")]
+    struct JamaisFabrique;
+
+    #[cfg(feature = "workflow")]
+    impl crate::workflow::subagent_step::InferenceFactory for JamaisFabrique {
+        fn make(
+            &self,
+            _address: String,
+            _api_key: Option<String>,
+        ) -> Arc<dyn crate::workflow::subagent_step::DynInference> {
+            Arc::new(JamaisInference)
+        }
+    }
+
+    #[cfg(feature = "workflow")]
+    struct JamaisInference;
+
+    #[cfg(feature = "workflow")]
+    impl crate::workflow::subagent_step::DynInference for JamaisInference {
+        fn complete_dyn(
+            &self,
+            _request: InferenceRequest,
+        ) -> std::pin::Pin<
+            Box<dyn Future<Output = Result<InferenceResponse, ::lymaille::InferenceError>> + Send + '_>,
+        > {
+            Box::pin(std::future::pending())
+        }
+    }
+
+    /// Toolset de test qui déclare `watch` en dépendance : `minuter` arme un minuteur d'échéance
+    /// (motif de `../interactive/manager.rs`).
+    #[cfg(feature = "workflow")]
+    pub fn toolset_watch() -> Toolset {
+        let mut toolset = Toolset::new(
+            "G_watch".to_owned(),
+            "the toolset G_watch".to_owned(),
+            Semver::parse("1.0.0").expect("la version de fixture se parse"),
+            "import \"watch\" as w;\nfn minuter(id, secondes) { w::after(id, secondes) }".to_owned(),
+        )
+        .expect("le toolset de fixture se construit");
+        toolset = toolset
+            .with_dependency("watch".to_owned())
+            .expect("une dependance distincte est acceptee");
+        toolset
+    }
+
+    /// Écrit la version **active** d'un toolset au catalogue (motif de
+    /// `../interactive/manager.rs`).
+    #[cfg(feature = "workflow")]
+    pub async fn put_active_toolset(db: &DatabaseConnection, toolset: &Toolset) {
+        let active = serde_json::to_value(toolset).expect("l'actif se serialise");
+        let mut insert = Query::insert();
+        insert
+            .into_table(Alias::new("miryad_lymaille_catalog_toolsets"))
+            .columns([
+                Alias::new("toolset_id"),
+                Alias::new("version"),
+                Alias::new("active"),
+                Alias::new("draft"),
+                Alias::new("created_at"),
+            ])
+            .values(vec![
+                Expr::val(toolset.name()),
+                Expr::val(toolset.version().to_string()),
+                Expr::val(active),
+                Expr::null(),
+                Expr::val(chrono::Utc::now()),
+            ])
+            .expect("les colonnes et valeurs de fixture correspondent");
+        db.execute(&insert)
+            .await
+            .expect("ligne active de toolset inseree");
+    }
+
+    /// L'agent principal déclarant les sous-agents nommés (motif de
+    /// `../interactive/manager.rs`).
+    #[cfg(feature = "workflow")]
+    pub fn agent_deleguant(id: &str, sous_agents: &[&str]) -> AgentDefinition {
+        agent(id, AgentKind::Work).with_delegable(sous_agents.iter().map(|name| (*name).to_owned()).collect())
+    }
+
+    /// Sous-agent de test portant un schéma de sortie (motif de `../interactive/manager.rs`).
+    #[cfg(feature = "workflow")]
+    pub fn sous_agent_avec_schema(id: &str, schema: serde_json::Value) -> AgentDefinition {
+        AgentDefinition::new(id.to_owned(), AgentKind::Sub, "le prompt".to_owned())
+            .with_profile("qwen".to_owned())
+            .with_toolset_restriction(Vec::new())
+            .with_output_schema(schema)
+    }
+
+    /// Ligne de contexte privé `(owner, name)` de type `context_type` listant `toolsets`
+    /// (DEC-32 : la liste du contexte est la source des toolsets de la session).
+    #[cfg(feature = "workflow")]
+    pub async fn inserer_contexte_prive_avec_toolsets(
+        db: &DatabaseConnection,
+        owner_id: i32,
+        name: &str,
+        context_type: Option<&str>,
+        toolsets: &[&str],
+    ) {
+        let mut context = ToolsetContext::new(name.to_owned(), ContextLevel::User)
+            .expect("le contexte de fixture se construit");
+        for toolset in toolsets {
+            context = context
+                .with_toolset((*toolset).to_owned())
+                .expect("la liste du contexte accepte le toolset");
+        }
+        let value = serde_json::to_value(context).expect("le contexte se serialise");
+        let mut insert = Query::insert();
+        insert
+            .into_table(Alias::new("miryad_lymaille_user_contexts"))
+            .columns(["owner_id", "name", "context", "context_type", "created_at"])
+            .values(vec![
+                Expr::val(owner_id),
+                Expr::val(name),
+                Expr::val(value),
+                context_type.map_or_else(Expr::null, |nom| Expr::val(nom.to_owned())),
+                Expr::val(chrono::Utc::now()),
+            ])
+            .expect("les colonnes et valeurs de fixture correspondent");
+        db.execute(&insert).await.expect("ligne de contexte inseree");
+    }
+
+    /// Réponse appelant l'outil `rhai_pad` avec `script` (motif de `../interactive/manager.rs`).
+    #[cfg(feature = "workflow")]
+    pub fn pad_call(script: &str) -> InferenceResponse {
+        InferenceResponse::new(
+            Message::assistant(
+                String::new(),
+                None,
+                vec![::lymaille::ToolCall::new(
+                    "call-1",
+                    ::lymaille::RHAI_PAD_TOOL,
+                    json!({ "script": script }),
+                )],
+            ),
+            None,
+        )
     }
 
     pub fn hang_factory() -> Arc<Hang> {

@@ -209,6 +209,10 @@ mod tests {
     use crate::auth::MiryadAuthState;
     use crate::auth::MockOidcClient;
     use crate::auth::issue_token;
+    #[cfg(feature = "workflow")]
+    use crate::lymaille::DelegationLimits;
+    #[cfg(feature = "workflow")]
+    use crate::lymaille::DelegationSessions;
     use crate::lymaille::interactive::assemble::AssembleDeps;
     use crate::lymaille::interactive::assemble::DynInference;
     use crate::lymaille::interactive::assemble::InferenceFactory;
@@ -225,16 +229,26 @@ mod tests {
     use crate::lymaille::store::SeaEventLog;
     use crate::lymaille::store::test_support::test_db;
     use crate::users::resolve_user;
+    #[cfg(feature = "workflow")]
+    use crate::workflow::subagent_step::SubagentDeps;
+    #[cfg(feature = "workflow")]
+    use crate::workflow::subagent_step::SubagentStep;
 
     use ::lymaille::AgentDefinition;
     use ::lymaille::AgentKind;
     use ::lymaille::AgentStore as _;
+    #[cfg(feature = "workflow")]
+    use ::lymaille::Clock;
     use ::lymaille::ContextLevel;
     use ::lymaille::ContextType;
     use ::lymaille::Event;
     use ::lymaille::EventKind;
     use ::lymaille::EventSink as _;
+    #[cfg(feature = "workflow")]
+    use ::lymaille::InferenceRequest;
     use ::lymaille::InferenceResponse;
+    #[cfg(feature = "workflow")]
+    use ::lymaille::ManualClock;
     use ::lymaille::Message;
     use ::lymaille::ModelProfile;
     use ::lymaille::ProfileStore as _;
@@ -246,9 +260,17 @@ mod tests {
     use ::lymaille::SessionId;
     use ::lymaille::SessionStore as _;
     use ::lymaille::SystemClock;
+    #[cfg(feature = "workflow")]
+    use ::lymaille::Timer;
     use ::lymaille::Timestamp;
     use ::lymaille::ToolsetContext;
     use ::lymaille::TurnGate;
+    #[cfg(feature = "workflow")]
+    use ::lymaille::WatchSettings;
+    #[cfg(feature = "workflow")]
+    use ::lymaille::Watcher;
+    #[cfg(feature = "workflow")]
+    use ::lymaille::WatcherAction;
 
     /// Poivre des tokens API de test (valeur fixe, sans portée hors des tests).
     const PEPPER: &str = "sse-test-pepper";
@@ -624,6 +646,129 @@ mod tests {
         (db, hub, manager)
     }
 
+    // ── Lot 9, case H10 (./sse.sdd) : table des pilotes et horloge manuelle ──
+
+    /// Inférence qui ne revient jamais : le step de la table ne lance aucun run dans ce
+    /// `Scenario`. Le trait de `../../workflow/subagent_step.rs` se nomme par son chemin
+    /// complet : importé, il entre en résolution méthode et entre en collision avec le
+    /// `DynInference` de ce fichier (motif de `../interactive/manager.rs`).
+    #[cfg(feature = "workflow")]
+    struct JamaisInference;
+
+    #[cfg(feature = "workflow")]
+    impl crate::workflow::subagent_step::DynInference for JamaisInference {
+        fn complete_dyn(
+            &self,
+            _request: InferenceRequest,
+        ) -> std::pin::Pin<
+            Box<dyn Future<Output = Result<InferenceResponse, ::lymaille::InferenceError>> + Send + '_>,
+        > {
+            Box::pin(std::future::pending())
+        }
+    }
+
+    /// Fabrique d'inférence du step de la table : une inférence qui ne revient jamais.
+    #[cfg(feature = "workflow")]
+    struct JamaisFabrique;
+
+    #[cfg(feature = "workflow")]
+    impl crate::workflow::subagent_step::InferenceFactory for JamaisFabrique {
+        fn make(
+            &self,
+            _address: String,
+            _api_key: Option<String>,
+        ) -> Arc<dyn crate::workflow::subagent_step::DynInference> {
+            Arc::new(JamaisInference)
+        }
+    }
+
+    /// Le step de la table des pilotes : base de test, secrets de fixture, inférence qui ne
+    /// revient jamais (motif de `../interactive/manager.rs`).
+    #[cfg(feature = "workflow")]
+    fn step_jamais(db: DatabaseConnection) -> Arc<SubagentStep> {
+        let step = SubagentStep::with_inference(
+            SubagentDeps {
+                db,
+                secrets: Arc::new(FixedSecret("cle-fixe")),
+                registry: Arc::new(ResourceRegistry::new()),
+                host: None,
+                upstream: Arc::default(),
+                #[cfg(feature = "embedding")]
+                embedding: None,
+            },
+            Arc::new(JamaisFabrique),
+        );
+        Arc::new(step)
+    }
+
+    /// La table des pilotes du `Scenario` H10 : bornes passées (l'avance périodique ne tick
+    /// pas pendant le test), step [`step_jamais`], interrupteur des tours automatiques ouvert.
+    #[cfg(feature = "workflow")]
+    fn table_h10(db: DatabaseConnection) -> Arc<DelegationSessions> {
+        Arc::new(
+            DelegationSessions::new(
+                DelegationLimits {
+                    auto_turn_min_interval: Duration::from_secs(3_600),
+                    tick_interval: Duration::from_secs(3_600),
+                    ..DelegationLimits::default()
+                },
+                step_jamais(db),
+            )
+            .expect("la table de test se construit")
+            .with_watch(WatchSettings::default().allow_turn_launch(true)),
+        )
+    }
+
+    /// Mêmes dépendances que [`deps_with`], mais l'horloge, la table des pilotes et la porte de
+    /// tour sont choisis par le `Scenario` (case H10) : le gestionnaire s'avance à la main et la
+    /// fin d'un tour s'attend sur la porte.
+    #[cfg(feature = "workflow")]
+    fn deps_h10(
+        db: DatabaseConnection,
+        inference: Arc<dyn InferenceFactory>,
+        hub: Arc<EventHub>,
+        clock: Arc<dyn Clock>,
+        delegation: Arc<DelegationSessions>,
+        gate: TurnGate,
+    ) -> ManagerDeps {
+        ManagerDeps {
+            assemble: AssembleDeps {
+                db,
+                host_modules: Arc::new(crate::lymaille::host_module::HostModules::new()),
+                upstream: Arc::default(),
+                readers: Arc::new(ResourceRegistry::new()),
+                secrets: Arc::new(FixedSecret("cle-fixe")),
+                hub,
+                clock,
+                host: None,
+                #[cfg(feature = "embedding")]
+                embedding: None,
+                #[cfg(feature = "workflow")]
+                delegation: Some(delegation),
+                inference,
+                mcp: Arc::new(NoMcp),
+            },
+            gate,
+            turn_lock: None,
+            limits: Limits::default(),
+        }
+    }
+
+    /// Attend (5 s max) que la tâche détachée du tour soit finie : le permis du `TurnGate` meurt
+    /// avec elle, **après** le rafraîchissement de l'épinglage — la porte libérée prouve que le
+    /// rafraîchissement a eu lieu (motif de `../interactive/manager.rs`).
+    #[cfg(feature = "workflow")]
+    async fn attendre_tour_fin(gate: &TurnGate, id: &SessionId) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while gate.is_active(id) {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "le tour n'a jamais libere sa porte"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
     // ── Journal (issue #81, lot 3) ───────────────────────────────────────────
 
     /// Journal de test : battement ramené à 10 ms (les défauts de `LogConfig` sont verrouillés
@@ -868,6 +1013,136 @@ mod tests {
             datas[2]["kind"],
             json!({"type": "run_interrupted", "run": "r1", "session": handle.id.as_str()}),
             "l'interruption ne porte que les identifiants du run et de sa session"
+        );
+    }
+
+    /// Scenario « un tour lancé par un watcher arrive sur le flux sans message préalable »
+    /// (2026-12-07, case H10) : une session épinglée dont un minuteur d'échéance est armé et un
+    /// watcher `LaunchTurn` sur la source `timer` ; la connexion SSE est ouverte, le gestionnaire
+    /// est avancé d'un pas — le flux reçoit `auto_turn_started`, `turn_started` puis `turn_ended`
+    /// (issue `valid`) ; aucun événement `user_message` n'est fabriqué par le flux ; le flux
+    /// reste ouvert après `turn_ended` (un événement hôte publié ensuite l'atteint).
+    // sse.sdd (Scenario « un tour lancé par un watcher arrive sur le flux sans message
+    // préalable », case H10) : le test vérifie chaque assertion du Scenario d'un tenant —
+    // découper le test en sous-fonctions masquerait la couverture du Scenario (précédent
+    // `./../interactive/manager.rs` case H4).
+    #[allow(
+        clippy::too_many_lines,
+        reason = "sse.sdd Scenario case H10 : le test vérifie chaque assertion d'un tenant, le découper masquerait la couverture"
+    )]
+    #[cfg(feature = "workflow")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn un_tour_lance_par_un_watcher_arrive_sur_le_flux_sans_message_prealable() {
+        let db = test_db().await;
+        install(&db).await;
+        let horloge = Arc::new(ManualClock::new(Timestamp::from_millis(1_000_000)));
+        let table = table_h10(db.clone());
+        let hub = Arc::new(EventHub::new(None, 256));
+        // Le fournisseur scripté répond au tour humain, puis au tour automatique du watcher.
+        let provider = Arc::new(ScriptedProvider::new(vec![
+            Ok(final_text("reponse de tour")),
+            Ok(final_text("relance servie")),
+        ]));
+        let gate = TurnGate::new();
+        let brute = Arc::clone(&horloge);
+        let clock: Arc<dyn Clock> = brute;
+        let manager = SessionManager::new(deps_h10(
+            db.clone(),
+            Arc::new(ScriptFactory(Arc::clone(&provider))),
+            Arc::clone(&hub),
+            clock,
+            Arc::clone(&table),
+            gate.clone(),
+        ));
+        let alice = token_for(&db, "alice").await;
+        let handle = manager.open("alice", "c1", None).await.expect("ouverture");
+        // Le premier tour crée le pilote ; il se termine sans rien armer (session non épinglée).
+        manager
+            .send("alice", &handle.id, "bonjour".to_owned(), None)
+            .await
+            .expect("le tour humain est lance");
+        attendre_tour_fin(&gate, &handle.id).await;
+        // Le `Given` du Scenario : un minuteur d'échéance échu 60 s plus tard, un watcher
+        // `LaunchTurn` sur la source `timer`, puis l'épinglage de la session.
+        let pilote = table.get(&handle.id).expect("le pilote est dans la table");
+        pilote
+            .driver
+            .timers()
+            .add(Timer::deadline("t-h10", Timestamp::from_millis(1_060_000)))
+            .expect("le minuteur s'arme");
+        pilote
+            .driver
+            .watchers()
+            .add(
+                Watcher::new(
+                    "w-h10",
+                    "timer",
+                    "true",
+                    WatcherAction::LaunchTurn("relance".to_owned()),
+                )
+                .expect("le watcher de test se construit"),
+            )
+            .expect("le watcher s'arme");
+        let _issue = table.pin(&handle.id, horloge.now());
+        assert!(table.is_pinned(&handle.id), "la session est epinglee");
+        // Le minuteur échoit 120 s plus tard ; la connexion SSE est ouverte sur la session.
+        horloge.advance(Duration::from_secs(120));
+        let response = get_events(&manager, &db, &alice, handle.id.as_str()).await;
+        assert_eq!(response.status(), axum::http::StatusCode::OK, "le flux s'ouvre");
+        let mut body = body_stream(response);
+        // Le gestionnaire est avancé d'un pas : le watcher tire et le tour automatique démarre.
+        let demarres = manager.tick_once().await;
+        assert_eq!(demarres, 1, "le watcher declenche un tour automatique");
+        let buffer = read_until(&mut body, |text| text.contains("event: turn_ended")).await;
+        let auto = buffer
+            .find("event: auto_turn_started")
+            .expect("auto_turn_started emis");
+        let started = buffer.find("event: turn_started").expect("turn_started emis");
+        let ended = buffer.find("event: turn_ended").expect("turn_ended emis");
+        assert!(
+            auto < started && started < ended,
+            "l'ordre est respecte : {buffer}"
+        );
+        assert!(
+            !buffer.contains("user_message"),
+            "aucun evenement user_message n'est fabrique par le flux : {buffer}"
+        );
+        let datas: Vec<serde_json::Value> = buffer
+            .lines()
+            .filter_map(|line| line.strip_prefix("data: "))
+            .map(|line| serde_json::from_str(line).expect("le data est du JSON"))
+            .collect();
+        let demarrage = datas
+            .iter()
+            .find(|data| data["kind"]["type"] == json!("auto_turn_started"))
+            .expect("le data d'auto_turn_started est servi");
+        assert_eq!(
+            demarrage["kind"]["watchers"],
+            json!(["w-h10"]),
+            "le demarrage porte l'identifiant du watcher : {demarrage}"
+        );
+        let fin = datas
+            .iter()
+            .find(|data| data["kind"]["type"] == json!("turn_ended"))
+            .expect("le data de turn_ended est servi");
+        assert_eq!(
+            fin["kind"]["outcome"],
+            json!("valid"),
+            "le tour rendu est valide : {fin}"
+        );
+        assert_eq!(
+            fin["kind"]["response"],
+            json!("relance servie"),
+            "le tour automatique rend la reponse scriptee : {fin}"
+        );
+        // Le flux reste ouvert après `turn_ended` : un événement hôte publié ensuite l'atteint
+        // (un flux fermé ne rendrait jamais ce fragment).
+        hub.publish_host(&handle.id, "h.apres", json!({}))
+            .expect("la publication hote est valide");
+        let suite = read_until(&mut body, |text| text.contains("event: host")).await;
+        assert!(
+            suite.contains("h.apres"),
+            "le flux reste ouvert apres turn_ended : {suite}"
         );
     }
 

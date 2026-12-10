@@ -779,12 +779,9 @@ impl SessionManager {
     }
 
     /// La session `id` est-elle épinglée dans la table des pilotes ? (`Must` (a) de
-    /// ./manager.sdd, amendement du 2026-12-07) — sans table de délégation, jamais.
-    // Allow conservé : la boucle d'avance (case H3) passe par la table (`pinned()`), pas par
-    // cette méthode ; dans un build bibliothèque (sans tests), aucun consommateur de production —
-    // l'indicateur `armed` de ../http/routes.sdd (case H7) le complètera. ./manager.sdd.
+    /// ./manager.sdd, amendement du 2026-12-07) — sans table de délégation, jamais. Consommée par
+    /// l'indicateur `armed` de ../http/routes.sdd (case H7).
     #[cfg(feature = "workflow")]
-    #[allow(dead_code)]
     #[must_use]
     pub(crate) fn is_pinned(&self, id: &SessionId) -> bool {
         is_pinned_here(&self.inner, id)
@@ -1487,6 +1484,8 @@ mod tests {
     use crate::lymaille::interactive::assemble::AssembleDeps;
     use crate::lymaille::interactive::assemble::DynInference;
     use crate::lymaille::interactive::assemble::InferenceFactory;
+    #[cfg(feature = "workflow")]
+    use crate::lymaille::interactive::event::SessionEvent;
     use crate::lymaille::interactive::event::SessionEventKind;
     use crate::lymaille::interactive::hub::EventHub;
     use crate::lymaille::interactive::hub::EventRelay;
@@ -3788,6 +3787,47 @@ mod tests {
         Arc::new(step)
     }
 
+    /// Fabrique d'inférence du step portant le provider scripté des runs de sous-agent (case H9) :
+    /// le trait du step se nomme par son chemin complet — même raison que [`JamaisFabrique`]
+    /// (motif de `FabriqueScriptee` de `./assemble.rs`).
+    #[cfg(feature = "workflow")]
+    struct FabriqueScriptee(Arc<ScriptedProvider>);
+
+    #[cfg(feature = "workflow")]
+    impl crate::workflow::subagent_step::InferenceFactory for FabriqueScriptee {
+        fn make(
+            &self,
+            _address: String,
+            _api_key: Option<String>,
+        ) -> Arc<dyn crate::workflow::subagent_step::DynInference> {
+            let provider: Arc<dyn crate::workflow::subagent_step::DynInference> = self.0.clone();
+            provider
+        }
+    }
+
+    /// Le step dont les runs de sous-agent lisent leur réponse dans le provider scripté (case H9) :
+    /// mêmes `SubagentDeps` que [`step_delegation`], le run lancé par `delegate` se mène jusqu'à
+    /// son `result::submit`.
+    #[cfg(feature = "workflow")]
+    fn step_delegation_avec_provider(
+        db: DatabaseConnection,
+        provider: Arc<ScriptedProvider>,
+    ) -> Arc<SubagentStep> {
+        let step = SubagentStep::with_inference(
+            SubagentDeps {
+                db,
+                secrets: Arc::new(FixedSecret("cle-fixe")),
+                registry: Arc::new(ResourceRegistry::new()),
+                host: None,
+                upstream: Arc::default(),
+                #[cfg(feature = "embedding")]
+                embedding: None,
+            },
+            Arc::new(FabriqueScriptee(provider)),
+        );
+        Arc::new(step)
+    }
+
     /// La table des pilotes de test : bornes passées, step [`step_delegation`].
     #[cfg(feature = "workflow")]
     fn table_pilotes_avec(db: DatabaseConnection, limites: DelegationLimits) -> Arc<DelegationSessions> {
@@ -5182,6 +5222,217 @@ mod tests {
             provider.requests().len(),
             2,
             "seul le tour humain a appelé le fournisseur"
+        );
+    }
+
+    // ── Lot 9, run H-c, case H9 — tour relancé par un watcher (`Must` (d) de ./manager.sdd) ──
+
+    /// Toolset de test qui déclare `watch` et `delegate` en dépendances : `armer` pose un watcher
+    /// `LaunchTurn` sur la source `subagent`, `lancer` démarre un run de `reviewer` (case H9 ;
+    /// DEC-32 : le pad n'atteint ces modules que par un jeu d'outils qui les déclare — motif de
+    /// `./assemble.rs`).
+    #[cfg(feature = "workflow")]
+    fn toolset_h9() -> Toolset {
+        let mut toolset = Toolset::new(
+            "G_h9".to_owned(),
+            "the toolset G_h9".to_owned(),
+            Semver::parse("1.0.0").expect("la version de fixture se parse"),
+            "import \"watch\" as w;\nimport \"delegate\" as d;\nfn armer(id, texte) { w::launch_on(id, \"subagent\", \"true\", texte) }\nfn lancer(texte) { d::start(\"reviewer\", texte) }".to_owned(),
+        )
+        .expect("le toolset de fixture se construit");
+        toolset = toolset
+            .with_dependency("watch".to_owned())
+            .expect("une dependance distincte est acceptee");
+        toolset = toolset
+            .with_dependency("delegate".to_owned())
+            .expect("une dependance distincte est acceptee");
+        toolset
+    }
+
+    /// Table des pilotes dont l'hôte autorise les tours automatiques et dont le step porte le
+    /// provider scripté des runs de sous-agent (case H9) : le run lancé par `delegate` se mène
+    /// jusqu'à son `result::submit`. Bornes et [`step_delegation_avec_provider`].
+    #[cfg(feature = "workflow")]
+    fn table_pilotes_avec_tours_autorises_et_step(
+        db: DatabaseConnection,
+        limites: DelegationLimits,
+        provider: Arc<ScriptedProvider>,
+    ) -> Arc<DelegationSessions> {
+        Arc::new(
+            DelegationSessions::new(limites, step_delegation_avec_provider(db, provider))
+                .expect("la table de test se construit")
+                .with_watch(WatchSettings::default().allow_turn_launch(true)),
+        )
+    }
+
+    /// Attend (5 s max) le `TurnEnded` du tour humain **et** le `RunEnded` du run, dans l'ordre
+    /// qu'ils prennent sur le flux (le run peut se conclure pendant le tour comme après) ; rend
+    /// tous les événements reçus — l'absence de la tâche du run et de son résultat se lit sur
+    /// l'ensemble (case H9).
+    #[cfg(feature = "workflow")]
+    async fn attend_tour_et_run(sub: &mut Subscription) -> Vec<SessionEvent> {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let mut recus = Vec::new();
+        let mut tour_fin = false;
+        let mut run_fin = false;
+        while !(tour_fin && run_fin) {
+            let evenement = tokio::time::timeout(Duration::from_secs(5), sub.recv())
+                .await
+                .expect("un evenement arrive avant 5 s")
+                .expect("le canal est ouvert");
+            if matches!(evenement.kind, SessionEventKind::TurnEnded { .. }) {
+                tour_fin = true;
+            } else if matches!(evenement.kind, SessionEventKind::RunEnded { .. }) {
+                run_fin = true;
+            }
+            recus.push(evenement);
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "le tour humain et le run ne se sont pas conclus"
+            );
+        }
+        recus
+    }
+
+    /// Scenario « un watcher d'une session épinglée relance le tour de l'agent » (lot 9, run H-c,
+    /// case H9 ; `Must` (d) de ./manager.sdd) : le premier tour arme un watcher `LaunchTurn` sur
+    /// la source `subagent` et lance un run de `reviewer` (toolset `G_h9`) ; le run se conclut —
+    /// `RunEnded` arrive sur le flux sans la tâche du run ni son résultat — puis l'avance déclenche
+    /// le watcher : un tour automatique se déroule avec le texte fixe du watcher,
+    /// `AutoTurnStarted` précède `TurnStarted`, et la session reste épinglée (le watcher n'est pas
+    /// retiré à son tir — le watcher armé tient l'épinglage).
+    // manager.sdd (Scenario « un watcher d'une session épinglée relance le tour de l'agent »,
+    // case H9) : le test vérifie chaque assertion du Scenario d'un tenant — découper le test en
+    // sous-fonctions masquerait la couverture du Scenario (précédent `assemble.rs` `assemble_with`).
+    #[allow(
+        clippy::too_many_lines,
+        reason = "manager.sdd Scenario case H9 : le test vérifie chaque assertion d'un tenant, le découper masquerait la couverture"
+    )]
+    #[cfg(feature = "workflow")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn un_watcher_d_une_session_epinglee_relance_le_tour_de_l_agent() {
+        // Les deux marqueurs dont l'absence est vérifiée sur le flux : la tâche du run lancé au
+        // premier tour et le résultat de ce run (les `const` précèdent les statements).
+        const TACHE: &str = "inspecter la chose";
+        const RAPPORT: &str = "rapport-h9";
+        let db = test_db().await;
+        wire_catalog(&db).await;
+        let alice = compte(&db, "alice", false).await;
+        put_active_toolset(&db, &toolset_h9()).await;
+        put_agent(&db, &alice, &agent_deleguant("dev", &["reviewer"])).await;
+        put_agent(
+            &db,
+            &alice,
+            &sous_agent_avec_schema("reviewer", json!({"type": "object"})),
+        )
+        .await;
+        put_type(&db, "t", Some(SessionKind::Work), Some("dev"), &["dev"]).await;
+        inserer_contexte_prive_avec_toolsets(&db, alice.user_id, "c1", Some("t"), &["G_h9"]).await;
+        let horloge = Arc::new(ManualClock::new(Timestamp::from_millis(1_000_000)));
+        // Le run de sous-agent lit sa réponse dans le provider scripté : `result::submit` conclut
+        // le run — le résultat porte le marqueur [`RAPPORT`] dont l'absence est vérifiée sur le flux.
+        let sous_provider = Arc::new(ScriptedProvider::new(vec![Ok(pad_call(
+            r#"result::submit(#{ verdict: "rapport-h9" })"#,
+        ))]));
+        let table = table_pilotes_avec_tours_autorises_et_step(
+            db.clone(),
+            DelegationLimits {
+                auto_turn_min_interval: Duration::from_secs(3_600),
+                tick_interval: Duration::from_secs(3_600),
+                ..DelegationLimits::default()
+            },
+            Arc::clone(&sous_provider),
+        );
+        let gate = TurnGate::new();
+        // Le premier tour arme le watcher sur la source `subagent` puis lance le run — la tâche
+        // ([`TACHE`]) et le résultat ([`RAPPORT`]) sont les deux marqueurs dont l'absence est
+        // vérifiée sur le flux.
+        let provider = Arc::new(ScriptedProvider::new(vec![
+            Ok(pad_call(
+                "G_h9::armer(\"w-h9\", \"relance\"); G_h9::lancer(\"inspecter la chose\")",
+            )),
+            Ok(final_text("arme et lance")),
+            Ok(final_text("relance servie")),
+        ]));
+        let brute = Arc::clone(&horloge);
+        let clock: Arc<dyn Clock> = brute;
+        let deps = deps_delegation(
+            db.clone(),
+            Arc::new(ScriptFactory(Arc::clone(&provider))),
+            clock,
+            gate.clone(),
+            Some(Arc::clone(&table)),
+            Limits::default(),
+        );
+        let manager = SessionManager::new(deps);
+        let handle = manager.open("alice", "c1", None).await.expect("ouverture");
+        let mut sub = manager.subscribe("alice", &handle.id).await.expect("abonnement");
+        manager
+            .send("alice", &handle.id, "arme et lance".to_owned(), None)
+            .await
+            .expect("le tour humain est lance");
+        // Le tour humain et le run se concluent — dans l'ordre qu'ils prennent sur le flux.
+        let recus = attend_tour_et_run(&mut sub).await;
+        attendre_tour_fin(&gate, &handle.id).await;
+        assert!(
+            manager.is_pinned(&handle.id),
+            "la session est epinglee : le watcher arme en fin de tour"
+        );
+        // Ni la tâche du run ni son résultat n'apparaissent dans le flux : chaque événement reçu
+        // est sérialisé et vérifié — `RunEnded` ne porte que l'identifiant du run et sa classe.
+        for evenement in &recus {
+            let rendu = serde_json::to_string(evenement).expect("l'evenement se serialise");
+            assert!(
+                !rendu.contains(TACHE) && !rendu.contains(RAPPORT),
+                "ni la tache du run ni son resultat ne paraissent dans le flux : {rendu}"
+            );
+        }
+        // L'avance déclenche le watcher : un tour automatique démarre avec le texte fixe du
+        // watcher ; `AutoTurnStarted` précède le tour.
+        let demarres = manager.tick_once().await;
+        assert_eq!(demarres, 1, "le watcher declenche un tour automatique");
+        let evenement = tokio::time::timeout(Duration::from_secs(5), sub.recv())
+            .await
+            .expect("un evenement arrive avant 5 s")
+            .expect("le canal est ouvert");
+        match &evenement.kind {
+            SessionEventKind::AutoTurnStarted { watchers } => assert_eq!(
+                watchers,
+                &vec!["w-h9".to_owned()],
+                "l'abonne recoit les watchers du rapport : {evenement:?}"
+            ),
+            autre => panic!("AutoTurnStarted attendu en receipt : {autre:?}"),
+        }
+        attendre_tour_fin(&gate, &handle.id).await;
+        let kinds = drain(&mut sub).await;
+        assert!(
+            matches!(kinds.first(), Some(SessionEventKind::TurnStarted { .. })),
+            "auto_turn_started precede turn_started : {kinds:?}"
+        );
+        assert!(
+            matches!(
+                kinds.last(),
+                Some(SessionEventKind::TurnEnded { response, .. }) if response == "relance servie"
+            ),
+            "le tour automatique rend la reponse scriptee : {kinds:?}"
+        );
+        let requetes = provider.requests();
+        let derniere = requetes.last().expect("le tour a appele le fournisseur");
+        assert_eq!(
+            dernier_texte_utilisateur(derniere),
+            "relance",
+            "le texte du tour est le message fixe du watcher"
+        );
+        // La session reste épinglée : le watcher n'est pas retiré à son tir — le watcher armé
+        // tient l'épinglage (`Must` (a) de ./manager.sdd).
+        assert!(
+            manager.is_pinned(&handle.id),
+            "la session reste epinglee apres le tir"
+        );
+        let pilote = table.get(&handle.id).expect("le pilote est dans la table");
+        assert!(
+            !pilote.driver.watchers().watchers().is_empty(),
+            "le watcher est toujours arme dans le pilote"
         );
     }
 }
