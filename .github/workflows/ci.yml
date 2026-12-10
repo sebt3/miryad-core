@@ -91,8 +91,8 @@ jobs:
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
 
-      - name: Installer cargo-hack (action épinglée, tag publié v2.90.11 du 2026-11-26)
-        uses: taiki-e/install-action@v2.90.11
+      - name: Installer cargo-hack (action épinglée, tag publié v2.90.14 du 2026-12-04)
+        uses: taiki-e/install-action@v2.90.14
         with:
           tool: cargo-hack
 
