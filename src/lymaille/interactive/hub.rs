@@ -303,8 +303,6 @@ impl EventHub {
     /// [`LymailleError::InvalidDefinition`] (`MRD-LYMAILLE-004`, texte `delegation event invalid`) :
     /// toute autre variante, liste `watchers` vide ou de plus de [`DELEGATION_WATCHERS_MAX`]
     /// entrées, ou identifiant de watcher vide — rien n'est alors diffusé.
-    // Allow provisoire : consommateur ./manager.sdd, run H-b (./hub.sdd, amendement du 2026-12-07).
-    #[allow(dead_code)]
     pub(crate) fn publish_delegation(
         &self,
         id: &SessionId,

@@ -69,8 +69,9 @@ use crate::lymaille::store::LymailleStores;
 use super::assemble::AssembleDeps;
 #[cfg(feature = "workflow")]
 use super::assemble::AssembledSession;
-use super::assemble::assemble_session;
 #[cfg(feature = "workflow")]
+use super::assemble::assemble_auto_session;
+use super::assemble::assemble_session;
 use super::event::SessionEventKind;
 use super::hub::EventHub;
 use super::hub::RelayCommand;
@@ -411,7 +412,9 @@ impl SessionManager {
     }
 
     /// Lance le tour `text` de la session `id` en tâche détachée ; le jeton `forward` ne vit que
-    /// pendant ce tour.
+    /// pendant ce tour. Délègue au chemin partagé [`start_turn`](Self::start_turn) avec le jeton
+    /// interactif et aucun watcher (`Must` (d) de ./manager.sdd : `send` et `send_auto` partagent
+    /// un même chemin interne).
     ///
     /// # Errors
     ///
@@ -423,6 +426,74 @@ impl SessionManager {
         id: &SessionId,
         text: String,
         token: Option<Zeroizing<String>>,
+    ) -> Result<(), LymailleError> {
+        self.start_turn(subject, id, text, token, None).await
+    }
+
+    /// Lance un tour automatique demandé par des watchers (`Must` (d) de ./manager.sdd, case H4) :
+    /// le message fixe des watchers (`text`) et les identifiants des demandeurs (`watchers`).
+    /// Délègue au chemin partagé [`start_turn`](Self::start_turn) avec le jeton `None` et
+    /// `watchers` — `AutoTurnStarted` est publié après les permis et avant la tâche détachée. Une
+    /// session fermée ou absente rend `NotFound` et son pilote est oublié ; un tour actif abandonne
+    /// la demande (`Conflict`, trace à message fixe — la source se redéclenchera).
+    ///
+    /// # Errors
+    ///
+    /// [`LymailleError::NotFound`] (session absente, fermée ou d'un autre),
+    /// [`LymailleError::Forbidden`] (principal inconnu), [`LymailleError::Conflict`] (`turn active`).
+    #[cfg(feature = "workflow")]
+    pub(crate) async fn send_auto(
+        &self,
+        subject: &str,
+        id: &SessionId,
+        text: String,
+        watchers: Vec<String>,
+    ) -> Result<(), LymailleError> {
+        match self.start_turn(subject, id, text, None, Some(watchers)).await {
+            Ok(()) => Ok(()),
+            // Session fermée ou absente : le `NotFound` indiscernable, et le pilote est oublié de
+            // la table (épinglage compris).
+            Err(error @ LymailleError::NotFound(_)) => {
+                forget_pilot(&self.inner, id);
+                Err(error)
+            }
+            // Tour actif : la demande est abandonnée — la source se redéclenchera (le watcher reste
+            // armé) ; trace à message fixe, sans contenu.
+            Err(error @ LymailleError::Conflict(_)) => {
+                warn_auto_turn_abandoned();
+                Err(error)
+            }
+            // Toute autre erreur remonte telle quelle ; le pilote reste en place.
+            Err(other) => Err(other),
+        }
+    }
+
+    /// Chemin interne partagé par [`send`](Self::send) et [`send_auto`](Self::send_auto)
+    /// (`Must` (d) de ./manager.sdd) : seuls l'origine du jeton (`None` pour un tour automatique)
+    /// et l'assemblage diffèrent. `watchers` à `Some` désigne un tour automatique : `AutoTurnStarted`
+    /// est publié après les permis (porte locale, puis partagée) et **avant** la tâche détachée —
+    /// jamais après un `Conflict` — et la tâche est assemblée par
+    /// [`assemble_auto_session`](super::assemble::assemble_auto_session) (jeton `None`).
+    ///
+    /// # Errors
+    ///
+    /// [`LymailleError::NotFound`] (session absente, fermée ou d'un autre),
+    /// [`LymailleError::Forbidden`] (principal inconnu), [`LymailleError::Conflict`] (`turn active`).
+    // manager.sdd (`Must` (d)) : le chemin partagé `send`/`send_auto` suit la spec dans l'ordre
+    // cloisonnement → session fermée → permis locaux → permis partagés → publication de
+    // `AutoTurnStarted` → tâche détachée ; le découper en sous-fonctions masquerait l'ordre du
+    // contrat (précédent `assemble.rs` `assemble_with`).
+    #[allow(
+        clippy::too_many_lines,
+        reason = "manager.sdd Must (d) : le chemin partagé suit l'ordre du contrat, le découper masquerait l'ordre"
+    )]
+    async fn start_turn(
+        &self,
+        subject: &str,
+        id: &SessionId,
+        text: String,
+        token: Option<Zeroizing<String>>,
+        watchers: Option<Vec<String>>,
     ) -> Result<(), LymailleError> {
         let caller = self.principal(subject).await?;
         let state = self.readable(subject, id).await?;
@@ -459,6 +530,12 @@ impl SessionManager {
         // Le jeton de perte de bail du permis partagé traverse l'assemblage : le `TurnRunner`
         // partage ce bail au lieu de reprendre un second verrou (`./assemble.rs`).
         let lease = shared.as_ref().map(::lymaille::TurnPermit::lost);
+        // Tour automatique (`Must` (d)) : `AutoTurnStarted` est publié après les permis — jamais
+        // après un `Conflict` — et avant la tâche détachée ; les watchers du rapport nomment les
+        // demandeurs.
+        if let Some(watchers) = &watchers {
+            publier_auto_turn_demarre(&self.inner, id, watchers);
+        }
         let entry = self.touch(subject, id);
         // L'entrée repart vierge d'annulation : l'anse du tour précédent n'a plus de prise,
         // le drapeau attend une annulation arrivée avant la publication de l'anse du tour.
@@ -475,38 +552,60 @@ impl SessionManager {
             .map_or(TurnId::new(1), |last| last.next());
         let inner = Arc::clone(&self.inner);
         let session = id.clone();
+        #[cfg(feature = "workflow")]
+        let auto = watchers.is_some();
         // Le tour est une tâche **détachée** : ni la requête ni l'abonné SSE ne l'annulent ;
         // les deux permis du verrou meurent avec elle (`Must` de `./manager.sdd`). Le jeton
-        // `forward` ne vit que dans cette tâche, jamais dans la mémoire du gestionnaire.
+        // `forward` ne vit que dans cette tâche, jamais dans la mémoire du gestionnaire. Un tour
+        // automatique s'assemble avec le jeton `None` (`Must` (d)).
         tokio::spawn(async move {
             let _permit = permit;
             let _shared = shared;
-            let mut assembled = match assemble_session(
-                &inner.deps.assemble,
-                &caller,
-                kind,
-                &agent_id,
-                &session,
-                token,
-                lease,
-            )
-            .await
-            {
-                Ok(assembled) => assembled,
-                Err(error) => {
-                    // Le détail reste dans la trace serveur ; le client ne voit que le texte fixe.
-                    tracing::warn!(error = %error, "lymaille manager: assembly failed, turn abandoned");
-                    let at = inner.deps.assemble.clock.now();
-                    inner.deps.assemble.hub.emit(Event::new(
-                        session.clone(),
-                        at,
-                        EventKind::TurnEnded {
-                            turn,
-                            outcome: Outcome::Failed,
-                            response: ASSEMBLY_FAILED_TEXT.to_owned(),
-                        },
-                    ));
-                    return;
+            let mut assembled = {
+                #[cfg(feature = "workflow")]
+                let result = if auto {
+                    assemble_auto_session(&inner.deps.assemble, &caller, kind, &agent_id, &session, lease)
+                        .await
+                } else {
+                    assemble_session(
+                        &inner.deps.assemble,
+                        &caller,
+                        kind,
+                        &agent_id,
+                        &session,
+                        token,
+                        lease,
+                    )
+                    .await
+                };
+                #[cfg(not(feature = "workflow"))]
+                let result = assemble_session(
+                    &inner.deps.assemble,
+                    &caller,
+                    kind,
+                    &agent_id,
+                    &session,
+                    token,
+                    lease,
+                )
+                .await;
+                match result {
+                    Ok(assembled) => assembled,
+                    Err(error) => {
+                        // Le détail reste dans la trace serveur ; le client ne voit que le texte fixe.
+                        tracing::warn!(error = %error, "lymaille manager: assembly failed, turn abandoned");
+                        let at = inner.deps.assemble.clock.now();
+                        inner.deps.assemble.hub.emit(Event::new(
+                            session.clone(),
+                            at,
+                            EventKind::TurnEnded {
+                                turn,
+                                outcome: Outcome::Failed,
+                                response: ASSEMBLY_FAILED_TEXT.to_owned(),
+                            },
+                        ));
+                        return;
+                    }
                 }
             };
             *lock(&entry.cancel) = Some(assembled.cancel().clone());
@@ -696,13 +795,15 @@ impl SessionManager {
     /// `max_pin_duration` sont désépinglés, leur pilote reste jusqu'au déchargement ; (3) chaque
     /// session épinglée est avancée (`DelegationDriver::tick`) — une erreur de `tick` laisse une
     /// trace `warn` à message fixe et passe à la session suivante ; chaque watcher désarmé du
-    /// rapport est publié (`WatcherDisarmed`) ; un pilote qui n'est plus armé est désépinglé.
-    /// Sérialisée par le verrou async du gestionnaire : une session épinglée n'est jamais avancée
-    /// deux fois en parallèle. Sans table des pilotes, inert.
+    /// rapport est publié (`WatcherDisarmed`) ; le tour automatique du rapport est lancé
+    /// ([`send_auto`](Self::send_auto)) sous le sujet de la session et compte dans le nombre de
+    /// tours **démarrés** (`Must` (d), case H4) — `NotFound` et `Forbidden` oublient le pilote,
+    /// `Conflict` est déjà tracé ; un pilote qui n'est plus armé est désépinglé. Sérialisée par le
+    /// verrou async du gestionnaire : une session épinglée n'est jamais avancée deux fois en
+    /// parallèle. Sans table des pilotes, inert.
     ///
-    /// Case H3 : un `auto_turn` du rapport est **consommé et ignoré** — `send_auto` arrive à la
-    /// case suivante (Tasks de ./manager.sdd) ; le nombre de tours automatiques **démarrés** est
-    /// donc toujours 0 à cette case.
+    /// Rend le nombre de tours automatiques **démarrés** par cette avance (`send_auto` a rendu
+    /// `Ok`).
     #[cfg(feature = "workflow")]
     pub(crate) async fn tick_once(&self) -> usize {
         let _garde = self.inner.advance_lock.lock().await;
@@ -712,28 +813,39 @@ impl SessionManager {
         let maintenant = self.inner.deps.assemble.clock.now();
         // (2) Les épinglages expirés sont désépinglés ; leur pilote reste jusqu'au déchargement.
         let _expires = table.expire(maintenant);
+        let mut demarres = 0usize;
         // (3) Les sessions épinglées sont avancées, une par une.
         for (id, entree) in table.pinned() {
-            let rapport = match entree
+            let Ok(rapport) = entree
                 .driver
                 .tick(maintenant, self.inner.deps.gate.is_active(&id))
-            {
-                Ok(rapport) => rapport,
-                Err(erreur) => {
-                    tracing::warn!(error = %erreur, "lymaille manager: delegation tick failed, session skipped");
-                    continue;
-                }
+            else {
+                tracing::warn!("lymaille manager: delegation tick failed, session skipped");
+                continue;
             };
             for watcher in &rapport.disarmed {
                 publier_watcher_desarme(&self.inner, &id, watcher);
             }
-            // Case H3 : `send_auto` n'existe pas encore — `auto_turn` est consommé et ignoré.
-            let _ = rapport.auto_turn;
+            // Case H4 (`Must` (d)) : le tour automatique du rapport est lancé sous le sujet de la
+            // session ; `NotFound` et `Forbidden` oublient le pilote, `Conflict` est déjà tracé
+            // par `send_auto`, toute autre erreur laisse le pilote en place.
+            if let Some(auto_turn) = rapport.auto_turn {
+                match self
+                    .send_auto(&entree.subject, &id, auto_turn.text, auto_turn.watchers)
+                    .await
+                {
+                    Ok(()) => demarres = demarres.saturating_add(1),
+                    Err(LymailleError::NotFound(_) | LymailleError::Forbidden(_)) => {
+                        table.forget(&id);
+                    }
+                    Err(_) => {}
+                }
+            }
             if !entree.driver.is_armed() {
                 table.unpin(&id);
             }
         }
-        0
+        demarres
     }
 
     // ── Aides internes ──────────────────────────────────────────────────────
@@ -1193,9 +1305,31 @@ fn publier_watcher_desarme(inner: &Inner, id: &SessionId, watcher: &str) {
     let kind = SessionEventKind::WatcherDisarmed {
         watcher: watcher.to_owned(),
     };
-    if let Err(erreur) = inner.deps.assemble.hub.publish_delegation(id, kind) {
-        tracing::warn!(error = %erreur, "lymaille manager: watcher disarmed event refused");
+    if inner.deps.assemble.hub.publish_delegation(id, kind).is_err() {
+        tracing::warn!("lymaille manager: watcher disarmed event refused");
     }
+}
+
+/// Publie `AutoTurnStarted` pour un tour automatique (`Must` (d) de ./manager.sdd, case H4) :
+/// publié après les permis (porte locale, puis partagée) et **avant** la tâche détachée — jamais
+/// après un `Conflict`. Un refus du hub laisse une trace `warn` à message fixe, sans contenu, et
+/// n'arrête pas le tour.
+fn publier_auto_turn_demarre(inner: &Inner, id: &SessionId, watchers: &[String]) {
+    let kind = SessionEventKind::AutoTurnStarted {
+        watchers: watchers.to_vec(),
+    };
+    if inner.deps.assemble.hub.publish_delegation(id, kind).is_err() {
+        tracing::warn!("lymaille manager: auto turn started event refused");
+    }
+}
+
+/// Trace `warn` à message fixe d'une demande automatique abandonnée (`Must` (d) de
+/// ./manager.sdd, case H4) : un tour de la session est actif, la demande est abandonnée — la
+/// source se redéclenchera (le watcher reste armé). Fonction pure : la trace est à message fixe,
+/// sans contenu (CON-6 — aucun abonné tracing dans les tests, la trace n'est pas observable ici).
+#[cfg(feature = "workflow")]
+fn warn_auto_turn_abandoned() {
+    tracing::warn!("lymaille manager: auto turn abandoned, a turn is active");
 }
 
 /// La session `id` est-elle épinglée dans la table des pilotes ? (`Must` (a) de ./manager.sdd,
@@ -1289,12 +1423,20 @@ mod tests {
     #[cfg(feature = "workflow")]
     use ::lymaille::Toolset;
     #[cfg(feature = "workflow")]
+    use ::lymaille::WatchSettings;
+    #[cfg(feature = "workflow")]
     use ::lymaille::Watcher;
     #[cfg(feature = "workflow")]
     use ::lymaille::WatcherAction;
 
+    #[cfg(feature = "workflow")]
+    use sea_orm::ColumnTrait as _;
     use sea_orm::ConnectionTrait as _;
     use sea_orm::DatabaseConnection;
+    #[cfg(feature = "workflow")]
+    use sea_orm::EntityTrait as _;
+    #[cfg(feature = "workflow")]
+    use sea_orm::QueryFilter as _;
     use sea_orm::sea_query::Alias;
     use sea_orm::sea_query::Expr;
     use sea_orm::sea_query::ExprTrait;
@@ -4403,17 +4545,19 @@ mod tests {
     }
 
     /// Scenario « un watcher désarmé est publié » (`Must` (c) de ./manager.sdd, amendement du
-    /// 2026-12-07) : un watcher `LaunchTurn` dont le plafond horaire est atteint (plafond abaissé
-    /// à 1 tour par heure) et un abonné — `tick_once` publie `WatcherDisarmed { watcher }`, le
-    /// watcher quitte le pilote, et aucun tour ne démarre (`auto_turn` est consommé et ignoré à
-    /// cette case : les deux requêtes du fournisseur sont celles du seul tour humain).
+    /// 2026-12-07 ; repris par la case H4 des `Tasks`, « le plafond horaire désarme avec
+    /// événement ») : un watcher `LaunchTurn` et un abonné, plafond abaissé à 1 tour par heure —
+    /// la première avance démarre le tour automatique (`AutoTurnStarted` puis `TurnStarted`,
+    /// `TurnEnded`), la seconde — plafond atteint — publie `WatcherDisarmed { watcher }` et
+    /// retire le watcher du pilote ; trois requêtes au fournisseur : le tour humain puis le tour
+    /// automatique, aucun autre tour.
     #[cfg(feature = "workflow")]
     #[tokio::test(flavor = "multi_thread")]
     async fn un_watcher_desarme_est_publie() {
         let db = test_db().await;
         setup_work_delegation(&db).await;
         let horloge = Arc::new(ManualClock::new(Timestamp::from_millis(1_000_000)));
-        let table = table_pilotes_avec(
+        let table = table_pilotes_avec_tours_autorises(
             db.clone(),
             DelegationLimits {
                 auto_turns_per_hour: 1,
@@ -4426,6 +4570,7 @@ mod tests {
         let provider = Arc::new(ScriptedProvider::new(vec![
             Ok(pad_call("G_watch::minuter(\"t-hb-f\", 3600)")),
             Ok(final_text("arme")),
+            Ok(final_text("relance servie")),
         ]));
         let brute = Arc::clone(&horloge);
         let clock: Arc<dyn Clock> = brute;
@@ -4448,8 +4593,9 @@ mod tests {
         attendre_tour_fin(&gate, &handle.id).await;
         assert!(manager.is_pinned(&handle.id), "la session est epinglee");
         let pilote = table.get(&handle.id).expect("le pilote est dans la table");
-        // Le watcher s'arme sur le concentrateur de session ; la première avance le déclenche
-        // (la garde enregistre un démarrage), la seconde — plafond atteint — le désarme.
+        // Le watcher s'arme sur le concentrateur de session ; la première avance le déclenche et
+        // démarre le tour automatique (plafond non atteint), la seconde — plafond atteint — le
+        // désarme.
         let watcher = Watcher::new(
             "w-hb",
             "mcp",
@@ -4464,14 +4610,28 @@ mod tests {
             .notify("mcp", "x", json!({}), horloge.now())
             .expect("la premiere notification est recue par le concentrateur");
         let premier = manager.tick_once().await;
-        assert_eq!(premier, 0, "a cette case, aucun tour automatique ne demarre");
+        assert_eq!(
+            premier, 1,
+            "le tour automatique démarre : le plafond horaire n'est pas encore atteint"
+        );
+        // Le tour automatique doit être fini avant l'avance suivante : la garde diffère toute
+        // décision tant qu'un tour de la session est actif (pas de désarmement possible).
+        attendre_tour_fin(&gate, &handle.id).await;
+        let kinds = drain(&mut sub).await;
+        assert!(
+            matches!(kinds.first(), Some(SessionEventKind::AutoTurnStarted { .. })),
+            "l'abonné reçoit AutoTurnStarted avant le tour : {kinds:?}"
+        );
         pilote
             .driver
             .hub()
             .notify("mcp", "x", json!({}), horloge.now())
             .expect("la seconde notification est recue par le concentrateur");
         let second = manager.tick_once().await;
-        assert_eq!(second, 0, "a cette case, aucun tour automatique ne demarre");
+        assert_eq!(
+            second, 0,
+            "le plafond horaire atteint ne démarre aucun tour automatique"
+        );
         let evenement = tokio::time::timeout(Duration::from_secs(5), sub.recv())
             .await
             .expect("un evenement arrive avant 5 s")
@@ -4489,8 +4649,539 @@ mod tests {
         );
         assert_eq!(
             provider.requests().len(),
+            3,
+            "le tour humain puis le tour automatique ont appelé le fournisseur"
+        );
+    }
+
+    // ── Lot 9, run H-b, case H4 — tour automatique (`Must` (d) de ./manager.sdd) ─────────
+
+    /// La table des pilotes dont l'hôte autorise les tours automatiques : l'interrupteur
+    /// `allow_turn_launch` est ouvert à la construction du pilote (`./assemble.rs`, DSD `DEC-9`)
+    /// — sans lui, `tick` révoque les watchers de tour au lieu d'offrir leurs lancements à la
+    /// garde. Bornes et step de [`table_pilotes_avec`].
+    #[cfg(feature = "workflow")]
+    fn table_pilotes_avec_tours_autorises(
+        db: DatabaseConnection,
+        limites: DelegationLimits,
+    ) -> Arc<DelegationSessions> {
+        Arc::new(
+            DelegationSessions::new(limites, step_delegation(db))
+                .expect("la table de test se construit")
+                .with_watch(WatchSettings::default().allow_turn_launch(true)),
+        )
+    }
+
+    /// Le texte du dernier message utilisateur d'une requête du fournisseur — le texte du tour
+    /// lancé (humain ou automatique).
+    #[cfg(feature = "workflow")]
+    fn dernier_texte_utilisateur(requete: &InferenceRequest) -> &str {
+        requete
+            .messages()
+            .iter()
+            .rev()
+            .find_map(|message| match message {
+                Message::User { content, .. } => Some(content.as_str()),
+                _ => None,
+            })
+            .expect("un message utilisateur est présent dans la requête")
+    }
+
+    /// Scenario « un minuteur échu lance un tour sous le sujet de la session » (Tasks de
+    /// ./manager.sdd, case H4 ; `Must` (d)) : session épinglée dont le minuteur armé pendant le
+    /// tour humain est échu, watcher `LaunchTurn` sur la source `timer` — l'avance tire le
+    /// minuteur, offre le lancement à la garde et `tick_once` rend 1. L'abonné reçoit
+    /// `AutoTurnStarted` (watchers du rapport) puis `TurnStarted`, `TurnEnded` ; le tour s'est
+    /// assemblé par `assemble_auto_session` (jeton `None`) sous le sujet de la session — l'historique
+    /// de la session est présent dans la requête — ; le texte du tour est le message fixe du
+    /// watcher ; la session reste épinglée (le watcher n'est pas retiré à son tir).
+    // manager.sdd (Scenario « un minuteur échu lance un tour sous le sujet de la session », case
+    // H4) : le test vérifie chaque assertion du Scenario d'un tenant — découper le test en
+    // sous-fonctions masquerait la couverture du Scenario (précédent `assemble.rs`
+    // `assemble_with`).
+    #[allow(
+        clippy::too_many_lines,
+        reason = "manager.sdd Scenario case H4 : le test vérifie chaque assertion d'un tenant, le découper masquerait la couverture"
+    )]
+    #[cfg(feature = "workflow")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn un_minuteur_echu_lance_un_tour_sous_le_sujet_de_la_session() {
+        let db = test_db().await;
+        setup_work_delegation(&db).await;
+        let horloge = Arc::new(ManualClock::new(Timestamp::from_millis(1_000_000)));
+        let table = table_pilotes_avec_tours_autorises(
+            db.clone(),
+            DelegationLimits {
+                auto_turn_min_interval: Duration::from_secs(3_600),
+                tick_interval: Duration::from_secs(3_600),
+                ..DelegationLimits::default()
+            },
+        );
+        let gate = TurnGate::new();
+        let provider = Arc::new(ScriptedProvider::new(vec![
+            Ok(pad_call("G_watch::minuter(\"t-h4-a\", 60)")),
+            Ok(final_text("arme")),
+            Ok(final_text("relance servie")),
+        ]));
+        let brute = Arc::clone(&horloge);
+        let clock: Arc<dyn Clock> = brute;
+        let deps = deps_delegation(
+            db.clone(),
+            Arc::new(ScriptFactory(Arc::clone(&provider))),
+            clock,
+            gate.clone(),
+            Some(Arc::clone(&table)),
+            Limits::default(),
+        );
+        let manager = SessionManager::new(deps);
+        let handle = manager.open("alice", "c1", None).await.expect("ouverture");
+        let mut sub = manager.subscribe("alice", &handle.id).await.expect("abonnement");
+        manager
+            .send("alice", &handle.id, "arme".to_owned(), None)
+            .await
+            .expect("le tour humain est lance");
+        drain(&mut sub).await;
+        attendre_tour_fin(&gate, &handle.id).await;
+        assert!(
+            manager.is_pinned(&handle.id),
+            "la session est epinglee a la fin du tour"
+        );
+        let pilote = table.get(&handle.id).expect("le pilote est dans la table");
+        let watcher = Watcher::new(
+            "w-h4-a",
+            "timer",
+            "true",
+            WatcherAction::LaunchTurn("relance".to_owned()),
+        )
+        .expect("le watcher de test se construit");
+        pilote.driver.watchers().add(watcher).expect("le watcher s'arme");
+        // Le minuteur armé pendant le tour humain échoit 60 s plus tard ; l'avance le tire.
+        horloge.advance(Duration::from_secs(120));
+        let demarres = manager.tick_once().await;
+        assert_eq!(demarres, 1, "un tour automatique démarre à cette avance");
+        let evenement = tokio::time::timeout(Duration::from_secs(5), sub.recv())
+            .await
+            .expect("un evenement arrive avant 5 s")
+            .expect("le canal est ouvert");
+        match &evenement.kind {
+            SessionEventKind::AutoTurnStarted { watchers } => assert_eq!(
+                watchers,
+                &vec!["w-h4-a".to_owned()],
+                "l'abonné reçoit les watchers du rapport : {evenement:?}"
+            ),
+            autre => panic!("AutoTurnStarted attendu en receipt : {autre:?}"),
+        }
+        attendre_tour_fin(&gate, &handle.id).await;
+        let kinds = drain(&mut sub).await;
+        assert!(
+            matches!(kinds.first(), Some(SessionEventKind::TurnStarted { .. })),
+            "le tour automatique démarre : {kinds:?}"
+        );
+        assert!(
+            matches!(
+                kinds.last(),
+                Some(SessionEventKind::TurnEnded {
+                    response,
+                    ..
+                }) if response == "relance servie"
+            ),
+            "le tour automatique rend la réponse scriptée : {kinds:?}"
+        );
+        assert_eq!(
+            provider.requests().len(),
+            3,
+            "deux requêtes pour le tour humain, une pour le tour automatique"
+        );
+        let requetes = provider.requests();
+        let derniere = requetes.last().expect("le tour a appelé le fournisseur");
+        assert_eq!(
+            dernier_texte_utilisateur(derniere),
+            "relance",
+            "le texte du tour est le message fixe du watcher"
+        );
+        let texte = serde_json::to_value(derniere.messages())
+            .expect("les messages de la requête se serialisent")
+            .to_string();
+        assert!(
+            texte.contains("arme"),
+            "le tour s'est assemblé sous le sujet de la session : l'historique est présent : {texte}"
+        );
+        assert!(
+            manager.is_pinned(&handle.id),
+            "le watcher n'est pas retiré à son tir : la session reste épinglée"
+        );
+    }
+
+    /// Scenario « un tour actif diffère le tour automatique puis le démarre » (Tasks de
+    /// ./manager.sdd, case H4 ; `Must` (d)) : un tour humain est actif — la porte du `TurnGate`
+    /// est tenue par le test, `tick_once` ne lisant que `TurnGate::is_active` — et deux watchers
+    /// `LaunchTurn` se déclenchent pendant ce tour. La première avance rend 0 (la garde diffère,
+    /// l'attente reste) ; la seconde — porte libérée — rend 1 et fusionne les deux demandes en un
+    /// seul tour (« relance un\nrelance deux »), `AutoTurnStarted` nommant les deux watchers.
+    // manager.sdd (Scenario « un tour actif diffère le tour automatique puis le démarre », case
+    // H4) : le test vérifie chaque assertion du Scenario d'un tenant — la mise en situation, la
+    // première avance différée puis la seconde qui démarre le tour fusionné — ; découper le test
+    // masquerait la couverture du Scenario (précédent `assemble.rs` `assemble_with`).
+    #[allow(
+        clippy::too_many_lines,
+        reason = "manager.sdd Scenario case H4 : le test vérifie chaque assertion d'un tenant, le découper masquerait la couverture"
+    )]
+    #[cfg(feature = "workflow")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn un_tour_actif_differe_le_tour_automatique_puis_le_demarre() {
+        let db = test_db().await;
+        setup_work_delegation(&db).await;
+        let horloge = Arc::new(ManualClock::new(Timestamp::from_millis(1_000_000)));
+        let table = table_pilotes_avec_tours_autorises(
+            db.clone(),
+            DelegationLimits {
+                auto_turn_min_interval: Duration::from_secs(3_600),
+                tick_interval: Duration::from_secs(3_600),
+                ..DelegationLimits::default()
+            },
+        );
+        let gate = TurnGate::new();
+        let provider = Arc::new(ScriptedProvider::new(vec![
+            Ok(pad_call("G_watch::minuter(\"t-h4-b\", 3600)")),
+            Ok(final_text("arme")),
+            Ok(final_text("relance servie")),
+        ]));
+        let brute = Arc::clone(&horloge);
+        let clock: Arc<dyn Clock> = brute;
+        let deps = deps_delegation(
+            db.clone(),
+            Arc::new(ScriptFactory(Arc::clone(&provider))),
+            clock,
+            gate.clone(),
+            Some(Arc::clone(&table)),
+            Limits::default(),
+        );
+        let manager = SessionManager::new(deps);
+        let handle = manager.open("alice", "c1", None).await.expect("ouverture");
+        let mut sub = manager.subscribe("alice", &handle.id).await.expect("abonnement");
+        manager
+            .send("alice", &handle.id, "arme".to_owned(), None)
+            .await
+            .expect("le tour humain est lance");
+        drain(&mut sub).await;
+        attendre_tour_fin(&gate, &handle.id).await;
+        let pilote = table.get(&handle.id).expect("le pilote est dans la table");
+        let watcher_un = Watcher::new(
+            "w-h4-b1",
+            "mcp",
+            "true",
+            WatcherAction::LaunchTurn("relance un".to_owned()),
+        )
+        .expect("le watcher de test se construit");
+        let watcher_deux = Watcher::new(
+            "w-h4-b2",
+            "mcp",
+            "true",
+            WatcherAction::LaunchTurn("relance deux".to_owned()),
+        )
+        .expect("le watcher de test se construit");
+        pilote
+            .driver
+            .watchers()
+            .add(watcher_un)
+            .expect("le watcher s'arme");
+        pilote
+            .driver
+            .watchers()
+            .add(watcher_deux)
+            .expect("le watcher s'arme");
+        // Un tour humain est actif : la porte du gestionnaire est tenue par le test ; les deux
+        // watchers se déclenchent pendant ce tour.
+        let permis = gate
+            .try_begin(handle.id.clone())
+            .expect("la porte du tour est libre");
+        pilote
+            .driver
+            .hub()
+            .notify("mcp", "x", json!({}), horloge.now())
+            .expect("la premiere notification est recue par le concentrateur");
+        pilote
+            .driver
+            .hub()
+            .notify("mcp", "x", json!({}), horloge.now())
+            .expect("la seconde notification est recue par le concentrateur");
+        let premier = manager.tick_once().await;
+        assert_eq!(
+            premier, 0,
+            "un tour actif diffère le tour automatique : rien ne démarre"
+        );
+        assert_eq!(
+            provider.requests().len(),
             2,
-            "seul le tour humain a appelé le fournisseur : aucun tour ne démarre"
+            "seul le tour humain a appelé le fournisseur"
+        );
+        // La porte est libérée : l'avance suivante démarre le tour fusionné.
+        drop(permis);
+        let second = manager.tick_once().await;
+        assert_eq!(second, 1, "la demande différée démarre à l'avance suivante");
+        let evenement = tokio::time::timeout(Duration::from_secs(5), sub.recv())
+            .await
+            .expect("un evenement arrive avant 5 s")
+            .expect("le canal est ouvert");
+        match &evenement.kind {
+            SessionEventKind::AutoTurnStarted { watchers } => assert_eq!(
+                watchers,
+                &vec!["w-h4-b1".to_owned(), "w-h4-b2".to_owned()],
+                "l'abonné reçoit les deux watchers demandeurs : {evenement:?}"
+            ),
+            autre => panic!("AutoTurnStarted attendu en receipt : {autre:?}"),
+        }
+        attendre_tour_fin(&gate, &handle.id).await;
+        let kinds = drain(&mut sub).await;
+        assert!(
+            matches!(kinds.last(), Some(SessionEventKind::TurnEnded { .. })),
+            "le tour fusionné se conclut : {kinds:?}"
+        );
+        assert_eq!(
+            provider.requests().len(),
+            3,
+            "le tour automatique a appelé le fournisseur"
+        );
+        let requetes = provider.requests();
+        let derniere = requetes.last().expect("le tour a appelé le fournisseur");
+        assert_eq!(
+            dernier_texte_utilisateur(derniere),
+            "relance un\nrelance deux",
+            "les deux demandes fusionnent en un seul tour, dans l'ordre d'arrivée"
+        );
+    }
+
+    /// Scenario « une course avec un humain abandonne la demande » (Tasks de ./manager.sdd, case
+    /// H4 ; `Must` (d)) : `send_auto` appelée pendant qu'un tour humain est actif rend
+    /// `Conflict("turn active")`, ne prend aucun permis (la porte reste active) et ne publie aucun
+    /// `AutoTurnStarted` ; la trace `warn` de l'abandon est à message fixe (fonction pure
+    /// `warn_auto_turn_abandoned`, non observable ici — CON-6 : aucun abonné tracing dans les
+    /// tests). Le tour humain se conclut ; une seconde `send_auto` démarre et publie son
+    /// `AutoTurnStarted` — un seul sur les deux drained.
+    #[cfg(feature = "workflow")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn une_course_avec_un_humain_abandonne_la_demande() {
+        let db = test_db().await;
+        setup_work_delegation(&db).await;
+        let horloge = Arc::new(ManualClock::new(Timestamp::from_millis(1_000_000)));
+        let hang = Hang::new();
+        let gate = TurnGate::new();
+        let brute = Arc::clone(&horloge);
+        let clock: Arc<dyn Clock> = brute;
+        let deps = deps_delegation(
+            db.clone(),
+            Arc::new(HangFactory(Arc::clone(&hang))),
+            clock,
+            gate.clone(),
+            None,
+            Limits::default(),
+        );
+        let manager = SessionManager::new(deps);
+        let handle = manager.open("alice", "c1", None).await.expect("ouverture");
+        let mut sub = manager.subscribe("alice", &handle.id).await.expect("abonnement");
+        manager
+            .send("alice", &handle.id, "arme".to_owned(), None)
+            .await
+            .expect("le tour humain est lance");
+        wait_entered(&hang).await;
+        // La course : `send_auto` pendant que le tour humain est actif.
+        let conflit = manager
+            .send_auto(
+                "alice",
+                &handle.id,
+                "relance".to_owned(),
+                vec!["w-h4-c".to_owned()],
+            )
+            .await
+            .expect_err("la course est abandonnée");
+        match conflit {
+            crate::lymaille::error::LymailleError::Conflict(texte) => {
+                assert_eq!(texte, "turn active", "le conflit porte le texte fixe");
+            }
+            autre => panic!("Conflict attendu pour la course : {autre}"),
+        }
+        assert!(
+            gate.is_active(&handle.id),
+            "la demande abandonnée n'a pris aucun permis : la porte reste active"
+        );
+        // Le tour humain se conclut.
+        hang.release.add_permits(1);
+        attendre_tour_fin(&gate, &handle.id).await;
+        let kinds = drain(&mut sub).await;
+        assert!(
+            !kinds
+                .iter()
+                .any(|kind| matches!(kind, SessionEventKind::AutoTurnStarted { .. })),
+            "aucun AutoTurnStarted pour la demande abandonnée : {kinds:?}"
+        );
+        // La seconde demande démarre.
+        manager
+            .send_auto(
+                "alice",
+                &handle.id,
+                "relance".to_owned(),
+                vec!["w-h4-c".to_owned()],
+            )
+            .await
+            .expect("la seconde demande démarre");
+        hang.release.add_permits(1);
+        attendre_tour_fin(&gate, &handle.id).await;
+        let kinds_seconde = drain(&mut sub).await;
+        let demarres = kinds
+            .iter()
+            .chain(kinds_seconde.iter())
+            .filter(|kind| matches!(kind, SessionEventKind::AutoTurnStarted { .. }))
+            .count();
+        assert_eq!(
+            demarres, 1,
+            "un seul AutoTurnStarted sur les deux drained : {kinds:?} {kinds_seconde:?}"
+        );
+    }
+
+    /// Scenario « un compte retiré arrête l'automatisme » (Tasks de ./manager.sdd, case H4 ;
+    /// `Must` (d)) : le compte de la session est supprimé entre deux avances ; le minuteur échu et
+    /// le watcher se déclenchent, mais `send_auto` reconstruit le principal — `UnknownSubject` →
+    /// `Forbidden` — et `tick_once` oublie le pilote : aucun tour ne démarre, la session est
+    /// désépinglée, son pilote `forget`.
+    #[cfg(feature = "workflow")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn un_compte_retire_arrete_l_automatisme() {
+        let db = test_db().await;
+        setup_work_delegation(&db).await;
+        let horloge = Arc::new(ManualClock::new(Timestamp::from_millis(1_000_000)));
+        let table = table_pilotes_avec_tours_autorises(
+            db.clone(),
+            DelegationLimits {
+                auto_turn_min_interval: Duration::from_secs(3_600),
+                tick_interval: Duration::from_secs(3_600),
+                ..DelegationLimits::default()
+            },
+        );
+        let gate = TurnGate::new();
+        let provider = Arc::new(ScriptedProvider::new(vec![
+            Ok(pad_call("G_watch::minuter(\"t-h4-d\", 60)")),
+            Ok(final_text("arme")),
+        ]));
+        let brute = Arc::clone(&horloge);
+        let clock: Arc<dyn Clock> = brute;
+        let deps = deps_delegation(
+            db.clone(),
+            Arc::new(ScriptFactory(Arc::clone(&provider))),
+            clock,
+            gate.clone(),
+            Some(Arc::clone(&table)),
+            Limits::default(),
+        );
+        let manager = SessionManager::new(deps);
+        let handle = manager.open("alice", "c1", None).await.expect("ouverture");
+        manager
+            .send("alice", &handle.id, "arme".to_owned(), None)
+            .await
+            .expect("le tour humain est lance");
+        attendre_tour_fin(&gate, &handle.id).await;
+        assert!(manager.is_pinned(&handle.id), "la session est epinglee");
+        let pilote = table.get(&handle.id).expect("le pilote est dans la table");
+        let watcher = Watcher::new(
+            "w-h4-d",
+            "timer",
+            "true",
+            WatcherAction::LaunchTurn("relance".to_owned()),
+        )
+        .expect("le watcher de test se construit");
+        pilote.driver.watchers().add(watcher).expect("le watcher s'arme");
+        // Le compte est retiré entre deux avances.
+        let supprime = crate::users::user::Entity::delete_many()
+            .filter(crate::users::user::Column::Subject.eq("alice"))
+            .exec(&db)
+            .await
+            .expect("compte supprime");
+        assert_eq!(supprime.rows_affected, 1, "le compte alice est retire");
+        horloge.advance(Duration::from_secs(120));
+        let demarres = manager.tick_once().await;
+        assert_eq!(demarres, 0, "le compte retiré arrête l'automatisme");
+        assert!(
+            table.get(&handle.id).is_none(),
+            "le pilote est oublié de la table"
+        );
+        assert!(!manager.is_pinned(&handle.id), "la session est désépinglée");
+        assert_eq!(
+            provider.requests().len(),
+            2,
+            "seul le tour humain a appelé le fournisseur"
+        );
+    }
+
+    /// Scenario « session fermée » (Tasks de ./manager.sdd, case H4 ; `Must` (d)) : la session est
+    /// marquée fermée sans oublier le pilote (la fermeture réelle oublie déjà le pilote — le test
+    /// isole le chemin `NotFound` + `forget` de `send_auto`) ; `send_auto` rend `NotFound` au
+    /// texte indiscernable d'une session absente et oublie le pilote de la table.
+    #[cfg(feature = "workflow")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn une_session_fermie_arrete_le_tour_automatique() {
+        let db = test_db().await;
+        setup_work_delegation(&db).await;
+        let horloge = Arc::new(ManualClock::new(Timestamp::from_millis(1_000_000)));
+        let table = table_pilotes_avec_tours_autorises(
+            db.clone(),
+            DelegationLimits {
+                auto_turn_min_interval: Duration::from_secs(3_600),
+                tick_interval: Duration::from_secs(3_600),
+                ..DelegationLimits::default()
+            },
+        );
+        let gate = TurnGate::new();
+        let provider = Arc::new(ScriptedProvider::new(vec![
+            Ok(pad_call("G_watch::minuter(\"t-h4-e\", 3600)")),
+            Ok(final_text("arme")),
+        ]));
+        let brute = Arc::clone(&horloge);
+        let clock: Arc<dyn Clock> = brute;
+        let deps = deps_delegation(
+            db.clone(),
+            Arc::new(ScriptFactory(Arc::clone(&provider))),
+            clock,
+            gate.clone(),
+            Some(Arc::clone(&table)),
+            Limits::default(),
+        );
+        let manager = SessionManager::new(deps);
+        let handle = manager.open("alice", "c1", None).await.expect("ouverture");
+        manager
+            .send("alice", &handle.id, "arme".to_owned(), None)
+            .await
+            .expect("le tour humain est lance");
+        attendre_tour_fin(&gate, &handle.id).await;
+        assert!(manager.is_pinned(&handle.id), "la session est epinglee");
+        assert!(table.get(&handle.id).is_some(), "le pilote est dans la table");
+        // La session est marquée fermée sans oublier le pilote : le test isole le chemin
+        // `NotFound` + `forget` de `send_auto`.
+        lock(&manager.inner.turns).close(&handle.id);
+        let erreur = manager
+            .send_auto(
+                "alice",
+                &handle.id,
+                "relance".to_owned(),
+                vec!["w-h4-e".to_owned()],
+            )
+            .await
+            .expect_err("une session fermée rend NotFound");
+        match erreur {
+            crate::lymaille::error::LymailleError::NotFound(texte) => assert_eq!(
+                texte,
+                super::SESSION_NOT_FOUND,
+                "le texte est celui d'une session absente"
+            ),
+            autre => panic!("NotFound attendu pour une session fermée : {autre}"),
+        }
+        assert!(
+            table.get(&handle.id).is_none(),
+            "le pilote est oublié de la table"
+        );
+        assert!(!manager.is_pinned(&handle.id), "la session est désépinglée");
+        assert_eq!(
+            provider.requests().len(),
+            2,
+            "seul le tour humain a appelé le fournisseur"
         );
     }
 }

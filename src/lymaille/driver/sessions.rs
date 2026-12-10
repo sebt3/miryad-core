@@ -29,11 +29,8 @@ pub(crate) struct SessionDelegation {
     pub(crate) scope: LauncherScope,
     /// Clone de la pompe du pilote : les clones partagent leurs sources (`./pump.sdd`).
     pub(crate) pump: McpPump,
-    /// Le sujet de la session — jamais rendu par le `Debug`.
-    // Allow conservé : champ contractuel de ./sessions.sdd dont les lecteurs de production sont
-    // la boucle d'avance et le tour automatique de ./../interactive/manager.sdd (run H-b) ;
-    // l'assemblage ne fait que l'écrire. ./sessions.sdd.
-    #[allow(dead_code)]
+    /// Le sujet de la session — jamais rendu par le `Debug`. Lu par la boucle d'avance et le tour
+    /// automatique de ./../interactive/manager.sdd (`send_auto`, case H4).
     pub(crate) subject: String,
     /// L'empreinte des sous-agents déclarés au montage (`DEC-8` (c)) — jamais rendue par le
     /// `Debug`.
