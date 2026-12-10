@@ -17,7 +17,7 @@ Exposes:
   `PinOutcome` — `pub(crate) enum`, `Debug`, `PartialEq`, `Eq`, `Clone`, `Copy` : `Pinned`, `AlreadyPinned`, `Refused`.
   `DelegationSessions` — `pub struct`, `Clone` (l'état est partagé par un `Arc`), `Debug` manuel (nombres de pilotes et d'épinglés seulement) :
     `DelegationSessions::new(limits: DelegationLimits, step: Arc<SubagentStep>) -> Result<Self, LymailleError>` (`limits` validées par `DelegationLimits::validate`) ;
-    `with_watch(self, settings: lymaille::WatchSettings) -> Self` (`pub`, 2026-12-08 : les réglages du module `watch` que l'assemblage monte ; sans lui, `WatchSettings::default()`, tours automatiques refusés à l'agent) ; `watch_settings(&self) -> lymaille::WatchSettings` ;
+    `with_watch(self, settings: lymaille::WatchSettings) -> Self` (`pub`, 2026-12-08 : les réglages du module `watch` que l'assemblage monte ; sans lui, `WatchSettings::default()`, tours automatiques refusés à l'agent) ; `watch_settings(&self) -> lymaille::WatchSettings` (**sans aucune source déclarée** : `with_watch` ne retient que l'autorisation des tours et les bornes, arbitré le 2026-12-09, aucune voie de notification n'existant pour une source d'hôte ; un watcher sur une telle source est refusé comme source inconnue) ;
     `limits(&self) -> DelegationLimits` ; `step(&self) -> Arc<SubagentStep>` (ces trois-là `pub`, **toutes les autres méthodes `pub(crate)`** : elles portent `SessionDelegation`, `pub(crate)`) ;
     `get(&self, id: &SessionId) -> Option<Arc<SessionDelegation>>` ;
     `get_or_insert(&self, id: &SessionId, entry: Arc<SessionDelegation>) -> Arc<SessionDelegation>` — rend l'entrée **déjà présente** si elle existe (celle fournie est alors ignorée), sinon insère et rend la fournie ;
@@ -55,6 +55,7 @@ Tasks:
   [ ] Épinglage (lot 9, run H-a) : `pin`, `unpin`, `is_pinned`, `expire`, `pinned` et le plafond ; tests d'abord (instants construits par `Timestamp`), puis ./sessions.rs. Les allows provisoires de cette partie citent `../interactive/manager.sdd`.
   [x] Réglages de `watch` (lot 9, run W, 2026-12-08) : `with_watch`, `watch_settings` ; test d'abord (défaut, puis valeur posée vue par un clone), puis ./sessions.rs.
     Validé 2026-12-08 (validator PASS ; fmt ; `lymaille::` complet 750, vanyline 734, `workflow,lymaille` 675, `lymaille` 622 ; `workflow::` 309 ; clippy `-D warnings` rc 0 sur six profils ; `cargo hack --each-feature` ; `specdd lint` 0/0).
+  [ ] Sources d'hôte refusées (lot 9, run W2, 2026-12-09) : `with_watch` écarte les sources déclarées ; test d'abord (`Scenario` ci-dessous), puis ./sessions.rs.
 
 Done when:
   Les `Scenario` sont verts sous `workflow` et `lymaille` ; la spec est relue et approuvée avant ./sessions.rs.
@@ -103,3 +104,8 @@ Scenario: les Debug ne révèlent rien
   Given une table portant une session de sujet `alice`
   When elle et son entrée sont formatées par `{:?}`
   Then `alice` n'y figure pas et le nombre de pilotes y figure
+
+Scenario: les sources déclarées par l'hôte sont écartées (2026-12-09)
+  Given `with_watch(WatchSettings::default().source("forge"))`
+  When `watch_settings()` est lue, puis un script de session appelle `watch::on("w", "forge", "true", "x")`
+  Then `watch_settings().sources()` est vide et l'appel échoue (source inconnue) ; l'autorisation des tours et les bornes posées par `with_watch` sont conservées

@@ -38,7 +38,7 @@ Must:
   `pub struct HostFunction { pub name: &'static str, pub params: usize, pub call: Arc<dyn Fn(&mut [rhai::Dynamic]) -> Result<rhai::Dynamic, HostCallError> + Send + Sync> }` ;
     `pub struct HostCallError(String)` avec `HostCallError::new(impl Into<String>)` : texte applicatif rendu tel quel, sans contenu secret (responsabilité de l'hôte).
   `pub struct HostModules` : `new()`, `register(&mut self, module: Arc<dyn HostModule>) -> Result<&mut Self, LymailleError>` ; échec `LymailleError::Config("host module name reserved or taken: <nom>")` si
-    le nom est dans `RESERVED_MODULE_NAMES` (`resources`, `result`, `contexts`, `inspect`, `sessions`, et depuis le 2026-12-01 `memory_session`, `memory_user` : les sessions d'agents montent ces modules sous ces noms, ./natives.sdd), déjà enregistré, ou n'est pas un nom de module valide (`is_module_name`). `get(name)`, `names()` (triés),
+    le nom est dans `RESERVED_MODULE_NAMES` (`resources`, `result`, `contexts`, `inspect`, `sessions`, et depuis le 2026-12-01 `memory_session`, `memory_user` : les sessions d'agents montent ces modules sous ces noms, ./natives.sdd ; **depuis le 2026-12-09** aussi `memory_shared`, `todo`, `delegate`, `watch`, `session` et `toolset_builder`, soit tous les noms natifs de `lymaille` 0.7.0 : un module d'hôte de l'un de ces noms était accepté à l'enregistrement puis faisait échouer chaque tour de session), déjà enregistré, ou n'est pas un nom de module valide (`is_module_name`). `get(name)`, `names()` (triés),
     `admin_only_names() -> Vec<&'static str>`. `Default` = registre vide.
   `pub fn mount_host_modules(registry: &HostModules, db: DatabaseConnection, call: &HostCall, select: HostSelect<'_>) -> Vec<(&'static str, rhai::Module)>` où
     `pub enum HostSelect<'a> { All, Named(&'a BTreeSet<String>) }` : `All` monte tous les modules enregistrés (session interactive et steps batch, `FR-3`) ; `Named(noms)` ne monte que ceux
@@ -79,6 +79,7 @@ Tasks:
   [x] Lot 4, case M3 : noms de mémoire réservés (DSD `miryad-core/memoire-semantique#FR-1`) — test d'abord (`Scenario` « les noms de mémoire sont
     réservés »), puis `RESERVED_MODULE_NAMES` dans ./host_module.rs.
     Validé le 2026-12-02 (validator PASS : test memory_names_are_reserved ↔ Scenario « les noms de mémoire sont réservés », avec assertion de cohérence contre `natives::MEMORY_MODULE_NAMES` (chaînes dupliquées, dérive verrouillée par le test) ; mutation « retrait de memory_user » rouge ; fmt + test --all-features (2157 ok) + clippy --all-features --all-targets + clippy --features lymaille verts ; doc de `RESERVED_MODULE_NAMES` complétée).
+  [ ] Noms natifs complets (lot 9, run W2, 2026-12-09) : `RESERVED_MODULE_NAMES` couvre tous les noms de `native_modules` de `lymaille` ; test d'abord (`Scenario` ci-dessous), puis ./host_module.rs.
 
 Done when:
   Les `Scenario` sont verts sous `lymaille` ; la spec est relue et approuvée avant ./host_module.rs.
@@ -132,3 +133,8 @@ Scenario: une fonction sans argument est appelable
   Given un module d'hôte dont la fonction `ping()` (`params` 0) rend `"pong"`, et une variable de script `x = [1, 2]`
   When un script appelle `ping()` puis une fonction d'arité 1 du même module avec `x`, puis relit `x`
   Then `ping()` rend `"pong"` sans erreur, et `x` vaut toujours `[1, 2]` après l'appel
+
+Scenario: tous les noms natifs de lymaille sont réservés (2026-12-09)
+  Given les noms rendus par `native_modules` de `lymaille` pour chaque nature, avec et sans session parente et niveau partagé
+  When chacun est présenté à `HostModules::register` sous forme de module d'hôte
+  Then chacun est refusé, et la liste `RESERVED_MODULE_NAMES` contient chacun d'eux

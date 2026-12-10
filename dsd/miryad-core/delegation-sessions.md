@@ -117,6 +117,7 @@ Permettre à l'agent principal d'une session interactive `Work` de déléguer de
 - **DEC-9 - L'armement passe par le module `watch` de `lymaille`** (2026-12-08)
     - **Context:** à la réalisation du lot 9, rien ne permettait d'armer un watcher ni un minuteur : `lymaille` 0.6.0 n'avait aucun module pour l'agent et miryad aucune surface pour l'hôte. `FR-5` et `FR-9` tournaient à vide.
     - **Decision:** `lymaille` 0.7.0 livre le module `watch` (`agent-sessions/delegation#FR-16` à `FR-18`) ; miryad le monte avec `delegate` et `todo`. L'hôte règle les bornes et l'autorisation des tours automatiques par `DelegationSessions::with_watch` ; refusés par défaut. Les garde-fous de `DEC-5` s'appliquent à ce que l'agent arme. L'agent peut retirer tout watcher de sa session.
+    - **Amendement du 2026-12-09 (user instruction, après la validation du run W)** : (a) la source `workspace` (todo et Memory, `FR-5`) est branchée par un doublon du `EventSink` des modules `todo` et Memory vers le concentrateur du pilote ; (b) l'état de délégation refusé ne monte pas `watch` (l'armement serait perdu sans avertissement) ; (c) les sources déclarées par l'hôte sont refusées tant que miryad n'offre aucune voie de notification ; (d) l'interrupteur des tours automatiques de l'hôte révoque aussi les watchers de tour persistés ; (e) les noms natifs de `lymaille` sont tous réservés aux modules d'hôte.
     - **Consequences:** `watch` est un nom réservé (toolset et rôle MCP) ; la 0.5.0 exige `lymaille` 0.7.0.
     - **Source:** user instruction, 2026-12-08
 
