@@ -625,6 +625,8 @@ async fn assemble_with(
         &scope,
         &capabilities,
         token.as_ref(),
+        #[cfg(feature = "workflow")]
+        delegation_entry.as_deref(),
     )?;
     notices.extend(assembly_notices);
     let toolset_versions: BTreeMap<String, String> = scope
@@ -1175,6 +1177,10 @@ fn build_capabilities(
 /// est omis et signalé en avis, jamais fatal. Pour une session `Config`, l'enregistrement des
 /// modules de configuration sur nos stores, en lecture seule pour l'hôte, sans aucun client MCP
 /// monté dessus (`agent-sessions#BR-8`).
+// Spec `assemble.sdd` (`Must` (c2) (iii), amendement du 2026-12-09, lot 9 run W3) : le pilote de
+// la session rejoint les paramètres pour le doublon de la source `workspace` ; sous `workflow`,
+// huit paramètres — la même allowance que `assemble_session` et `assemble_with`.
+#[allow(clippy::too_many_arguments)]
 fn build_engine(
     deps: &AssembleDeps,
     resolved: &Resolved,
@@ -1183,6 +1189,7 @@ fn build_engine(
     scope: &Scope,
     capabilities: &Capabilities,
     token: Option<&Zeroizing<String>>,
+    #[cfg(feature = "workflow")] delegation: Option<&SessionDelegation>,
 ) -> Result<(Arc<ScratchpadEngine>, Vec<String>, SessionSkills), LymailleError> {
     let limits = ScratchpadLimits::new();
     let resolved_context = resolve_context(scope)?;
@@ -1203,6 +1210,18 @@ fn build_engine(
         .collect();
     // Amendement du 2026-12-01 (c) : modules de Memory de la nature de la session, enregistrés
     // par `register_modules` ; la nature est celle de la session, `Sub` pour tout autre cas.
+    // Amendement du 2026-12-09 (`Must` (c2) (iii), lot 9 run W3) : avec un pilote, le sink des
+    // modules de Memory est le doublon de la source `workspace` (hub miryad d'abord, puis le
+    // concentrateur du pilote) ; sans pilote, celui d'avant.
+    #[cfg(feature = "workflow")]
+    let sink: Arc<dyn EventSink> = match delegation {
+        Some(entry) => Arc::new(WorkspaceSink {
+            hub: Arc::clone(&deps.hub) as Arc<dyn EventSink>,
+            concentrator: entry.driver.hub(),
+        }),
+        None => Arc::clone(&deps.hub) as Arc<dyn EventSink>,
+    };
+    #[cfg(not(feature = "workflow"))]
     let sink: Arc<dyn EventSink> = Arc::clone(&deps.hub) as Arc<dyn EventSink>;
     let memory_env = MemoryEnv {
         stores: &resolved.stores,
@@ -1727,17 +1746,52 @@ fn ecarter_runs_orphelins(state: &SessionState, declares: &BTreeSet<String>) -> 
 #[cfg(feature = "workflow")]
 const TODO_LIST_IGNORED: &str = "todo list ignored";
 
+/// Doublon de l'`EventSink` pour la source `workspace` (lot 9, run W3, `Must` (c2) (iii), DSD
+/// `miryad-core/delegation-sessions` `FR-10`) : donné au module `todo` et aux modules de Memory
+/// d'une session qui a un pilote. Il émet **d'abord** vers le hub miryad, puis, pour
+/// `TodoChanged` et `MemoryChanged`, notifie le concentrateur du pilote par
+/// `lymaille::workspace_notification`. Un échec de notification ne perd jamais l'événement (le
+/// hub l'a déjà reçu) : trace `warn` à message fixe, sans contenu. Sans pilote, le sink des
+/// modules reste exactement celui d'avant — ce doublon n'est pas monté.
+#[cfg(feature = "workflow")]
+struct WorkspaceSink {
+    /// Le hub miryad de la session — reçoit tout événement, avant le concentrateur.
+    hub: Arc<dyn EventSink>,
+    /// Le concentrateur de la session du pilote — reçoit les notifications `workspace`.
+    concentrator: Arc<::lymaille::EventHub>,
+}
+
+#[cfg(feature = "workflow")]
+impl EventSink for WorkspaceSink {
+    fn emit(&self, event: Event) {
+        // La notification est calculée avant l'émission : `workspace_notification` est pure,
+        // l'ordre observable reste le hub miryad d'abord, le concentrateur ensuite.
+        let change = ::lymaille::workspace_notification(&event);
+        self.hub.emit(event);
+        if let Some(change) = change
+            && self
+                .concentrator
+                .notify(change.source(), change.name(), change.data().clone(), change.at())
+                .is_err()
+        {
+            // Message fixe, sans contenu : ni l'événement ni la cause de l'échec ne sont tracés.
+            tracing::warn!("lymaille assemble: workspace notification refused");
+        }
+    }
+}
+
 /// Les modules `delegate`, `todo` et `watch` de la session (lot 9, run G-b case G3 et run W case
 /// W2, `Must` (c) et (c2)) : sous pilote, `delegate` (le principal, le registre et le limiteur du
 /// pilote, l'annulation racine du tour, le redactor de session), `todo` (la liste relue de l'état
-/// persisté, la session, le hub en `EventSink`, l'horloge — `FR-8`) et `watch` (les collections du
-/// pilote, l'horloge de la session, les réglages de la table — `DEC-9`). Une liste relue illisible
-/// vaut une liste neuve et **un** avis fixe, jamais l'échec de la session — et le booléen rendu le
-/// signale : les extras de ce tour n'écriront la todo que si la liste du tour porte une tâche
-/// (amendement du 2026-12-07 (e2), case G10). Amendement du 2026-12-09 (`Must` (c2) (i), run W2) :
-/// état de délégation refusé (`preserve_state`), `watch` n'est pas monté et l'avis fixe
-/// [`WATCH_UNAVAILABLE`] est rendu. Sans pilote, aucun module, aucune liste. Le module
-/// `result` n'est **pas** monté ici (il appartient aux sous-agents,
+/// persisté, la session, le doublon de la source `workspace` en `EventSink` — hub miryad d'abord
+/// puis concentrateur du pilote, `Must` (c2) (iii) —, l'horloge — `FR-8`) et `watch` (les
+/// collections du pilote, l'horloge de la session, les réglages de la table — `DEC-9`). Une liste
+/// relue illisible vaut une liste neuve et **un** avis fixe, jamais l'échec de la session — et le
+/// booléen rendu le signale : les extras de ce tour n'écriront la todo que si la liste du tour
+/// porte une tâche (amendement du 2026-12-07 (e2), case G10). Amendement du 2026-12-09
+/// (`Must` (c2) (i), run W2) : état de délégation refusé (`preserve_state`), `watch` n'est pas
+/// monté et l'avis fixe [`WATCH_UNAVAILABLE`] est rendu. Sans pilote, aucun module, aucune liste.
+/// Le module `result` n'est **pas** monté ici (il appartient aux sous-agents,
 /// `../../workflow/subagent_step.sdd`).
 ///
 /// # Errors
@@ -1779,12 +1833,14 @@ async fn modules_delegation(
         Ok(None) => (TodoList::new(), false, Vec::new()),
         Err(error) => return Err(from_session(error)),
     };
-    let todo = ::lymaille::todo_module(
-        list.clone(),
-        session.clone(),
-        Arc::clone(&deps.hub) as Arc<dyn EventSink>,
-        Arc::clone(&deps.clock),
-    );
+    // Doublon de la source `workspace` (`Must` (c2) (iii), lot 9 run W3) : le module `todo` émet
+    // d'abord vers le hub miryad, puis notifie le concentrateur du pilote pour `TodoChanged`.
+    // Sous pilote uniquement — cette fonction ne monte aucun module sans pilote.
+    let todo_sink: Arc<dyn EventSink> = Arc::new(WorkspaceSink {
+        hub: Arc::clone(&deps.hub) as Arc<dyn EventSink>,
+        concentrator: entry.driver.hub(),
+    });
+    let todo = ::lymaille::todo_module(list.clone(), session.clone(), todo_sink, Arc::clone(&deps.clock));
     // Module `watch` (`Must` (c2), amendement du 2026-12-08, DSD `delegation-sessions` `DEC-9`) :
     // les collections du pilote, l'horloge de la session et les réglages posés par l'hôte sur la
     // table. Amendement du 2026-12-09 (`Must` (c2) (i)) : quand l'état de délégation a été refusé
@@ -3752,6 +3808,175 @@ mod tests {
         assert!(
             arme,
             "le watcher de tour est armé en tour automatique, comme pour un tour humain"
+        );
+    }
+
+    // ── Lot 9, run W3 (`Must` (c2) (iii)) : source `workspace` ──────────────────────────────
+
+    /// Textes fixes des watchers `Inject` de la source `workspace` (lot 9, run W3) : jamais le
+    /// contenu de l'événement, seulement le texte déclaré par le watcher.
+    #[cfg(feature = "workflow")]
+    const W3_TODO_TEXTE: &str = "texte fixe W3 todo";
+    #[cfg(feature = "workflow")]
+    const W3_MEMOIRE_TEXTE: &str = "texte fixe W3 mémoire";
+
+    /// Scenario « un changement de todo alimente la source workspace » (lot 9, run W3,
+    /// 2026-12-09, `Must` (c2) (iii)) : avec un pilote, le `EventSink` du module `todo` est un
+    /// doublon qui notifie le concentrateur du pilote — un watcher `Inject` sur la source
+    /// `workspace` dont le prédicat accepte `todo_changed` voit l'événement, `tick` verse le
+    /// texte fixe dans la boîte du pilote, et la source `workspace` n'a livré que cet
+    /// événement (une seule injection).
+    #[cfg(feature = "workflow")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn un_changement_de_todo_alimente_la_source_workspace() {
+        let db = db_test().await;
+        wire_catalog(&db).await;
+        let alice = compte(&db, "alice", false).await;
+        montage_g11(&db, &alice).await;
+        let mut deps = deps_with(
+            db.clone(),
+            Arc::new(ScriptedProvider::new(Vec::new())),
+            SpyFactory::new(),
+        );
+        deps.delegation = Some(table_pilotes().await);
+        let session = SessionId::new("s-w3-todo").expect("identifiant de session de test");
+        inserer_session(&deps, &alice, &session, "moncontexte", SessionKind::Work).await;
+        let assembled = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("la session s'assemble");
+        let pilote = assembled.delegation.clone().expect("le pilote est construit");
+        // Un watcher `Inject` sur la source `workspace`, dont le prédicat accepte `todo_changed`.
+        let watcher = Watcher::new(
+            "w-todo",
+            "workspace",
+            "event.name == \"todo_changed\"",
+            WatcherAction::Inject(W3_TODO_TEXTE.to_owned()),
+        )
+        .expect("le prédicat compile");
+        pilote.driver.watchers().add(watcher).expect("le watcher s'arme");
+
+        // Le script ajoute une tâche par le module `todo`.
+        let pad = Scratchpad::new(assembled.engine());
+        let clock = SystemClock::new();
+        let redactor = Redactor::default();
+        let env = RunEnv::new("dev", &redactor, &clock);
+        let ajoute = pad
+            .run("G_del::ajouter(\"tâche\")", &CancelHandle::new(), &env)
+            .await;
+        assert!(
+            matches!(ajoute.status(), RunStatus::Ok),
+            "la tâche est ajoutée par le module `todo` : {:?}",
+            ajoute.status()
+        );
+
+        // L'avance évalue les watchers : le `todo_changed` du module `todo` a atteint le
+        // concentrateur du pilote et la notification est dans la boîte.
+        let report = pilote
+            .driver
+            .tick(deps.clock.now(), false)
+            .expect("l'avance se joue");
+        assert!(
+            report.failures.is_empty(),
+            "aucun prédicat n'échoue : {:?}",
+            report.failures
+        );
+        let boite = format!("{:?}", pilote.driver.inbox());
+        assert!(
+            boite.contains(W3_TODO_TEXTE),
+            "le texte fixe du watcher est dans la boîte du pilote : {boite}"
+        );
+        assert_eq!(
+            boite.matches(W3_TODO_TEXTE).count(),
+            1,
+            "la source `workspace` n'a livré que cet événement : {boite}"
+        );
+    }
+
+    /// Scenario « un changement de Memory alimente la source workspace » (lot 9, run W3,
+    /// 2026-12-09, `Must` (c2) (iii)) : avec un pilote, le `EventSink` des modules de Memory est
+    /// le même doublon — un watcher `Inject` sur la source `workspace` dont le prédicat accepte
+    /// `memory_changed` voit l'événement, `tick` verse le texte fixe dans la boîte du pilote, et
+    /// le hub de la session a **aussi** reçu l'événement (le doublon émet d'abord vers lui).
+    #[cfg(feature = "workflow")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn un_changement_de_memory_alimente_la_source_workspace() {
+        let db = db_test().await;
+        wire_catalog(&db).await;
+        let alice = compte(&db, "alice", false).await;
+        put_agent(&db, &alice, &agent("dev", AgentKind::Work)).await;
+        let mut deps = deps_with(
+            db.clone(),
+            Arc::new(ScriptedProvider::new(Vec::new())),
+            SpyFactory::new(),
+        );
+        deps.delegation = Some(table_pilotes().await);
+        let session = SessionId::new("s-w3-memoire").expect("identifiant de session de test");
+        inserer_session(&deps, &alice, &session, "", SessionKind::Work).await;
+        // L'abonné est posé avant l'assemblage : tout ce que le hub diffuse pour cette session y
+        // arrive.
+        let mut abonné = deps.hub.subscribe("alice", &session);
+        let assembled = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("la session s'assemble");
+        let pilote = assembled.delegation.clone().expect("le pilote est construit");
+        // Un watcher `Inject` sur la source `workspace`, dont le prédicat accepte `memory_changed`.
+        let watcher = Watcher::new(
+            "w-memoire",
+            "workspace",
+            "event.name == \"memory_changed\"",
+            WatcherAction::Inject(W3_MEMOIRE_TEXTE.to_owned()),
+        )
+        .expect("le prédicat compile");
+        pilote.driver.watchers().add(watcher).expect("le watcher s'arme");
+
+        // Le script écrit une entrée de Memory de session.
+        let pad = Scratchpad::new(assembled.engine());
+        let clock = SystemClock::new();
+        let redactor = Redactor::default();
+        let env = RunEnv::new("memoire", &redactor, &clock);
+        let ecrite = pad
+            .run(
+                r#"memory_session::create("n", "titre", "corps-secret"); "ok""#,
+                &CancelHandle::new(),
+                &env,
+            )
+            .await;
+        assert!(
+            matches!(ecrite.status(), RunStatus::Ok),
+            "la session crée sa Memory de session : {:?} {}",
+            ecrite.status(),
+            ecrite.text()
+        );
+
+        // L'avance évalue les watchers : le `memory_changed` du module de Memory a atteint le
+        // concentrateur du pilote et la notification est dans la boîte.
+        let report = pilote
+            .driver
+            .tick(deps.clock.now(), false)
+            .expect("l'avance se joue");
+        assert!(
+            report.failures.is_empty(),
+            "aucun prédicat n'échoue : {:?}",
+            report.failures
+        );
+        let boite = format!("{:?}", pilote.driver.inbox());
+        assert!(
+            boite.contains(W3_MEMOIRE_TEXTE),
+            "le texte fixe du watcher est dans la boîte du pilote : {boite}"
+        );
+
+        // Le hub de la session a aussi reçu l'événement — le doublon émet d'abord vers lui.
+        let evenement = attend_evenement(
+            &mut abonné,
+            |kind| matches!(kind, SessionEventKind::Other { name } if name == "MemoryChanged"),
+            "un `MemoryChanged` arrive sur le hub de la session",
+        )
+        .await;
+        assert_eq!(
+            evenement.session,
+            session.as_str(),
+            "`MemoryChanged` porte la session réelle : {}",
+            evenement.session
         );
     }
 

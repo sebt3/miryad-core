@@ -207,7 +207,8 @@ Tasks:
     Validé 2026-12-08 (validator PASS ; fmt ; `lymaille::` complet 750, vanyline 734, `workflow,lymaille` 675, `lymaille` 622 ; `workflow::` 309 ; clippy `-D warnings` rc 0 sur six profils ; `cargo hack --each-feature` ; `specdd lint` 0/0). Consigné : aucun test du montage en tour automatique ni de l'instant posé par `after` (à ajouter au lot) ; la source `workspace` n'est alimentée par rien (à arbitrer).
   [x] Watch : état refusé et révocation (lot 9, run W2, 2026-12-09) : `Must` (c2) (i) et (ii) ; tests d'abord (`Scenario` datés du 2026-12-09), puis ./assemble.rs. Les tests manquants signalés à la validation du run W s'y ajoutent : l'instant posé par `after` suit l'horloge de l'assemblage, et un tour automatique monte `watch`.
     Validé 2026-12-10 (run W2, relu et rejoué par le primary : fmt ; tests `complet` et `defaut`, 3116 au total, 0 échec ; clippy `-D warnings` rc 0 sur `complet`, `defaut`, `lymaille`, `workflow,lymaille` ; `specdd lint` 0/0). Corrigé à la relecture : le nom `watch` restait libre pour un rôle MCP quand l'état refusé ne le montait pas ; il reste pris dès qu'un pilote existe (test dédié).
-  [ ] Source workspace (lot 9, run W3, 2026-12-09) : `Must` (c2) (iii) ; `DelegationDriver::hub()` redevient de production ; tests d'abord, puis ./assemble.rs.
+  [x] Source workspace (lot 9, run W3, 2026-12-09) : `Must` (c2) (iii) ; `DelegationDriver::hub()` redevient de production ; tests d'abord, puis ./assemble.rs.
+    Validé 2026-12-10 (run W3, relu et rejoué par le primary : fmt ; tests `complet` 2477, 0 échec ; clippy `-D warnings` rc 0 sur `complet`, `defaut`, `lymaille`, `workflow,lymaille` ; `specdd lint` 0/0). `Exposes` de ../driver/delegation.sdd aligné (`hub()` de production).
 
 Done when:
   Les `Scenario` sont verts sous `lymaille` ; la spec est relue et approuvée avant ./assemble.rs.

@@ -329,11 +329,12 @@ impl<L: SubagentLauncher> DelegationDriver<L> {
         Ok(())
     }
 
-    /// Le concentrateur d'événements de la session — accesseur de test, lu seulement par les
-    /// tests de `./delegation.rs` et du montage interactif.
-    // Gatingué test : aucun consommateur de production — seuls les tests de ./delegation.rs et
-    // du montage interactif l'empruntent. ./delegation.sdd.
-    #[cfg(test)]
+    /// Le concentrateur d'événements de la session — accesseur de production, lu par le doublon
+    /// de la source `workspace` du montage interactif (`../interactive/assemble.sdd`, `Must`
+    /// (c2) (iii), lot 9 run W3).
+    // Allow conservé : consommateur l'assemblage interactif, gatingué `workflow` ; sous
+    // `lymaille` seule, aucun appelant de production. ./delegation.sdd.
+    #[allow(dead_code)]
     #[must_use]
     pub(crate) fn hub(&self) -> Arc<EventHub> {
         Arc::clone(&self.deps.hub)
