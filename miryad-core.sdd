@@ -132,7 +132,7 @@ Depends on:
   SeaORM 2 (@sea_orm, @sea_orm_migration)
   axum 0.8 (@axum) et @tower, @tower-http derrière `static-frontend`
   openidconnect 4 (@openidconnect)
-  utoipa 5 (@utoipa), @utoipa-swagger-ui derrière `swagger-ui`
+  utoipa 6 (@utoipa), @utoipa-swagger-ui 10 derrière `swagger-ui`
   vynil-core 0.10 (`hbs`, sans `crypto` depuis le 2026-09-29 ; monté depuis 0.7.7 le 2026-10-30, puis 0.9.1 → 0.10.0 le 2026-11-23 par la tâche L0 ci-dessous), derrière les features `mcp` et `workflow`
   ./tooling.sdd
 

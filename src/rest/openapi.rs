@@ -1148,7 +1148,7 @@ mod tests {
             .security_schemes
             .get(BEARER_SECURITY_SCHEME)
             .expect("bearer security scheme present");
-        let SecurityScheme::Http(http) = scheme else {
+        let RefOr::T(SecurityScheme::Http(http)) = scheme else {
             panic!("expected a Bearer HTTP security scheme under {BEARER_SECURITY_SCHEME:?}");
         };
         assert!(matches!(http.scheme, HttpAuthScheme::Bearer));
