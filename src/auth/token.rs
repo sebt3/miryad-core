@@ -1,6 +1,6 @@
 use base64::Engine;
 use chrono::Utc;
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sea_orm::DbErr;
 use sea_orm::entity::prelude::*;
 use sea_orm::{DatabaseConnection, Set};
@@ -58,9 +58,9 @@ pub struct IssuedToken {
 }
 
 fn generate_token() -> String {
-    use rand::RngCore;
+    use rand::Rng;
     let mut bytes = [0u8; 32];
-    rand::thread_rng().fill_bytes(&mut bytes);
+    rand::rng().fill_bytes(&mut bytes);
     format!(
         "mrd_{}",
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
@@ -71,8 +71,8 @@ fn generate_token() -> String {
 /// clé par le poivre `pepper`, rendue en hexadécimal minuscule (`64` caractères).
 ///
 /// Retour : `Result<String, AuthError>` depuis l'arbitrage du 2026-09-30
-/// (option a) — le refus de `Mac::new_from_slice` (infaillible en pratique, clé de longueur
-/// libre vérifiée source hmac-0.12.1) devient `AuthError::Internal` (`MRD-AUTH-018`) de charge
+/// (option a) — le refus de `KeyInit::new_from_slice` (infaillible en pratique, clé de longueur
+/// libre vérifiée source hmac-0.13.0) devient `AuthError::Internal` (`MRD-AUTH-018`) de charge
 /// utile littérale `token hash construction failed`, propagé par `?` par les appelants ;
 /// remplace l'`expect` sous `#[allow(clippy::expect_used)]`, purgé.
 fn hash_token(token: &str, pepper: &str) -> Result<String, AuthError> {
@@ -92,7 +92,7 @@ fn hash_token(token: &str, pepper: &str) -> Result<String, AuthError> {
 /// (erreur remontée nue du `DbErr` via `From<sea_orm::DbErr>`).
 ///
 /// `AuthError::Internal` (`MRD-AUTH-018`) — refus du poivre par `hash_token`
-/// (`hmac::Mac::new_from_slice`) : chemin infaillible en pratique, `Err` rendu par contrat
+/// (`hmac::KeyInit::new_from_slice`) : chemin infaillible en pratique, `Err` rendu par contrat
 /// (arbitré 2026-09-30, `src/auth/token.sdd` `Raises`).
 pub async fn issue_token(
     db: &DatabaseConnection,
@@ -138,7 +138,7 @@ pub async fn issue_token(
 /// valide, l'horodatage est best-effort.
 ///
 /// `AuthError::Internal` (`MRD-AUTH-018`) — refus du poivre par `hash_token`
-/// (`hmac::Mac::new_from_slice`) : chemin infaillible en pratique, `Err` rendu par contrat
+/// (`hmac::KeyInit::new_from_slice`) : chemin infaillible en pratique, `Err` rendu par contrat
 /// (arbitré 2026-09-30, `src/auth/token.sdd` `Raises`).
 pub async fn validate_token(
     db: &DatabaseConnection,
@@ -209,7 +209,7 @@ pub async fn revoke_token(db: &DatabaseConnection, id: i32) -> Result<(), AuthEr
 /// sur l'`insert` (collision `UNIQUE` `token_hash` comprise).
 ///
 /// `AuthError::Internal` (`MRD-AUTH-018`) — refus du poivre par `hash_token`
-/// (`hmac::Mac::new_from_slice`) : chemin infaillible en pratique, `Err` rendu par contrat
+/// (`hmac::KeyInit::new_from_slice`) : chemin infaillible en pratique, `Err` rendu par contrat
 /// (arbitré 2026-09-30, `src/auth/token.sdd` `Raises`).
 pub async fn ensure_token(
     db: &DatabaseConnection,
@@ -248,7 +248,7 @@ pub async fn ensure_token(
 mod tests {
     use super::*;
     use crate::migration::Migrator;
-    use hmac::{Hmac, Mac};
+    use hmac::{Hmac, KeyInit, Mac};
     use sea_orm::{ConnectionTrait, DbBackend, MockDatabase, MockExecResult};
     use sea_orm_migration::MigratorTrait;
 
@@ -355,6 +355,19 @@ mod tests {
             assert!(!column.contains(&issued.token), "secret clair fui par {column:?}");
             assert!(!column.contains(PEPPER), "poivre fui par {column:?}");
         }
+    }
+
+    /// `Scenario` : « l'empreinte d'un secret connu ne change pas » — témoin de
+    /// non-régression : les empreintes déjà en base doivent rester valides à travers
+    /// toute montée de `hmac` ou de `sha2` (amendement 2026-12-10). Valeur littérale
+    /// de la spec, calculée hors de la crate.
+    #[test]
+    fn known_secret_fingerprint_never_changes() {
+        let hash = hash_token("mrd_vecteur-temoin", PEPPER).expect("hash_token succeeds");
+        assert_eq!(
+            hash, "eddc2bd468e841acaea6c4b9dd705e1f987f2c472a1bdcbb42ec4ede9e995b91",
+            "l'empreinte d'un secret connu doit rester identique à travers toute montée de dépendance"
+        );
     }
 
     /// `Scenario` : « un poivre différent ne retrouve jamais le même secret » — un

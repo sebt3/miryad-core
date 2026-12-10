@@ -42,9 +42,9 @@ Must:
     @token_hash en @String, @created_at en @DateTimeUtc, @expires_at et @last_used_at en
     @Option<DateTimeUtc>. @Relation est un enum vide : aucune relation déclarée, cohérente avec
     l'absence de FK du schéma.
-  @generate_token tire `32` octets (@fill_bytes, pleine entropie de `256` bits) via @thread_rng de
-    rand 0.8.7 — CSPRNG thread-local vérifié au source : @ReseedingRng de @ChaCha12Core, seedé et
-    reseedé depuis @OsRng tous les `64` KiB ; le secret émis est ce tirage préfixé `mrd_` puis
+  @generate_token tire `32` octets (@fill_bytes, pleine entropie de `256` bits) via @rand::rng de
+    rand 0.10 — CSPRNG thread-local vérifié au source (0.10.4, `rngs/thread.rs`) : ChaCha à 12 tours,
+    seedé puis reseedé depuis @SysRng tous les `64` Ko de sortie ; le secret émis est ce tirage préfixé `mrd_` puis
     encodé par @URL_SAFE_NO_PAD (base64 0.22.1, alphabet RFC 4648 §5 `A-Za-z0-9-_`, sans
     bourrage) : `43` caractères après le préfixe, `47` au total.
   @hash_token réduit le secret complet — préfixe `mrd_` inclus — à l'empreinte
@@ -53,8 +53,7 @@ Must:
     @encode vs @encode_upper vérifiés au source), `64` caractères (arbitré par Sébastien le
     2026-09-27, remplace le SHA-256 nu — cf. `Purpose`, `Tasks`) ; depuis l'arbitrage du
     2026-09-30 (option a, `Tasks`), @hash_token rend @Result<@String, @AuthError> : le refus de
-    @hmac::Mac::new_from_slice (infaillible en pratique, clé de longueur libre vérifiée source
-    hmac-0.12.1) devient @AuthError::Internal (`MRD-AUTH-018`) propagé par `?` dans @issue_token,
+    @hmac::KeyInit::new_from_slice (infaillible en pratique, clé de longueur libre) devient @AuthError::Internal (`MRD-AUTH-018`) propagé par `?` dans @issue_token,
     @validate_token et @ensure_token — plus d'@expect sous @allow. @hash_token, @issue_token,
     @validate_token et @ensure_token reçoivent désormais tous un `pepper: &str` supplémentaire ;
     @revoke_token est inchangée (aucun hachage, suppression par PK seule).
@@ -131,12 +130,12 @@ Depends on:
     = @Ok même sur `0` ligne ; @ActiveModelTrait::update = UPDATE sur les seules colonnes
     changées, @DbErr::RecordNotUpdated si `rows_affected` vaut `0`, @DbErr::RecordNotFound si la
     ligne relue a disparu entre lecture et écriture
-  @rand 0.8.7 — @thread_rng : @ReseedingRng de @ChaCha12Core seedé par @OsRng (rand-0.8.7 source :
-    `rngs/std.rs`, `rngs/thread.rs`) ; @thread_rng n'existe plus en rand `0.9` — une montée de
-    version est un changement de contrat, pas un bump silencieux
-  @sha2 0.10.9 — @Sha256 comme paramètre de type de @Hmac ; @hmac (nouvelle dépendance, arbitrée
+  @rand 0.10 — @rand::rng (@ThreadRng) et le trait @Rng pour @fill_bytes : ChaCha12 reseedé par
+    @SysRng (rand-0.10.4 source : `rngs/thread.rs`) ; une montée de version majeure reste un
+    changement de contrat, pas un bump silencieux
+  @sha2 0.11 — @Sha256 comme paramètre de type de @Hmac ; @hmac (nouvelle dépendance, arbitrée
     2026-09-27 — écosystème RustCrypto, même famille que @sha2 déjà en usage) —
-    @Hmac::<@Sha256>::new_from_slice(pepper) puis @Mac::update(secret)/@Mac::finalize ; @base64
+    @KeyInit::new_from_slice(pepper) (hmac 0.13) puis @Mac::update(secret)/@Mac::finalize ; @base64
     0.22.1 — @URL_SAFE_NO_PAD (RFC 4648 §5, sans bourrage) ; @hex 0.4.3 — @encode minuscule
   @chrono — @Utc::now et @DateTimeUtc : les bornes d'expiration se comparent en Rust, jamais en SQL
   ./error.rs — @AuthError et son @From<@sea_orm::DbErr> vers @AuthError::Database ; codes figés
@@ -332,6 +331,14 @@ Tasks:
   [x] Amendement 2026-10-19 (`db`) : aucun changement de `./token.rs` (le `cfg` est posé par `./mod.rs`) ; vérifier seulement par la batterie
     `--no-default-features` qu'il n'est plus compilé et que ses dépendances ont quitté le graphe.
 
+  [x] Amendement 2026-12-10 (dépendances, `rand` 0.8 → 0.10, `hmac` 0.12 → 0.13, `sha2` 0.10 → 0.11) : écrire d'abord le
+    test du `Scenario` « l'empreinte d'un secret connu ne change pas » et le voir vert AVANT la montée ; puis monter les
+    trois crates dans `/Cargo.toml` et adapter les appels. Les autres usages de `rand` (`../matrix/device_code.rs`,
+    `../embedding/test_support.rs`) et de `hmac` (tests de `./oidc.rs`, `../users/service_account.rs`) suivent sans
+    changement de comportement observable ; les vecteurs scriptés de test peuvent changer de valeur, pas de propriétés.
+    Validé 2026-12-10 (diff relu ; témoin vert avant et après la montée ; tests et clippy `complet` et `defaut` verts ;
+    `rand` résolu en 0.10.5, `rngs/thread.rs` identique à la 0.10.4 citée).
+
 Done when:
   Les `20` `Scenario` sont chacun vérifiés par un test nommé distinct de la liste `Tasks`, joués
     verts par la batterie /tooling.sdd sur toutes les combinaisons de features (le fichier n'a
@@ -360,6 +367,13 @@ Scenario: seule l'empreinte HMAC-SHA256 poivrée hex minuscule est persistée
   And il est égal à @hex::encode(@Hmac::<@Sha256>::new_from_slice(`pepper-1`).chain_update(secret
     clair préfixe inclus).finalize())
   But aucune colonne de la ligne ne contient le secret clair ni le poivre
+
+Scenario: l'empreinte d'un secret connu ne change pas
+  # Témoin de non-régression : les empreintes déjà en base doivent rester valides à travers toute montée
+  # de @hmac ou de @sha2. Valeur calculée hors de la crate (HMAC-SHA256, bibliothèque standard Python).
+  Given le poivre `pepper-1`
+  When @hash_token reçoit `mrd_vecteur-temoin`
+  Then il rend `eddc2bd468e841acaea6c4b9dd705e1f987f2c472a1bdcbb42ec4ede9e995b91`
 
 Scenario: un poivre différent ne retrouve jamais le même secret
   Given un @issue_token réussi avec le poivre `pepper-1`

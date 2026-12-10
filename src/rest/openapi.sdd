@@ -179,11 +179,11 @@ Must not:
     est optionnelle, un `#[cfg]` manquant casse la compilation `--no-default-features`.
 
 Depends on:
-  @utoipa 5 — @OpenApi/@OpenApiBuilder, @Paths::@add_path_operation, @ComponentsBuilder,
+  @utoipa 6 — @OpenApi/@OpenApiBuilder, @Paths::@add_path_operation, @ComponentsBuilder,
     @OperationBuilder/@ParameterBuilder/@RequestBodyBuilder/@ResponseBuilder, schémas @Object/@Array,
     @SecurityScheme/@HttpBuilder/@SecurityRequirement, traits @ToSchema/@PartialSchema ; dépendance non
     optionnelle de /Cargo.toml, donc compilation sur toute la matrice.
-  @utoipa_swagger_ui 9 (feature `axum`) — @SwaggerUi monté par @swagger_ui_router ; optionnel,
+  @utoipa_swagger_ui 10 (feature `axum`) — @SwaggerUi monté par @swagger_ui_router ; optionnel,
     exactement sous `swagger-ui`.
   @axum — @Router, @Json, @routing::@get ; porteur du refus explicite de double montage (panic au
     merge, vérifié source @axum-0.8.9).
@@ -344,6 +344,14 @@ Tasks:
     validator PASS statique ; `Done when` amendé a quinze par le primary.
   [x] Issue #92 (arbitré le 2026-11-17) : nom de schéma d'après `resource_name` quand @ToSchema::name() rend « Model » (voir `Must`, amendement du 2026-11-17) ; test d'abord (nouveau `Scenario` ci-dessous, rouge avant le code : sans la règle, les deux schémas s'enregistrent sous « Model » et un seul survit à la fusion ; les tests existants `Recipe`/`PagedRecipe` restent verts, preuve que `#[schema(as)]` est conservé), puis ./openapi.rs. Périmètre : ./openapi.rs, plus la clé lue par les dix tests `resource_openapi_compile_et_decrit_ressource` de ./../lymaille/definitions/*.rs (bloc `#[cfg(test)]`, une ligne chacun : `get("Model")` devient `get("<PascalCase(resource_name)>")`, assertions et `Scenario` inchangés — conséquence directe de la règle, constatée par l'implementer le 2026-11-17) ; le renvoi de ./../lymaille/definitions/mod.sdd est déjà posé. Le `Done when` passe à seize `Scenario`.
     Validé 2026-11-17 (implementer Haiku + validator Sonnet GO, batterie 17+17, fmt, `cargo tree`, `specdd lint` verts) : rouge initial réel (« schéma AlphaItems absent »), mutation « toujours le nom du Model » rouge ; `pascal_case` sans unwrap ni indexation ; les dix tests des definitions lisent désormais `Lymaille<…>`.
+
+  [x] Amendement 2026-12-10 (`utoipa` 5 → 6, `utoipa-swagger-ui` 9 → 10, rupture publique de la 0.6.0) : monter les
+    deux crates ensemble et adapter les appels (`components.securitySchemes` porte désormais des
+    `RefOr<SecurityScheme>`). Le JSON publié ne change pas : tous les `Scenario` de cette spec restent vrais tels quels,
+    dont `openapi` égal à `3.1.0` ; un `Scenario` qui ne tiendrait plus est un `[!]`, pas une réécriture. Les
+    comportements de `SwaggerUi` cités sur la source 9.0.2 (redirection `303`, chemins) sont revérifiés sur la 10.
+    Validé 2026-12-10 (diff relu : une seule adaptation, dans un test ; 17 tests `rest::openapi` verts sans retouche
+    d'attendu ; `SwaggerUi` 10.0.2 comparé au source : redirection `303` et chemins identiques).
 
 Done when:
   La spec porte exactement seize `Scenario` (décompte du 2026-11-17 : quinze mesurés le 2026-11-15, les

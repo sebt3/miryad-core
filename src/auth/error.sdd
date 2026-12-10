@@ -180,9 +180,9 @@ Exposes:
     sous un `subject` différent (remplace le no-op silencieux, cf. ./token.sdd `Tasks`)
   @AuthError::Database — variante tuple d'un @sea_orm::DbErr sous `#[from]`, code `MRD-AUTH-016`
   @AuthError::Internal — variante tuple d'un @String, code `MRD-AUTH-018` (nouvelle, arbitrée par
-    Sébastien le 2026-09-30) ; construite par ./token.rs (@hash_token) quand @hmac::Mac::new_from_slice
+    Sébastien le 2026-09-30) ; construite par ./token.rs (@hash_token) quand @hmac::KeyInit::new_from_slice
     refuse la poivre — infaillible en pratique (HMAC accepte toute longueur de clé, source
-    hmac-0.12.1) mais le contrat rend un @Err explicite plutôt que l'@expect sous @allow purgé ;
+    hmac 0.13) mais le contrat rend un @Err explicite plutôt que l'@expect sous @allow purgé ;
     @Error::source @None
   @IntoResponse pour @AuthError — la conversion HTTP définie ici, seule implémentation manuelle du
     fichier
@@ -240,7 +240,7 @@ Raises:
     @issue_token, les requêtes de @validate_token, la suppression de @revoke_token, les deux
     chemins de @ensure_token (./token.rs)
   `MRD-AUTH-018` via @AuthError::Internal (variante arbitrée par Sébastien le 2026-09-30, `500`) :
-    émis par @hash_token (./token.rs) si @hmac::Mac::new_from_slice refusait la poivre — chemin
+    émis par @hash_token (./token.rs) si @hmac::KeyInit::new_from_slice refusait la poivre — chemin
     infaillible en pratique, rendu @Err par contrat (remplace l'@expect sous @allow purgé, cf.
     ./token.sdd `Tasks`) ; propagé par `?` dans @issue_token, @validate_token et @ensure_token
   Ce fichier lui-même ne construit aucune variante : les dix codes naissent tous chez les
