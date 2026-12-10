@@ -5390,7 +5390,19 @@ mod tests {
         }
         // L'avance déclenche le watcher : un tour automatique démarre avec le texte fixe du
         // watcher ; `AutoTurnStarted` précède le tour.
-        let demarres = manager.tick_once().await;
+        // `lymaille` émet `RunEnded` **avant** de notifier la source `subagent` : le flux peut
+        // devancer le concentrateur d'un instant, l'avance est rejouée jusqu'au départ du tour.
+        let demarres = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let demarres = manager.tick_once().await;
+                if demarres > 0 {
+                    break demarres;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("le watcher declenche un tour avant 5 s");
         assert_eq!(demarres, 1, "le watcher declenche un tour automatique");
         let evenement = tokio::time::timeout(Duration::from_secs(5), sub.recv())
             .await
