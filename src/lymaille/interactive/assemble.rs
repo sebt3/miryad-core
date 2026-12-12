@@ -7,8 +7,10 @@
 //! `G_…` du catalogue, `H_…` par `resolve_context` de l'hôte (`SeaContextStore` ne lit jamais la
 //! ligne privée d'un autre, règle 3 de `../store/mod.rs`), restreints pour un sous-agent par
 //! `select_toolsets` (`lymaille` 0.4.0, `DEC-32`) ; le droit se contrôle par `check_grants` sur
-//! les **dépendances** de ces toolsets (`ADMIN_ONLY_MODULES` augmenté des noms `AdminOnly` du
-//! registre d'hôte et des modules amont réservés — `../upstream.rs`, amendement du 2026-12-06),
+//! les **dépendances** de ces toolsets (noms `AdminOnly` du registre d'hôte et modules amont
+//! réservés — `../upstream.rs`, amendement du 2026-12-06 —, plus la liste brute
+//! `raw_admin_only_modules()` selon le propriétaire du toolset, amendement du 2026-12-12,
+//! issue #118),
 //! plus sur la définition qui ne porte plus de modules. Les capacités **brutes** (module des
 //! features compilées et `host`, clients amont fournis par l'application, `resources` avec le
 //! sujet de la session, tous les modules d'hôte enregistrés, modules des rôles MCP) entrent dans
@@ -103,7 +105,7 @@ use crate::lymaille::driver::{ExtrasSessionStore, SharedExtras};
 use crate::lymaille::error::LymailleError;
 use crate::lymaille::host::SharedHost;
 use crate::lymaille::host_module::{HostCall, HostModules, HostSelect, mount_host_modules};
-use crate::lymaille::identity::{ADMIN_ONLY_MODULES, CallerPrincipal, check_grants};
+use crate::lymaille::identity::{CallerPrincipal, IdKind, check_grants, classify, raw_admin_only_modules};
 use crate::lymaille::install_crypto_provider;
 use crate::lymaille::mcp_mount::{McpConnectorFactory, MountDeps, RmcpConnectorFactory, mount_role_watched};
 use crate::lymaille::natives::{
@@ -455,7 +457,7 @@ pub async fn assemble_session(
         session,
         token,
         lease,
-        ADMIN_ONLY_MODULES,
+        &[],
         TurnOrigin::Human,
     )
     .await
@@ -507,7 +509,7 @@ pub(crate) async fn assemble_auto_session(
         session,
         None,
         lease,
-        ADMIN_ONLY_MODULES,
+        &[],
         TurnOrigin::Automatic,
     )
     .await
@@ -1025,11 +1027,12 @@ async fn mount_mcp_roles(
 /// 4 bis à 5, `DEC-32`) :
 ///
 /// - étape 4 bis : `check_grants` sur les **dépendances** de chaque toolset actif, la liste
-///   réservée étant celle de l'appel (`ADMIN_ONLY_MODULES` en production) augmentée des noms
-///   `AdminOnly` du registre d'hôte et des modules amont réservés (`upstream.reserved_names()`,
-///   amendement du 2026-12-06) — un toolset qui dépend d'un module réservé pour un non-admin
-///   est un `Forbidden` nommant le module, jamais la source (défense en profondeur : l'enrobage de
-///   `../host_module.rs` revalide à chaque appel) ;
+///   réservée étant celle de l'appel augmentée des noms `AdminOnly` du registre d'hôte et des
+///   modules amont réservés (`upstream.reserved_names()`, amendement du 2026-12-06), plus la
+///   liste brute `raw_admin_only_modules()` selon le propriétaire du toolset lu par `classify`
+///   (amendement du 2026-12-12, issue #118) — un toolset qui dépend d'un module réservé pour un
+///   non-admin est un `Forbidden` nommant le module, jamais la source (défense en profondeur :
+///   l'enrobage de `../host_module.rs` revalide à chaque appel) ;
 /// - étape 5 (première moitié) : le registre brut (`build_capabilities`), puis les modules
 ///   `delegate`, `todo` et `watch` du pilote (lot 9, run G-b case G3 `Must` (c) et run W case W2
 ///   `Must` (c2)) — leurs noms rejoignent la garde de collision **avant** tout montage MCP ;
@@ -1058,15 +1061,28 @@ async fn gather_capabilities(
     origin: TurnOrigin,
     #[cfg(feature = "workflow")] delegation_modules: Vec<(String, rhai::Module)>,
 ) -> Result<(Capabilities, Vec<Arc<dyn NotificationSource>>, Vec<String>), LymailleError> {
-    let mut reserved: Vec<&str> = reserved.to_vec();
-    reserved.extend(deps.host_modules.admin_only_names());
+    let mut base: Vec<&str> = reserved.to_vec();
+    base.extend(deps.host_modules.admin_only_names());
     // Amendement du 2026-12-06 (`../upstream.sdd`, DSD `DEC-34`) : les modules amont dont la
     // politique vaut `AdminOnly` rejoignent la liste réservée, comme les noms `AdminOnly` du
     // registre d'hôte.
-    reserved.extend(deps.upstream.reserved_names());
+    base.extend(deps.upstream.reserved_names());
+    // Amendement du 2026-12-12 (issue #118, DSD `lymaille#DEC-35`) : la liste brute des
+    // capacités (`raw_admin_only_modules()`) ne rejoint la liste réservée que selon le
+    // propriétaire du toolset, lu par `classify(nom)` — un toolset `Private`, ou un nom que
+    // `classify` refuse, l'ajoute ; un toolset du catalogue (`G_…`) ou d'hôte ne l'ajoute jamais
+    // (l'administrateur ou l'application a choisi ses dépendances ; DEC-35 (3) : `FR-9` borne
+    // les dépendances aux droits du propriétaire).
     for toolset in &scope.toolsets {
         let dependencies: Vec<String> = toolset.dependencies().iter().cloned().collect();
-        check_grants(caller, &dependencies, &reserved)?;
+        let brut = if matches!(classify(toolset.name()), Ok(IdKind::Catalog | IdKind::Host)) {
+            Vec::new()
+        } else {
+            raw_admin_only_modules()
+        };
+        let mut reserved_toolset: Vec<&str> = base.clone();
+        reserved_toolset.extend(brut.iter().map(String::as_str));
+        check_grants(caller, &dependencies, &reserved_toolset)?;
     }
     let mut capabilities = build_capabilities(deps, caller, session)?;
     // Lot 9, run G-b (case G3, `Must` (c)) et run W (case W2, `Must` (c2)) : `delegate`, `todo`
@@ -2202,6 +2218,39 @@ mod tests {
         db.execute(&insert)
             .await
             .expect("ligne active de toolset inseree");
+    }
+
+    /// Écrit la version **active** d'un toolset privé au table privée
+    /// (`miryad_lymaille_toolsets`, amendement du 2026-12-12, issue #118) : la fixture du
+    /// `Scenario` « un non-admin n'atteint pas l'environnement du processus par un toolset privé »
+    /// — un toolset déjà stocké avec une dépendance brute (la sauvegarde le refuse désormais par
+    /// le hook de `../definitions/private_toolset.sdd`, l'assemblage le refuse en défense en
+    /// profondeur).
+    async fn put_active_toolset_prive(db: &DatabaseConnection, owner_id: i32, toolset: &Toolset) {
+        let active = serde_json::to_value(toolset).expect("l'actif se serialise");
+        let mut insert = sea_orm::sea_query::Query::insert();
+        insert
+            .into_table(sea_orm::sea_query::Alias::new("miryad_lymaille_toolsets"))
+            .columns([
+                sea_orm::sea_query::Alias::new("owner_id"),
+                sea_orm::sea_query::Alias::new("toolset_id"),
+                sea_orm::sea_query::Alias::new("version"),
+                sea_orm::sea_query::Alias::new("active"),
+                sea_orm::sea_query::Alias::new("draft"),
+                sea_orm::sea_query::Alias::new("created_at"),
+            ])
+            .values(vec![
+                sea_orm::sea_query::Expr::val(owner_id),
+                sea_orm::sea_query::Expr::val(toolset.name()),
+                sea_orm::sea_query::Expr::val(toolset.version().to_string()),
+                sea_orm::sea_query::Expr::val(active),
+                sea_orm::sea_query::Expr::val(serde_json::Value::Null),
+                sea_orm::sea_query::Expr::val(chrono::Utc::now()),
+            ])
+            .expect("les colonnes et valeurs de fixture correspondent");
+        db.execute(&insert)
+            .await
+            .expect("ligne active de toolset prive inseree");
     }
 
     /// Écrit un type de contexte au catalogue par `root`, avec ses rôles (nom, requis).
@@ -5267,6 +5316,108 @@ mod tests {
         );
     }
 
+    /// Scenario « un non-admin n'atteint pas l'environnement du processus par un toolset privé »
+    /// (amendement du 2026-12-12, issue #118, DSD `lymaille#DEC-35`) : le toolset privé actif qui
+    /// dépend de `host` et appelle `host::get_env`, dans le contexte privé du non-admin, fait
+    /// échouer l'assemblage en `Forbidden` nommant `host`, jamais la source ; un administrateur
+    /// dans la même situation est assemblé.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn un_non_admin_natteint_pas_lenvironnement_du_processus_par_un_toolset_prive() {
+        let db = db_test().await;
+        wire_catalog(&db).await;
+        let alice = compte(&db, "alice", false).await;
+        let dependant = toolset_depends("mon_env", "fn ping() { host::get_env(\"HOME\") }", &["host"]);
+        put_active_toolset_prive(&db, alice.user_id, &dependant).await;
+        put_agent(&db, &alice, &agent("dev", AgentKind::Work)).await;
+        inserer_contexte(&db, alice.user_id, "moncontexte", &["mon_env"], &[]).await;
+        let deps = deps_with(
+            db.clone(),
+            Arc::new(ScriptedProvider::new(Vec::new())),
+            SpyFactory::new(),
+        );
+        let session = SessionId::new("s-env-prive").expect("identifiant de session de test");
+        inserer_session(&deps, &alice, &session, "moncontexte", SessionKind::Work).await;
+
+        let refus = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect_err("un non-admin n'atteint pas l'environnement du processus");
+        match &refus {
+            LymailleError::Forbidden(message) => {
+                assert!(
+                    message.contains("host"),
+                    "le refus nomme le module brut : {message}"
+                );
+                assert!(
+                    !message.contains("fn ping"),
+                    "le source du toolset ne traverse jamais : {message}"
+                );
+            }
+            autre => panic!("`Forbidden` attendue, obtenu : {autre:?}"),
+        }
+
+        // Un administrateur dans la même situation est assemblé.
+        let root = compte(&db, "root", true).await;
+        put_active_toolset_prive(&db, root.user_id, &dependant).await;
+        put_agent(&db, &root, &agent("dev", AgentKind::Work)).await;
+        inserer_contexte(&db, root.user_id, "moncontexte", &["mon_env"], &[]).await;
+        let session_root = SessionId::new("s-env-prive-root").expect("identifiant de session de test");
+        inserer_session(&deps, &root, &session_root, "moncontexte", SessionKind::Work).await;
+        assemble_session(&deps, &root, SessionKind::Work, "dev", &session_root, None, None)
+            .await
+            .expect("un administrateur dans la meme situation est assemble");
+    }
+
+    /// Scenario « un toolset du catalogue garde ses dépendances brutes pour tous » (amendement du
+    /// 2026-12-12, issue #118, DSD `lymaille#DEC-35`) : un toolset `G_…` actif écrit par un
+    /// administrateur, qui dépend de `host`, dans le contexte d'un non-admin — l'assemblage
+    /// réussit et le toolset est présenté (la liste brute ne lie que les toolsets privés,
+    /// DEC-35 (3) : `FR-9` borne les dépendances aux droits du propriétaire). Verrou de
+    /// non-régression : la liste brute ne doit jamais reachir un toolset du catalogue.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn un_toolset_du_catalogue_garde_ses_dependances_brutes_pour_tous() {
+        let db = db_test().await;
+        wire_catalog(&db).await;
+        let alice = compte(&db, "alice", false).await;
+        let dependant = toolset_depends("G_env", "fn ping() { 1 }", &["host"]);
+        put_active_toolset(&db, &dependant, None).await;
+        put_agent(&db, &alice, &agent("dev", AgentKind::Work)).await;
+        inserer_contexte(&db, alice.user_id, "moncontexte", &["G_env"], &[]).await;
+        let deps = deps_with(
+            db.clone(),
+            Arc::new(ScriptedProvider::new(Vec::new())),
+            SpyFactory::new(),
+        );
+        let session = SessionId::new("s-catalogue-brut").expect("identifiant de session de test");
+        inserer_session(&deps, &alice, &session, "moncontexte", SessionKind::Work).await;
+
+        let assembled = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
+            .await
+            .expect("un toolset du catalogue garde ses dependances brutes pour un non-admin");
+        // L'avis d'omission d'un toolset porte la forme fixe `toolset omitted: <raison>` ; les
+        // avis de provenance de la reprise de session (la fixture `inserer_session` sauve une
+        // provenance vide : « toolset `G_env` was not available when the session was saved »)
+        // nomment les toolsets sans rien ombrer. L'assertion ne porte donc que sur la forme
+        // d'omission — le toolset du catalogue n'est omis d'aucun avis.
+        assert!(
+            !assembled
+                .notices()
+                .iter()
+                .any(|notice| notice.contains("toolset omitted") && notice.contains("G_env")),
+            "le toolset du catalogue n'est omis d'aucun avis : {:?}",
+            assembled.notices()
+        );
+        let pad = Scratchpad::new(assembled.engine());
+        let clock = SystemClock::new();
+        let redactor = Redactor::default();
+        let env = RunEnv::new("dev", &redactor, &clock);
+        let rendu = pad.run("G_env::ping()", &CancelHandle::new(), &env).await;
+        assert!(
+            matches!(rendu.status(), RunStatus::Ok),
+            "le toolset du catalogue est presente : {:?}",
+            rendu.status()
+        );
+    }
+
     /// Scenario « un rôle requis vers un serveur interdit fait échouer » :
     /// `Forbidden("mcp server unavailable")`.
     #[tokio::test(flavor = "multi_thread")]
@@ -5795,9 +5946,10 @@ mod tests {
         let session = SessionId::new("s-omission-non-admin").expect("identifiant de session de test");
         inserer_session(&deps, &alice, &session, "moncontexte", SessionKind::Work).await;
 
-        // L'assemblage réussit : `fantome` n'est pas dans la liste réservée (`ADMIN_ONLY_MODULES`
-        // vide + les noms `AdminOnly` du registre d'hôte, ici `dashboard`), donc jamais
-        // `Forbidden` — le refus ne vise que les modules réservés admin.
+        // L'assemblage réussit : `fantome` n'est pas dans la liste réservée (les noms `AdminOnly`
+        // du registre d'hôte, ici `dashboard` ; `G_fantome` est un toolset du catalogue, la liste
+        // brute `raw_admin_only_modules()` ne le vise jamais — amendement du 2026-12-12, issue
+        // #118), donc jamais `Forbidden` — le refus ne vise que les modules réservés admin.
         let assembled = assemble_session(&deps, &alice, SessionKind::Work, "dev", &session, None, None)
             .await
             .expect("lassemblage reussit pour un non-admin : fantome n'est pas reserve");

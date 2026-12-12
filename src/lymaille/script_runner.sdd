@@ -94,7 +94,8 @@ Tasks:
     valeur de retour de `mount_role` change (`register_static_module(role, Arc::new(module))`, un hunk de 15 lignes) ; le `struct Grants` privé local
     (agrégat `script_grants`) est sans rapport avec le type amont retiré ; les Scenario existants sont verts sans modification. Même batterie que
     ../mcp_mount.sdd (bump au commit final de la branche).)
-  [ ] #120 (2026-12-12) : résolveur factice et gestionnaires `print`/`debug` neutres sur le moteur du script ; les deux `Scenario`, tests d'abord.
+  [x] #120 (2026-12-12) : résolveur factice et gestionnaires `print`/`debug` neutres sur le moteur du script ; les deux `Scenario`, tests d'abord.
+    Validé 2026-12-12 (synthèse validator PASS après un FAIL corrigé — forme tableau d'un toolset non contrôlée à la sauvegarde — : mutations discriminantes, `cargo test` sur les quatre profils, clippy quatre profils, `cargo hack`, `cargo tree`, `specdd lint`, banc PostgreSQL `lymaille::` et `workflow::`).
 
 Done when:
   Les `Scenario` sont verts sous `lymaille` ; la spec est relue et approuvée avant ./script_runner.rs.

@@ -208,6 +208,14 @@ impl ScriptRunner {
         .await?;
         // Étape 3 : les modules montés, et seulement ceux-là.
         let mut engine = Engine::new();
+        // Amendement du 2026-12-12 (issue #120, ./script_runner.sdd `Must` étape 3 bis) : le
+        // moteur n'accède ni au système de fichiers ni aux sorties du processus — le résolveur
+        // par défaut de Rhai lit des fichiers `.rhai` et `print`/`debug` écrivent sur stdout ;
+        // le résolveur factice refuse tout `import` et les deux gestionnaires jettent le texte.
+        // Les modules montés restent joignables par leur nom qualifié, sans `import`.
+        engine.set_module_resolver(rhai::module_resolvers::DummyModuleResolver::new());
+        engine.on_print(|_texte: &str| {});
+        engine.on_debug(|_texte: &str, _source: Option<&str>, _pos: rhai::Position| {});
         // Script : écritures ouvertes (`DEC-3` révisé), `scope = None` — aucun journal (`./resource_module.sdd`).
         let resources = resources_module(
             Arc::clone(&self.deps.readers),
@@ -2047,5 +2055,149 @@ mod tests {
                 autre => panic!("`Forbidden` attendue, obtenu : {autre:?}"),
             }
         }
+    }
+
+    /// Scenario « un script ne lit aucun fichier du serveur » (amendement du 2026-12-12,
+    /// issue #120) : le résolveur de modules du moteur est factice — un `import` par chemin
+    /// absolu est refusé (`ScriptFailed`, la constante du fichier n'apparaît jamais) ; un
+    /// script qui appelle `resources::…` sans `import` réussit (les modules montés restent
+    /// joignables par leur nom qualifié).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn un_script_ne_lit_aucun_fichier_du_serveur() {
+        let db = db_test().await;
+        create_recipes_table(&db).await;
+        let alice = compte(&db, "alice", false).await;
+        inserer_recette(&db, alice.user_id, "tarte", false).await;
+        inserer_type(&db, "G_recettes", grants(&[], &[]), true).await;
+        inserer_contexte(&db, "G_cuisine", Some("G_recettes"), &[]).await;
+        let deps = deps_with(
+            db.clone(),
+            recipes_registry(),
+            empty_host_registry(),
+            SpyFactory::new(),
+        );
+        let runner = ScriptRunner::new(deps);
+        let limites = ScriptLimits::default();
+
+        // Le fichier `.rhai` du Given, écrit par le test : il exporte la constante canary. Un
+        // module Rhai expose ses **fonctions** comme membres (un `const` de fichier ne l'est
+        // pas) — la constante voyage donc dans la fonction qui la rend.
+        let dossier = std::env::temp_dir().join(format!("miryad-script-runner-120-{}", std::process::id()));
+        std::fs::create_dir_all(&dossier).expect("dossier de test créé");
+        let chemin = dossier.join("module.rhai");
+        std::fs::write(&chemin, "fn valeur() { \"valeur-canary-import-9f3k\" }")
+            .expect("fichier .rhai de test écrit");
+
+        let script_import = format!(
+            r#"import "{}" as canary_fichier; canary_fichier::valeur()"#,
+            chemin.display()
+        );
+        let refus = runner
+            .run("G_cuisine", "alice", &script_import, &limites, None)
+            .await
+            .expect_err("un import par chemin absolu est refusé par le résolveur factice");
+        match &refus {
+            LymailleError::ScriptFailed(message) => {
+                assert!(
+                    !message.contains("valeur-canary-import-9f3k"),
+                    "la constante importée n'apparaît jamais : {message}"
+                );
+                assert!(
+                    !message.contains("fn valeur"),
+                    "le source du fichier importé n'apparaît jamais : {message}"
+                );
+            }
+            autre => panic!("`ScriptFailed` attendue, obtenu : {autre:?}"),
+        }
+
+        // Sans `import`, un module monté reste joignable par son nom qualifié.
+        let rendu = runner
+            .run(
+                "G_cuisine",
+                "alice",
+                r#"resources::list("recipes", "")"#,
+                &limites,
+                None,
+            )
+            .await
+            .expect("un script sans import réussit");
+        assert_eq!(listed_titles(&rendu), vec!["tarte".to_owned()]);
+
+        let _ = std::fs::remove_dir_all(&dossier);
+    }
+
+    /// Scenario « print et debug n'écrivent rien » (amendement du 2026-12-12, issue #120) :
+    /// `on_print` / `on_debug` du moteur du script jettent le texte — ni sortie standard, ni
+    /// trace. Prouvé par re-exécution : ce test relance son propre binaire en mode enfant
+    /// (garde par variable d'environnement, `--nocapture`) ; l'enfant exécute un script qui
+    /// appelle `print` puis `debug` avec un canary et rend `42`, et écrit la valeur rendue
+    /// dans un fichier ; le parent asserte que l'enfant a réussi, que ni sa sortie standard ni
+    /// sa sortie d'erreur ne portent le canary, et que la valeur est rendue.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn print_et_debug_n_ecrivent_rien() {
+        const GARDE: &str = "MIRYAD_SCRIPT_RUNNER_PRINT_DEBUG_ENFANT";
+        const SORTIE: &str = "MIRYAD_SCRIPT_RUNNER_PRINT_DEBUG_SORTIE";
+        const CANARY: &str = "canary-print-debug-9f3k";
+
+        if std::env::var_os(GARDE).is_some() {
+            // Branche enfant : exécute le script et écrit la valeur rendue dans le fichier.
+            let db = db_test().await;
+            compte(&db, "alice", false).await;
+            inserer_type(&db, "G_print", grants(&[], &[]), true).await;
+            inserer_contexte(&db, "G_contexte_print", Some("G_print"), &[]).await;
+            let deps = deps_with(db, empty_registry(), empty_host_registry(), SpyFactory::new());
+            let runner = ScriptRunner::new(deps);
+            let script = format!(r#"print("{CANARY}"); debug("{CANARY}"); 42"#);
+            let rendu = runner
+                .run(
+                    "G_contexte_print",
+                    "alice",
+                    &script,
+                    &ScriptLimits::default(),
+                    None,
+                )
+                .await
+                .expect("le script rend sa valeur");
+            let chemin = std::env::var_os(SORTIE).expect("chemin de sortie de l'enfant");
+            std::fs::write(chemin, rendu.to_string()).expect("valeur rendue écrite");
+            return;
+        }
+
+        // Branche parente : relance ce binaire en enfant et observe ses sorties.
+        let executable = std::env::current_exe().expect("binaire de test courant");
+        let dossier = std::env::temp_dir().join(format!("miryad-print-debug-{}", std::process::id()));
+        std::fs::create_dir_all(&dossier).expect("dossier de test créé");
+        let chemin = dossier.join("rendu.txt");
+        let chemin_enfant = chemin.clone();
+        let output = tokio::task::spawn_blocking(move || {
+            std::process::Command::new(executable)
+                .arg("--exact")
+                .arg("lymaille::script_runner::tests::print_et_debug_n_ecrivent_rien")
+                .arg("--nocapture")
+                .env(GARDE, "1")
+                .env(SORTIE, chemin_enfant)
+                .output()
+        })
+        .await
+        .expect("la relance s'exécute")
+        .expect("la relance du binaire de test aboutit");
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(
+            output.status.success(),
+            "l'enfant a réussi ; stdout : {stdout} ; stderr : {stderr}"
+        );
+        assert!(
+            stdout.contains("running 1 test"),
+            "l'enfant a exécuté exactement ce test ; stdout : {stdout}"
+        );
+        assert!(
+            !stdout.contains(CANARY) && !stderr.contains(CANARY),
+            "print et debug n'écrivent rien — le canary ne traverse aucune sortie ; \
+             stdout : {stdout}"
+        );
+        let rendu = std::fs::read_to_string(&chemin).expect("la valeur rendue est écrite par l'enfant");
+        assert_eq!(rendu.trim(), "42", "la valeur du script est rendue");
+        let _ = std::fs::remove_dir_all(&dossier);
     }
 }

@@ -109,7 +109,8 @@ Tasks:
     `resolve` : les hooks (`ConnectionTrait` générique) et le kind `subagent` héritent du refus sans changement de leur spec.
     Combinaison `lymaille` : tests 17 suites vertes (dont `lymaille::identity` 12/12), clippy `--all-targets -D warnings` sans warning ;
     `--all-features` 1880 tests verts, clippy `--all-features --all-targets -D warnings` sans warning, fmt propre.
-  [ ] #118 (2026-12-12) : remplacer `ADMIN_ONLY_MODULES` par `raw_admin_only_modules()` ; adapter le test de déclaration unique et ses quatre consommateurs ; `Scenario` « tout module brut de lymaille est réservé à l'admin », test d'abord.
+  [x] #118 (2026-12-12) : remplacer `ADMIN_ONLY_MODULES` par `raw_admin_only_modules()` ; adapter le test de déclaration unique et ses quatre consommateurs ; `Scenario` « tout module brut de lymaille est réservé à l'admin », test d'abord.
+    Validé 2026-12-12 (synthèse validator PASS après un FAIL corrigé — forme tableau d'un toolset non contrôlée à la sauvegarde — : mutations discriminantes, `cargo test` sur les quatre profils, clippy quatre profils, `cargo hack`, `cargo tree`, `specdd lint`, banc PostgreSQL `lymaille::` et `workflow::`).
 
 Done when:
   Les `Scenario` sont verts sous `lymaille` ; la spec est relue et approuvée avant ./identity.rs.

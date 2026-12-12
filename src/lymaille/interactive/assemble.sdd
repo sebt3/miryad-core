@@ -209,7 +209,8 @@ Tasks:
     Validé 2026-12-10 (run W2, relu et rejoué par le primary : fmt ; tests `complet` et `defaut`, 3116 au total, 0 échec ; clippy `-D warnings` rc 0 sur `complet`, `defaut`, `lymaille`, `workflow,lymaille` ; `specdd lint` 0/0). Corrigé à la relecture : le nom `watch` restait libre pour un rôle MCP quand l'état refusé ne le montait pas ; il reste pris dès qu'un pilote existe (test dédié).
   [x] Source workspace (lot 9, run W3, 2026-12-09) : `Must` (c2) (iii) ; `DelegationDriver::hub()` redevient de production ; tests d'abord, puis ./assemble.rs.
     Validé 2026-12-10 (run W3, relu et rejoué par le primary : fmt ; tests `complet` 2477, 0 échec ; clippy `-D warnings` rc 0 sur `complet`, `defaut`, `lymaille`, `workflow,lymaille` ; `specdd lint` 0/0). `Exposes` de ../driver/delegation.sdd aligné (`hub()` de production).
-  [ ] #118 (2026-12-12) : liste réservée selon le propriétaire du toolset (`classify`) dans `gather_capabilities` ; les deux `Scenario` de la montée des droits, tests d'abord. Dépend de ../identity.sdd.
+  [x] #118 (2026-12-12) : liste réservée selon le propriétaire du toolset (`classify`) dans `gather_capabilities` ; les deux `Scenario` de la montée des droits, tests d'abord. Dépend de ../identity.sdd.
+    Validé 2026-12-12 (synthèse validator PASS après un FAIL corrigé — forme tableau d'un toolset non contrôlée à la sauvegarde — : mutations discriminantes, `cargo test` sur les quatre profils, clippy quatre profils, `cargo hack`, `cargo tree`, `specdd lint`, banc PostgreSQL `lymaille::` et `workflow::`).
 
 Done when:
   Les `Scenario` sont verts sous `lymaille` ; la spec est relue et approuvée avant ./assemble.rs.

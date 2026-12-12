@@ -164,11 +164,24 @@ pub fn check_write(caller: &CallerPrincipal, id: &str) -> Result<IdKind, Lymaill
     }
 }
 
-/// Modules réservés à l'admin (DSD `FR-9`) : la **seule** déclaration de cette liste dans la
-/// crate — `check_grants` de l'assemblage, de l'activation, du step `subagent` et des hooks de
-/// sauvegarde la lisent ici, aucun autre fichier n'en déclare une copie (amendement
-/// `identity.sdd` du 2026-11-11). Vide au lot 1 : mécanisme présent, aucun module réservé connu.
-pub(crate) const ADMIN_ONLY_MODULES: &[&str] = &[];
+/// Capacités brutes fermées aux toolsets d'un non-admin (DSD `FR-9`, amendement du 2026-12-12,
+/// issue #118, DSD `lymaille#DEC-35`) : la **seule** déclaration de cette liste dans la crate —
+/// `check_grants` de l'assemblage, de l'activation, du step `subagent` et des hooks de sauvegarde
+/// la lisent ici, aucun autre fichier n'en déclare une copie. **Tous les noms** de
+/// `lymaille::Capabilities::compiled()`, lus à l'appel : aucun nom n'est écrit en dur, un module
+/// ajouté par une montée de `lymaille` ou par l'unification de features est donc fermé d'office.
+/// Seule exception : `feeds` est retiré sous la feature `lymaille-feeds`, où sa politique
+/// appartient à `./upstream.sdd` (`AdminOnly` par défaut, appliquée à l'assemblage). `resources`,
+/// les modules d'hôte et les modules amont `prometheus`/`loki` n'y figurent jamais : ces derniers
+/// ont leur propre politique d'accès.
+#[must_use]
+pub(crate) fn raw_admin_only_modules() -> Vec<String> {
+    ::lymaille::Capabilities::compiled()
+        .modules()
+        .map(|(nom, _module)| nom.to_owned())
+        .filter(|nom| !(nom == "feeds" && cfg!(feature = "lymaille-feeds")))
+        .collect()
+}
 
 /// Contrôle d'accord de modules d'une définition : une définition ne peut accorder que des
 /// modules que son propriétaire pourrait utiliser lui-même (DSD `FR-9`).
@@ -612,20 +625,58 @@ mod tests {
         }
     }
 
-    /// `Scenario` : « la liste des modules réservés à l'admin n'a qu'une déclaration »
-    /// (amendement `identity.sdd` du 2026-11-11) — une seule ligne `const ADMIN_ONLY…` dans tout
-    /// `src/`, dans ce fichier ; et `interactive/assemble.rs`, `interactive/activation.rs`,
-    /// `workflow/subagent_step.rs` et `definitions/private_toolset.rs` l'importent (la nomment
-    /// sans la déclarer). Les consommateurs sont lus **sur le code seul** (arbitrage du
-    /// 2026-12-05, réserve du validator du 2026-12-05) : commentaires et doc-comments exclus,
-    /// même filtre `collect_code_lines` que les déclarations. `definitions/private_agent.rs` en
-    /// est retiré (arbitrage du 2026-11-23) : depuis le retrait du contrôle dans les hooks
-    /// (amendement 2026-11-22, DSD `miryad-core/lymaille#DEC-32`), ce fichier ne nomme la
-    /// constante que dans un doc-comment.
+    /// `Scenario` : « tout module brut de lymaille est réservé à l'admin » (amendement du
+    /// 2026-12-12, issue #118, DSD `lymaille#DEC-35`) — la liste rendue par
+    /// `raw_admin_only_modules()` contient `host` et chaque autre nom de
+    /// `Capabilities::compiled()`, `feeds` excepté sous la feature `lymaille-feeds`, et ni
+    /// `resources`, ni `prometheus`, ni `loki`.
+    ///
+    /// Le nom du test évite le motif `fn raw_admin_only_modules` : le test de déclaration unique
+    /// ci-dessous cherche ce motif littéral dans tout `src/` et ne doit trouver que la
+    /// déclaration.
     #[test]
-    fn admin_only_modules_has_a_single_declaration() {
-        // Le motif est reconstruit par concat pour que ce test ne se relève pas lui-même.
-        let needle = concat!("const ", "ADMIN_ONLY");
+    fn the_raw_list_covers_every_compiled_module() {
+        let liste = raw_admin_only_modules();
+        let compiles: Vec<String> = ::lymaille::Capabilities::compiled()
+            .modules()
+            .map(|(nom, _module)| (*nom).to_owned())
+            .collect();
+        assert!(
+            compiles.iter().any(|nom| nom == "host"),
+            "`host` est toujours un module compilé : {compiles:?}"
+        );
+        for nom in &compiles {
+            let attendu = !(nom == "feeds" && cfg!(feature = "lymaille-feeds"));
+            assert_eq!(
+                liste.iter().any(|presente| presente == nom),
+                attendu,
+                "`{nom}` : la liste brute porte chaque nom compilé, `feeds` excepté sous la \
+                 feature `lymaille-feeds` (liste rendue : {liste:?})"
+            );
+        }
+        for exclu in ["resources", "prometheus", "loki"] {
+            assert!(
+                !liste.iter().any(|presente| presente == exclu),
+                "`{exclu}` n'a pas sa politique propre : il ne figure jamais dans la liste \
+                 brute (liste rendue : {liste:?})"
+            );
+        }
+    }
+
+    /// `Scenario` : « la liste des modules réservés à l'admin n'a qu'une déclaration »
+    /// (amendement du 2026-12-12, issue #118) — une seule ligne `fn raw_admin_only_modules`
+    /// dans tout `src/`, dans ce fichier ; et `interactive/assemble.rs`,
+    /// `interactive/activation.rs`, `workflow/subagent_step.rs` et le hook de sauvegarde
+    /// `definitions/private_toolset.rs` l'importent (la nomment dans une ligne de code, sans la
+    /// déclarer). Les consommateurs sont lus **sur le code seul** (même filtre
+    /// `collect_code_lines` que les déclarations, arbitrage du 2026-12-05) : commentaires et
+    /// doc-comments exclus.
+    #[test]
+    fn the_reserved_list_has_a_single_declaration() {
+        // Le motif est reconstruit par concat pour que ce test ne se relève pas lui-même ; les
+        // noms des tests de ce module évitent le motif (le test voisin
+        // `the_raw_list_covers_every_compiled_module` l'explique).
+        let needle = concat!("fn ", "raw_admin_only_modules");
         let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut declarations = Vec::new();
         collect_code_lines(&src, needle, &mut declarations)
@@ -648,13 +699,8 @@ mod tests {
             "l'unique déclaration doit être dans ./identity.rs, trouvée dans {found}"
         );
 
-        // Les quatre consommateurs nomment la constante dans une ligne de code (import + usage),
-        // sans la déclarer ; `definitions/private_agent.rs` en est sorti (DEC-32 : elle n'y survit
-        // plus que dans un doc-comment, et le test ne doit plus passer par cette ligne de doc).
-        // Arbitrage du 2026-12-05 (réserve du validator du 2026-12-05) : le contrôle passe du
-        // `contains` sur tout le fichier au filtre `collect_code_lines` déjà appliqué aux
-        // déclarations — un consommateur doit nommer `ADMIN_ONLY_MODULES` dans une ligne de
-        // code, commentaires et doc-comments exclus.
+        // Les quatre consommateurs nomment la fonction dans une ligne de code (import + usage),
+        // sans la déclarer.
         for importer in [
             "src/lymaille/interactive/assemble.rs",
             "src/lymaille/interactive/activation.rs",
@@ -666,13 +712,13 @@ mod tests {
                 .parent()
                 .unwrap_or_else(|| panic!("{importer} porte un répertoire parent"));
             let mut hits = Vec::new();
-            collect_code_lines(parent, "ADMIN_ONLY_MODULES", &mut hits)
+            collect_code_lines(parent, "raw_admin_only_modules", &mut hits)
                 .unwrap_or_else(|err| panic!("{importer} doit être lisible : {err}"));
             let prefix = format!("{}:", path.display());
             assert!(
                 hits.iter().any(|hit| hit.starts_with(&prefix)),
-                "{importer} doit importer et employer ADMIN_ONLY_MODULES de ./identity.rs dans \
-                 une ligne de code (lignes de code trouvées : {hits:?})"
+                "{importer} doit importer et employer raw_admin_only_modules de ./identity.rs \
+                 dans une ligne de code (lignes de code trouvées : {hits:?})"
             );
         }
     }
