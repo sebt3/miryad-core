@@ -14,7 +14,7 @@ Owns:
 References:
   /dsd/miryad-core/lymaille.md — `DEC-33`, `DEC-34`, `OI-15`, `OI-16` (limites : pas de revalidation par appel, pas de contrôle de la politique de l'hôte à la sauvegarde)
   ./host_module.sdd — @HostAccess (`Authenticated`, `AdminOnly`), réutilisée telle quelle ; ce fichier ne crée pas de seconde énumération
-  ./identity.sdd — `check_grants` et `ADMIN_ONLY_MODULES` : la liste réservée de l'assemblage est augmentée de `reserved_names()`
+  ./identity.sdd — `check_grants` et `raw_admin_only_modules()` : la liste réservée de l'assemblage est augmentée de `reserved_names()`
   ./interactive/assemble.sdd, ../workflow/subagent_step.sdd — les deux consommateurs (une tâche chacun) ; ./script_runner.sdd est hors lot (voir `Must not`)
   ./mod.sdd — déclaration du sous-module et ré-export plat de @UpstreamModules
   `lymaille` 0.5.2, `src/scratchpad/capabilities.rs` — `Capabilities::with_prometheus`, `with_loki`, `compiled()` (lu le 2026-11-23 sur 0.4.0, signatures revérifiées sur 0.5.2 le 2026-12-06)

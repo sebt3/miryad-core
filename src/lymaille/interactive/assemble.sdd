@@ -44,7 +44,7 @@ Must:
       autre) fournit les paramètres et les liaisons rôle → serveur ; pour chaque rôle lié : `resolve_role` (../mcp_access.sdd — décision de l'hôte d'abord, repli `server_for(caller, nom)` sur `Unprovided`) puis `build_auth(…, token)` ;
       un rôle **requis** par le type de contexte dont le serveur est refusé fait échouer l'assemblage (`Forbidden("mcp server unavailable")`), un
       rôle optionnel refusé est omis (avis `notices`) ;
-    4 bis. (amendement 2026-11-11, DSD `scripts-hote` `FR-1` à `FR-3`, reformulé le 2026-11-22) les toolsets de la session sont ceux de `ToolsetContext::toolset_names()` du contexte lié, **restreints** pour un sous-agent par `select_toolsets(contexte, définition)` (`lymaille` 0.4.0) ; pour chacun, `check_grants(caller, dépendances du toolset, ADMIN_ONLY_MODULES augmenté de HostModules::admin_only_names())` : un toolset qui dépend d'un module d'hôte `AdminOnly` pour un non-admin → `Forbidden` nommant le module, jamais le source (défense en profondeur de la sauvegarde ; l'enrobage de ../host_module.sdd revalide à chaque appel) ; les noms ignorés par `Selection::ignored()` sont des avis (`notices`) ;
+    4 bis. (amendement 2026-11-11, DSD `scripts-hote` `FR-1` à `FR-3`, reformulé le 2026-11-22) les toolsets de la session sont ceux de `ToolsetContext::toolset_names()` du contexte lié, **restreints** pour un sous-agent par `select_toolsets(contexte, définition)` (`lymaille` 0.4.0) ; pour chacun, `check_grants(caller, dépendances du toolset, liste réservée)` — **amendement 2026-12-12 (issue #118, DSD `lymaille#DEC-35`)** : la liste dépend du propriétaire du toolset, lu par `classify(nom)`. Toolset `Catalog` (`G_…`) ou `Host` : `HostModules::admin_only_names()` ∪ `upstream.reserved_names()` seuls (l'administrateur ou l'application a choisi ses dépendances). Toolset `Private`, ou nom que `classify` refuse : la même liste **plus** `raw_admin_only_modules()` : un toolset qui dépend d'un module d'hôte `AdminOnly` pour un non-admin → `Forbidden` nommant le module, jamais le source (défense en profondeur de la sauvegarde ; l'enrobage de ../host_module.sdd revalide à chaque appel) ; les noms ignorés par `Selection::ignored()` sont des avis (`notices`) ;
     4 ter. (amendement 2026-11-11, DSD `scripts-hote` `FR-1`) la garde de collision de `mount_mcp_roles` reçoit en `taken` les noms du registre `Capabilities` déjà rempli (modules des features compilées, `resources`, modules d'hôte enregistrés)
       (ceux que l'étape 5 enregistre) : un rôle MCP du nom d'un tel module est refusé comme un rôle du nom d'un module de base — même garde que ../script_runner.sdd ;
     5. capacités (amendement 2026-11-22) : `Capabilities::compiled()`, plus `resources` (`with_module`), **tous** les modules d'hôte enregistrés (`mount_host_modules(…, All)`) et les modules des rôles MCP (`mount_role`) ; aucune n'est présentée au LLM : seul `assemble(toolsets actifs, &capabilities, &contexte résolu, &limites)` produit la `Presentation` (`Assembled::into_presentation`, `failures()` en avis), donnée à `ScratchpadEngine::builder(limites, presentation)` ; un toolset en échec d'assemblage est omis et signalé, jamais fatal ; si `kind = Config` : `config_registration(...)` (stores = nos `Sea*`, index = `SeaSessionIndex`, slot
@@ -209,9 +209,21 @@ Tasks:
     Validé 2026-12-10 (run W2, relu et rejoué par le primary : fmt ; tests `complet` et `defaut`, 3116 au total, 0 échec ; clippy `-D warnings` rc 0 sur `complet`, `defaut`, `lymaille`, `workflow,lymaille` ; `specdd lint` 0/0). Corrigé à la relecture : le nom `watch` restait libre pour un rôle MCP quand l'état refusé ne le montait pas ; il reste pris dès qu'un pilote existe (test dédié).
   [x] Source workspace (lot 9, run W3, 2026-12-09) : `Must` (c2) (iii) ; `DelegationDriver::hub()` redevient de production ; tests d'abord, puis ./assemble.rs.
     Validé 2026-12-10 (run W3, relu et rejoué par le primary : fmt ; tests `complet` 2477, 0 échec ; clippy `-D warnings` rc 0 sur `complet`, `defaut`, `lymaille`, `workflow,lymaille` ; `specdd lint` 0/0). `Exposes` de ../driver/delegation.sdd aligné (`hub()` de production).
+  [x] #118 (2026-12-12) : liste réservée selon le propriétaire du toolset (`classify`) dans `gather_capabilities` ; les deux `Scenario` de la montée des droits, tests d'abord. Dépend de ../identity.sdd.
+    Validé 2026-12-12 (synthèse validator PASS après un FAIL corrigé — forme tableau d'un toolset non contrôlée à la sauvegarde — : mutations discriminantes, `cargo test` sur les quatre profils, clippy quatre profils, `cargo hack`, `cargo tree`, `specdd lint`, banc PostgreSQL `lymaille::` et `workflow::`).
 
 Done when:
   Les `Scenario` sont verts sous `lymaille` ; la spec est relue et approuvée avant ./assemble.rs.
+
+Scenario: un non-admin n'atteint pas l'environnement du processus par un toolset privé
+  Given un non-admin, son toolset privé actif qui dépend de `host` et appelle `host::get_env`, et son contexte privé qui le nomme
+  When la session est assemblée
+  Then le résultat est `Forbidden` nommant `host`, jamais la source ; un administrateur dans la même situation est assemblé
+
+Scenario: un toolset du catalogue garde ses dépendances brutes pour tous
+  Given un toolset `G_…` actif, écrit par un administrateur, qui dépend de `host`, et un non-admin
+  When la session d'un contexte qui le nomme est assemblée
+  Then l'assemblage réussit et le toolset est présenté
 
 Scenario: un module réservé à l'admin est refusé à l'assemblage
   Given un agent d'un non-admin qui accorde un module `admin_only`

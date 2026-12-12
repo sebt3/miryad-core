@@ -24,7 +24,9 @@
 //! modules amont `prometheus`, `loki` et `feeds` de `vynil-core` (`upstream`, `Default` sans
 //! client) ; le registre du step devient `Capabilities::compiled()` + `upstream.apply(…)` +
 //! `resources` + rôles MCP (même ordre que `../lymaille/interactive/assemble.rs`), et la liste
-//! réservée lue par `check_grants` vaut `ADMIN_ONLY_MODULES` ∪ `upstream.reserved_names()`.
+//! réservée lue par `check_grants` vaut `upstream.reserved_names()`, augmentée par toolset de la
+//! liste brute `raw_admin_only_modules()` pour un toolset privé ou de nom refusé par `classify`
+//! (amendement du 2026-12-12, issue #118).
 //! Aucune erreur, aucune trace ne contient un prompt, un secret, un contenu de session ou de
 //! ressource.
 
@@ -106,7 +108,9 @@ use sea_orm::DatabaseConnection;
 
 use crate::lymaille::error::LymailleError;
 use crate::lymaille::host::SharedHost;
-use crate::lymaille::identity::{ADMIN_ONLY_MODULES, CallerPrincipal, Identity, check_grants};
+use crate::lymaille::identity::{
+    CallerPrincipal, IdKind, Identity, check_grants, classify, raw_admin_only_modules,
+};
 use crate::lymaille::install_crypto_provider;
 use crate::lymaille::mcp_mount::{McpConnectorFactory, MountDeps, RmcpConnectorFactory, mount_role};
 use crate::lymaille::natives::{
@@ -254,24 +258,27 @@ pub struct SubagentStep {
     /// principal) : `SubagentDeps` garde sa forme de littéral publique.
     mcp: Arc<dyn McpConnectorFactory>,
     /// Liste des modules réservés à l'admin lue par `check_grants` sur les **dépendances** des
-    /// toolsets à l'étape 7 (amendement DEC-32) : [`ADMIN_ONLY_MODULES`] augmentée des noms
-    /// `AdminOnly` des modules amont présents (`upstream.reserved_names()`, amendement du
-    /// 2026-12-06, `../upstream.sdd`, DSD `DEC-34`) — un `Vec` (partie amont dans l'ordre
-    /// `feeds`, `loki`, `prometheus`, sans doublon). Le step ne monte pas de modules d'hôte
-    /// (`SubagentDeps` ne porte pas de `HostModules`) ; la couture `#[cfg(test)] with_admin_only`
-    /// la remplace comme `inference` et `mcp`, pour verrouiller le `Scenario` « un toolset à
-    /// dépendance réservée admin échoue sans exécution ».
+    /// toolsets à l'étape 7 (amendement DEC-32) : les noms `AdminOnly` des modules amont présents
+    /// (`upstream.reserved_names()`, amendement du 2026-12-06, `../upstream.sdd`, DSD `DEC-34`) —
+    /// un `Vec` (partie amont dans l'ordre `feeds`, `loki`, `prometheus`, sans doublon). Amendement
+    /// du 2026-12-12 (issue #118, DSD `lymaille#DEC-35`) : la liste brute
+    /// `raw_admin_only_modules()` s'ajoute par toolset dans `prepare_run`, pour un toolset privé
+    /// ou de nom refusé par `classify`, jamais pour un `G_…` ni un `H_…`. Le step ne monte pas de
+    /// modules d'hôte (`SubagentDeps` ne porte pas de `HostModules`) ; la couture
+    /// `#[cfg(test)] with_admin_only` remplace cette liste comme `inference` et `mcp`, pour
+    /// verrouiller le `Scenario` « un toolset à dépendance réservée admin échoue sans exécution ».
     admin_only: Vec<&'static str>,
 }
 
-/// La liste réservée lue par `check_grants` sur les dépendances des toolsets :
-/// [`ADMIN_ONLY_MODULES`] augmentée des noms `AdminOnly` des modules amont présents
-/// (`upstream.reserved_names()`, amendement du 2026-12-06, `../upstream.sdd`, DSD `DEC-34`) —
-/// partie amont dans l'ordre `feeds`, `loki`, `prometheus`, sans doublon.
+/// La liste réservée de base lue par `check_grants` sur les dépendances des toolsets : les noms
+/// `AdminOnly` des modules amont présents (`upstream.reserved_names()`, amendement du 2026-12-06,
+/// `../upstream.sdd`, DSD `DEC-34`) — partie amont dans l'ordre `feeds`, `loki`, `prometheus`,
+/// sans doublon. Amendement du 2026-12-12 (issue #118, DSD `lymaille#DEC-35`) : la liste brute
+/// `raw_admin_only_modules()` s'ajoute **par toolset** dans `prepare_run`, selon son propriétaire
+/// — jamais pour un `G_…` ni un `H_…` (même règle que l'étape 4 bis de
+/// `../lymaille/interactive/assemble.sdd`).
 fn admin_only_list(upstream: &UpstreamModules) -> Vec<&'static str> {
-    let mut names: Vec<&'static str> = ADMIN_ONLY_MODULES.to_vec();
-    names.extend(upstream.reserved_names());
-    names
+    upstream.reserved_names()
 }
 
 impl SubagentStep {
@@ -337,8 +344,9 @@ impl SubagentStep {
     }
 
     /// Remplace la liste des modules réservés à l'admin (couture de test seule — la production lit
-    /// [`ADMIN_ONLY_MODULES`] augmentée des noms `AdminOnly` des modules amont) : le `Scenario`
-    /// « un toolset à dépendance réservée admin échoue sans exécution » pose ainsi son `Given`.
+    /// les noms `AdminOnly` des modules amont, plus la liste brute `raw_admin_only_modules()`
+    /// selon le propriétaire du toolset) : le `Scenario` « un toolset à dépendance réservée admin
+    /// échoue sans exécution » pose ainsi son `Given`.
     // Visibilité élargie en `pub(crate)` pour les fixtures de `../lymaille/driver/launcher.sdd`.
     #[cfg(test)]
     pub(crate) fn with_admin_only(mut self, admin_only: &'static [&'static str]) -> Self {
@@ -515,8 +523,9 @@ impl SubagentStep {
             .ok_or_else(|| permanent("sub-agent has no output schema"))?;
         // Étape 5 (amendement DEC-32) : la définition d'agent ne porte plus de modules
         // (`AgentDefinition::modules` supprimé) — le droit d'accord ne se contrôle plus ici, il
-        // se lit à l'étape 7 sur les dépendances des toolsets (`check_grants`, liste réservée
-        // `ADMIN_ONLY_MODULES` ∪ noms `AdminOnly` des modules amont).
+        // se lit à l'étape 7 sur les dépendances des toolsets (`check_grants`, liste réservée :
+        // noms `AdminOnly` des modules amont, plus la liste brute `raw_admin_only_modules()` selon
+        // le propriétaire du toolset — amendement du 2026-12-12, issue #118).
         // Issue #75 (./subagent_step.sdd point 6, amendement du 2026-11-13, même règle que
         // `../lymaille/interactive/assemble.rs`) : une définition sans profil explicite suit le
         // profil par défaut de l'hôte (`LymailleHost::default_profile()`, relu à chaque
@@ -1247,8 +1256,9 @@ struct PreparedRun {
 /// Étape 7 complète (amendement DEC-32) : contexte lié `SUBAGENT_CONTEXT_TYPE` relu sous le sujet
 /// du déclencheur, toolsets sélectionnés par `select_toolsets` et relus actifs par nom (« unknown
 /// toolset » sinon), `check_grants` sur les DÉPENDANCES de chaque toolset (droit réservé à l'admin
-/// refusé avant tout tour, nommant le module — la liste réservée vaut [`ADMIN_ONLY_MODULES`] ∪
-/// `upstream.reserved_names()`, amendement du 2026-12-06), registre `Capabilities` (capacités
+/// refusé avant tout tour, nommant le module — la liste réservée vaut `upstream.reserved_names()`,
+/// amendement du 2026-12-06, plus la liste brute `raw_admin_only_modules()` selon le propriétaire
+/// du toolset, amendement du 2026-12-12, issue #118), registre `Capabilities` (capacités
 /// compilées de l'hôte, clients amont par `upstream.apply`, `resources` sous le `WriteScope` du
 /// run, modules des rôles MCP montés par `mount_context_roles`), puis assemblage et moteur. Les
 /// noms hors liste de la restriction ne sont qu'un avis, jamais un ajout ni un échec
@@ -1293,14 +1303,22 @@ async fn prepare_run(
         .iter()
         .map(|name| format!("restricted toolset not listed by the context: {name}"))
         .collect();
-    // Défense en profondeur (amendement DEC-32) : le droit d'accord se lit sur les
-    // DÉPENDANCES des toolsets — un réservé à l'admin refusé à un non-admin échoue le step
-    // avant tout tour, nommant le module (`check_grants`, liste réservée `ADMIN_ONLY_MODULES` ∪
-    // `upstream.reserved_names()`, amendement du 2026-12-06).
+    // Défense en profondeur (amendement DEC-32) : le droit d'accord se lit sur les DÉPENDANCES
+    // des toolsets — un réservé à l'admin refusé à un non-admin échoue le step avant tout tour,
+    // nommant le module. Amendement du 2026-12-12 (issue #118, DSD `lymaille#DEC-35`) : la liste
+    // brute `raw_admin_only_modules()` s'ajoute selon le propriétaire du toolset, lu par
+    // `classify(nom)` — pour un toolset `Private` ou de nom refusé, jamais pour un `G_…` ni un
+    // `H_…` (même règle que l'étape 4 bis de `../lymaille/interactive/assemble.sdd`).
     for toolset in &toolsets {
         let dependencies: Vec<String> = toolset.dependencies().iter().cloned().collect();
-        check_grants(&resolved.caller, &dependencies, &step.admin_only)
-            .map_err(|error| from_lymaille(&error))?;
+        let brut = if matches!(classify(toolset.name()), Ok(IdKind::Catalog | IdKind::Host)) {
+            Vec::new()
+        } else {
+            raw_admin_only_modules()
+        };
+        let mut reserved: Vec<&str> = step.admin_only.clone();
+        reserved.extend(brut.iter().map(String::as_str));
+        check_grants(&resolved.caller, &dependencies, &reserved).map_err(|error| from_lymaille(&error))?;
     }
     let mut capabilities = base_capabilities(host)?;
     // Noms réservés à la garde de collision (`./mcp_mount.sdd`, étape 0) : ceux du registre
@@ -1488,6 +1506,5 @@ impl MiryadWorkflowStep for SubagentStep {
         outcome_to_result(&outcome)
     }
 }
-
 #[cfg(test)]
 mod tests;

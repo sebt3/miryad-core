@@ -208,6 +208,14 @@ impl ScriptRunner {
         .await?;
         // Étape 3 : les modules montés, et seulement ceux-là.
         let mut engine = Engine::new();
+        // Amendement du 2026-12-12 (issue #120, ./script_runner.sdd `Must` étape 3 bis) : le
+        // moteur n'accède ni au système de fichiers ni aux sorties du processus — le résolveur
+        // par défaut de Rhai lit des fichiers `.rhai` et `print`/`debug` écrivent sur stdout ;
+        // le résolveur factice refuse tout `import` et les deux gestionnaires jettent le texte.
+        // Les modules montés restent joignables par leur nom qualifié, sans `import`.
+        engine.set_module_resolver(rhai::module_resolvers::DummyModuleResolver::new());
+        engine.on_print(|_texte: &str| {});
+        engine.on_debug(|_texte: &str, _source: Option<&str>, _pos: rhai::Position| {});
         // Script : écritures ouvertes (`DEC-3` révisé), `scope = None` — aucun journal (`./resource_module.sdd`).
         let resources = resources_module(
             Arc::clone(&self.deps.readers),
@@ -585,6 +593,5 @@ fn leaf_message(error: &EvalAltResult) -> String {
         }
     }
 }
-
 #[cfg(test)]
 mod tests;

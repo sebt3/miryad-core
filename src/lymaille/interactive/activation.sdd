@@ -20,7 +20,7 @@ Must:
     1. `classify(name)` = `Private` (le catalogue n'est pas activable ici : `Forbidden("catalog publication requires admin")` pour un non-admin ; pour un
       admin, l'activation d'un `G_…` est permise par cette fonction comme équivalent de l'écriture de `active` par l'entité) ;
     2. lit la ligne du propriétaire (`owner_id = caller.user_id`) ; pas de brouillon → `NotFound("no draft to activate")` ;
-    3. `check_toolset` (mêmes contrôles que `put_draft`) puis `check_grants(caller, dépendances du toolset, ADMIN_ONLY_MODULES)` (constante de ../identity.sdd ; les dépendances sont celles que déclare le toolset, clé JSON `dependencies`, amendement du 2026-11-22, DEC-32) ; refus → `Forbidden` nommant le
+    3. `check_toolset` (mêmes contrôles que `put_draft`) puis `check_grants(caller, dépendances du toolset, raw_admin_only_modules())` (amendement 2026-12-12, issue #118 : l'activation ne porte que sur des toolsets privés) (constante de ../identity.sdd ; les dépendances sont celles que déclare le toolset, champ `dependencies`, amendement du 2026-11-22, DEC-32 ; lues sur le `Toolset` désérialisé, forme objet ou tableau positionnel, comme la version — amendement du 2026-12-12 ; forme illisible → refus, jamais une liste vide) ; refus → `Forbidden` nommant le
       module réservé, jamais le source ;
     4. dans **une transaction** : `active ← draft`, `draft ← NULL`, `version` dérivée ; rend `ActivationReport { name, version, previous_version }`.
   `pub async fn activate_agent(...)` n'existe pas : un agent privé est actif dès son écriture (pas de brouillon, `DEC-8`) ; cette spec ne couvre que
@@ -46,9 +46,21 @@ Tasks:
     Validé 2026-11-11 (batterie ciblée `lymaille` et `workflow,lymaille` verte).
   [x] Migration `lymaille` 0.4.0 (2026-11-22, DSD `miryad-core/lymaille#DEC-32`, arbitrages `OI-14`) : renommer la fonction partagée `toolset_json_modules` en `toolset_json_dependencies` et lire la clé `dependencies` (au lieu de `modules`, qui n'existe pas dans la forme JSON de `lymaille::Toolset`) ; tests d'abord (un toolset sérialisé par la crate avec `with_dependency("secrets")` est refusé à l'activation pour un non-admin, rouge avant), puis ./activation.rs. Dépend de ../definitions/private_toolset.sdd (même fonction).
     Validé 2026-11-23 (validator PASS, cycle commun avec ../definitions/private_toolset.sdd : @toolset_json_dependencies définie ici (activation.rs:85), 4 références à jour, plus aucune lecture de `modules` sur un JSON de `Toolset` dans `src/` ; le test `une_dependance_reservee_bloque_lactivation_d_un_non_admin` (toolset sérialisé par la crate) rend `Forbidden` nommant `secrets`, ligne inchangée ; rouge d'abord démontré ; batterie complète 17+17 + fmt + `cargo tree` verts).
+  [x] #118 (2026-12-12) : `activate` lit `raw_admin_only_modules()` ; `Scenario` « un non-admin n'active pas … », test d'abord. Dépend de ../identity.sdd.
+    Validé 2026-12-12 (synthèse validator PASS après un FAIL corrigé — forme tableau d'un toolset non contrôlée à la sauvegarde — : mutations discriminantes, `cargo test` sur les quatre profils, clippy quatre profils, `cargo hack`, `cargo tree`, `specdd lint`, banc PostgreSQL `lymaille::` et `workflow::`).
 
 Done when:
   Les `Scenario` sont verts sous `lymaille` ; la spec est relue et approuvée avant ./activation.rs.
+
+Scenario: un brouillon en forme tableau est contrôlé comme la forme objet
+  Given un non-admin et son brouillon écrit en tableau JSON positionnel qui déclare `host` en dépendance
+  When il l'active
+  Then le résultat est `Forbidden` nommant `host` et la ligne est inchangée ; un administrateur active, avec la version lue sur le `Toolset` désérialisé
+
+Scenario: un non-admin n'active pas un brouillon qui dépend de host
+  Given un non-admin et son brouillon qui déclare `host` en dépendance
+  When il l'active par la fonction publique
+  Then le résultat est `Forbidden` nommant `host` et aucune ligne ne change ; un administrateur réussit
 
 Scenario: le propriétaire active son brouillon
   Given un toolset privé avec `draft` v2 et `active` v1

@@ -14,7 +14,7 @@ use ::lymaille::{DraftKind, DraftStore, Toolset};
 use crate::lymaille::definitions::toolset::check_toolset;
 use crate::lymaille::error::LymailleError;
 use crate::lymaille::identity::{
-    ADMIN_ONLY_MODULES, CallerPrincipal, IdKind, Identity, check_grants, classify,
+    CallerPrincipal, IdKind, Identity, check_grants, classify, raw_admin_only_modules,
 };
 use crate::lymaille::store::SeaDraftStore;
 use crate::lymaille::store::db_text;
@@ -52,7 +52,12 @@ pub async fn activate_toolset(
     caller: &CallerPrincipal,
     name: &str,
 ) -> Result<ActivationReport, LymailleError> {
-    activate_with(db, caller, name, ADMIN_ONLY_MODULES, false).await
+    // Amendement du 2026-12-12 (issue #118, DSD `lymaille#DEC-35`) : l'activation ne portant que
+    // sur des toolsets privés, la liste brute est lue à l'appel — la seule source de la crate
+    // (`identity::raw_admin_only_modules()`), jamais une copie.
+    let brut = raw_admin_only_modules();
+    let reserved: Vec<&str> = brut.iter().map(String::as_str).collect();
+    activate_with(db, caller, name, &reserved, false).await
 }
 
 /// Jette le brouillon `kind` nommé `name` (`Must` de la spec) : réutilise `SeaDraftStore`, même
@@ -75,29 +80,34 @@ pub async fn discard_draft(
         .map_err(from_toolsets)
 }
 
-/// Extraction des **dépendances** que déclare la forme JSON d'un toolset : la clé `dependencies`,
-/// tableau de chaînes — celle que `lymaille::Toolset` sérialise réellement (`BTreeSet<String>`),
-/// en 0.3.0 comme en 0.4.0 (`modules` n'a jamais été une clé de cette forme, défaut constaté
-/// le 2026-11-22, DEC-32) ; absent, non tableau ou entrées non chainaires, la liste est vide.
+/// Extraction des **dépendances** que déclare la forme JSON d'un toolset : la forme se
+/// désérialise en `lymaille::Toolset` — objet nommé **ou** tableau positionnel
+/// `[name, description, version, source, skills, requirements, params, roles, dependencies]`, les
+/// deux formes que `serde_json::from_value` accepte pour la derive de `Toolset` — et les
+/// dépendances se lisent sur le `Toolset` désérialisé (`dependencies()`), la même lecture qu'à
+/// l'assemblage. Défaut du 2026-12-12 (issue #118) : la lecture de la clé `dependencies` sur la
+/// forme brute rendait une liste vide pour un tableau positionnel, ouvrant la sauvegarde et
+/// l'activation d'un toolset privé dépendant d'un module brut à un non-admin.
 /// **Fonction partagée** (amendement du 2026-11-11, DSD `hooks-async` `DEC-7`) : `activate_with`
 /// et les hooks de sauvegarde de `../definitions/private_toolset.sdd` appliquent la même règle —
 /// une seule extraction des dépendances du JSON toolset dans la crate.
-pub(crate) fn toolset_json_dependencies(brute: &serde_json::Value) -> Vec<String> {
-    brute
-        .get("dependencies")
-        .and_then(serde_json::Value::as_array)
-        .map_or_else(Vec::new, |entries| {
-            entries
-                .iter()
-                .filter_map(serde_json::Value::as_str)
-                .map(str::to_owned)
-                .collect()
-        })
+///
+/// # Errors
+///
+/// [`LymailleError::InvalidDefinition`] : la forme ne se désérialise pas en `Toolset` — un refus
+/// fermé, **jamais une liste vide qui ouvre** (la cause serde est abandonnée : elle pourrait
+/// citer le source du toolset).
+pub(crate) fn toolset_json_dependencies(brute: &serde_json::Value) -> Result<Vec<String>, LymailleError> {
+    let toolset: Toolset = serde_json::from_value(brute.clone()).map_err(|_cause| {
+        // La cause serde est abandonnée : le texte d'un toolset porte son source.
+        LymailleError::InvalidDefinition("stored toolset is unreadable".to_string())
+    })?;
+    Ok(toolset.dependencies().iter().cloned().collect())
 }
 
 /// Cœur de `activate_toolset` avec la liste de modules réservés et un point de panne injectés —
 /// séparateurs des `Scenario` « module réservé » et « atomicité » ; la fonction publique passe la
-/// liste vide et `false`.
+/// liste brute `raw_admin_only_modules()` (amendement du 2026-12-12, issue #118) et `false`.
 async fn activate_with(
     db: &DatabaseConnection,
     caller: &CallerPrincipal,
@@ -132,23 +142,21 @@ async fn activate_with(
     };
 
     // Étape 3 : mêmes contrôles que `put_draft`, puis `check_grants` sur les dépendances que le
-    // brouillon déclare — refus nommant le module, jamais le source.
+    // brouillon déclare — refus nommant le module, jamais le source. Les dépendances se lisent
+    // sur le `Toolset` désérialisé (amendement du 2026-12-12, issue #118) : la forme tableau
+    // positionnelle les porte comme la forme objet.
     let toolset: Toolset = serde_json::from_value(draft.clone()).map_err(|_cause| {
         // La cause serde est abandonnée : le texte d'un toolset porte son source.
         LymailleError::InvalidDefinition(format!("stored toolset {name} is unreadable"))
     })?;
     check_toolset(&toolset).map_err(from_toolsets)?;
-    let dependencies = toolset_json_dependencies(&draft);
+    let dependencies = toolset_json_dependencies(&draft)?;
     check_grants(caller, &dependencies, reserved)?;
 
-    // Version dérivée du brouillon ; la colonne `version` rend la précédente (`DEC-17`).
-    let version_new = draft
-        .get("version")
-        .and_then(serde_json::Value::as_str)
-        .ok_or_else(|| {
-            LymailleError::InvalidDefinition(format!("draft of toolset {name} carries no version"))
-        })?
-        .to_owned();
+    // Version dérivée du brouillon désérialisé — la même lecture qu'à l'assemblage ; la colonne
+    // `version` rend la précédente (`DEC-17`). Amendement du 2026-12-12 (issue #118) : la forme
+    // tableau positionnelle ne porte pas de clé `version`, la version vient du `Toolset`.
+    let version_new = toolset.version().to_string();
     let previous_version = if version.is_empty() { None } else { Some(version) };
 
     // Étape 4 : une transaction — `active ← draft`, `version` dérivée, puis `draft ← NULL`. Une
@@ -355,6 +363,27 @@ mod tests {
         serde_json::to_value(toolset).expect("le toolset de fixture se serialise")
     }
 
+    /// Forme **tableau positionnel** d'un brouillon nommé `name` en version `version`, déclarant
+    /// la dépendance `dependance` — l'autre forme que `lymaille::Toolset` se désérialise depuis :
+    /// `[name, description, version, source, skills, requirements, params, roles, dependencies]`,
+    /// l'ordre des champs du `Record` de sa derive `Deserialize` (source lymaille 0.7.0,
+    /// `toolsets/toolset.rs`). Défaut du 2026-12-12 (issue #118) : l'extraction des dépendances
+    /// lisait la clé `dependencies` sur la forme brute — absente d'un tableau — et rendait une
+    /// liste vide.
+    fn brouillon_tableau_avec_dependance(name: &str, version: &str, dependance: &str) -> serde_json::Value {
+        json!([
+            name,
+            format!("the toolset {name}"),
+            version,
+            "fn ping() { 1 }",
+            {},
+            {},
+            {},
+            {},
+            [dependance],
+        ])
+    }
+
     /// Insertion brute d'une ligne de toolsets (la table privée n2019a pas d2019entit00e9 `SeaORM`).
     async fn inserer_ligne(
         db: &DatabaseConnection,
@@ -453,8 +482,10 @@ mod tests {
 
     /// Scenario « un module réservé à l'admin bloque l'activation d'un non-admin » : `Forbidden`
     /// nommant le module, ligne inchangée. La liste réservée est le séparateur de test — la liste
-    /// de production est vide. La clé `dependencies` est ici injectée à la main ; sa contrepartie
-    /// sérialisée par la crate est verrouillée par
+    /// de production est désormais la liste brute `raw_admin_only_modules()` (amendement du
+    /// 2026-12-12, issue #118) ; `admin_only` n'est pas un nom compilé, le séparateur reste le
+    /// seul mécanisme de ce test. La clé `dependencies` est ici injectée à la main ; sa
+    /// contrepartie sérialisée par la crate est verrouillée par
     /// `une_dependance_reservee_bloque_lactivation_d_un_non_admin`.
     #[tokio::test(flavor = "multi_thread")]
     async fn un_module_reserve_bloque_lactivation_dun_non_admin() {
@@ -540,6 +571,131 @@ mod tests {
         assert_eq!(version, "1.0.0", "la ligne est inchangee");
         assert_eq!(active.as_ref(), Some(&v1), "l'active n'a pas bouge");
         assert_eq!(draft.as_ref(), Some(&brouillon), "le brouillon est conserve");
+    }
+
+    /// Scenario « un non-admin n'active pas un brouillon qui dépend de host » (amendement du
+    /// 2026-12-12, issue #118, DSD `lymaille#DEC-35`) : par la **fonction publique**, le
+    /// brouillon qui déclare `host` en dépendance est refusé (`Forbidden` nommant `host`,
+    /// jamais le source), aucune ligne ne change ; un administrateur réussit avec le même
+    /// brouillon.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn un_non_admin_nactive_pas_un_brouillon_dependant_de_host() {
+        let db = db_test().await;
+        let alice = compte(&db, "alice").await;
+        let v1 = toolset_json("mon_toolset", "1.0.0");
+        let brouillon = toolset_json_avec_dependance("mon_toolset", "2.0.0", "host");
+        inserer_ligne(
+            &db,
+            PRIVATE_TOOLSETS_TABLE,
+            Some(alice.user_id),
+            "mon_toolset",
+            "1.0.0",
+            Some(v1.clone()),
+            Some(brouillon.clone()),
+        )
+        .await;
+
+        let refus = activate_toolset(&db, &alice, "mon_toolset")
+            .await
+            .expect_err("un non-admin n'active pas une dependance brute reservee");
+        match &refus {
+            LymailleError::Forbidden(message) => {
+                assert!(
+                    message.contains("host"),
+                    "le module reserve est nomme : {message}"
+                );
+                assert!(
+                    !message.contains("fn ping"),
+                    "le source du toolset n'est jamais cite : {message}"
+                );
+            }
+            autre => panic!("`Forbidden` attendue, obtenu : {autre:?}"),
+        }
+        let (version, active, draft) =
+            ligne(&db, PRIVATE_TOOLSETS_TABLE, Some(alice.user_id), "mon_toolset").await;
+        assert_eq!(version, "1.0.0", "la ligne est inchangee");
+        assert_eq!(active.as_ref(), Some(&v1), "l'active n'a pas bouge");
+        assert_eq!(draft.as_ref(), Some(&brouillon), "le brouillon est conserve");
+
+        // Un administrateur réussit avec le même brouillon.
+        let root = compte_admin(&db, "root").await;
+        inserer_ligne(
+            &db,
+            PRIVATE_TOOLSETS_TABLE,
+            Some(root.user_id),
+            "mon_toolset",
+            "1.0.0",
+            Some(v1),
+            Some(brouillon),
+        )
+        .await;
+        let rapport = activate_toolset(&db, &root, "mon_toolset")
+            .await
+            .expect("un administrateur active un brouillon dependant de `host`");
+        assert_eq!(rapport.version, "2.0.0");
+    }
+
+    /// Scenario « un non-admin n'active pas un brouillon en forme tableau qui dépend de host »
+    /// (amendement du 2026-12-12, issue #118, défaut de lecture des dépendances) : la forme
+    /// tableau positionnelle d'un `Toolset` doit être lue sur le `Toolset` désérialisé. Par la
+    /// **fonction publique**, le brouillon en forme tableau qui déclare `host` en dépendance est
+    /// refusé à un non-admin (`Forbidden` nommant `host`, jamais le source), aucune ligne ne
+    /// change ; un administrateur réussit avec le même brouillon.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn un_non_admin_nactive_pas_un_brouillon_en_forme_tableau_dependant_de_host() {
+        let db = db_test().await;
+        let alice = compte(&db, "alice").await;
+        let v1 = toolset_json("mon_toolset", "1.0.0");
+        let brouillon = brouillon_tableau_avec_dependance("mon_toolset", "2.0.0", "host");
+        inserer_ligne(
+            &db,
+            PRIVATE_TOOLSETS_TABLE,
+            Some(alice.user_id),
+            "mon_toolset",
+            "1.0.0",
+            Some(v1.clone()),
+            Some(brouillon.clone()),
+        )
+        .await;
+
+        let refus = activate_toolset(&db, &alice, "mon_toolset")
+            .await
+            .expect_err("un non-admin n'active pas un brouillon en forme tableau dependant de host");
+        match &refus {
+            LymailleError::Forbidden(message) => {
+                assert!(
+                    message.contains("host"),
+                    "le module reserve est nomme : {message}"
+                );
+                assert!(
+                    !message.contains("fn ping"),
+                    "le source du toolset n'est jamais cite : {message}"
+                );
+            }
+            autre => panic!("`Forbidden` attendue, obtenu : {autre:?}"),
+        }
+        let (version, active, draft) =
+            ligne(&db, PRIVATE_TOOLSETS_TABLE, Some(alice.user_id), "mon_toolset").await;
+        assert_eq!(version, "1.0.0", "la ligne est inchangee");
+        assert_eq!(active.as_ref(), Some(&v1), "l'active n'a pas bouge");
+        assert_eq!(draft.as_ref(), Some(&brouillon), "le brouillon est conserve");
+
+        // Un administrateur réussit avec le même brouillon.
+        let root = compte_admin(&db, "root").await;
+        inserer_ligne(
+            &db,
+            PRIVATE_TOOLSETS_TABLE,
+            Some(root.user_id),
+            "mon_toolset",
+            "1.0.0",
+            Some(v1),
+            Some(brouillon),
+        )
+        .await;
+        let rapport = activate_toolset(&db, &root, "mon_toolset")
+            .await
+            .expect("un administrateur active un brouillon en forme tableau dependant de `host`");
+        assert_eq!(rapport.version, "2.0.0");
     }
 
     /// Scenario « pas de brouillon » : `NotFound("no draft to activate")`.

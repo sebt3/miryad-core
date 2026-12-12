@@ -111,12 +111,12 @@ impl Entity {
     /// 2026-11-11, DSD `hooks-async` `DEC-7`) : le principal de l'appelant est reconstruit par
     /// [`identity::caller_of`] sur la **connexion du hook** — état admin relu, jamais mis en
     /// cache —, puis [`identity::check_grants`] tranche, pour **chacune des versions posées**
-    /// (`active` et `draft`), les **dépendances** extraites de la forme JSON par la fonction
+    /// (`active` et `draft`), les **dépendances** lues sur le `Toolset` désérialisé par la fonction
     /// partagée avec l'activation (`crate::lymaille::interactive::activation::toolset_json_dependencies`
-    /// — la clé `dependencies` que la crate sérialise réellement, amendement du 2026-11-22,
-    /// DEC-32), contre
-    /// la liste `reserved` injectée (la fonction publique passe `identity::ADMIN_ONLY_MODULES`, le
-    /// test une liste non vide — précédent `activate_with`). Un module réservé refusé rend un
+    /// — amendement du 2026-12-12, issue #118 : la forme tableau positionnelle se lit comme la
+    /// forme objet), contre
+    /// la liste `reserved` injectée (le hook passe `identity::raw_admin_only_modules()`, le test
+    /// une liste non vide — précédent `activate_with`). Un module réservé refusé rend un
     /// `HookError` sans code nommant le module, jamais le source ; une panne de lecture ou un
     /// `subject` inconnu rendent le texte fixe `Self::PANNE_AUTORISATION` (échec fermé).
     async fn sauvegarde_avec<C: sea_orm::ConnectionTrait>(
@@ -137,7 +137,8 @@ impl Entity {
         .into_iter()
         .flatten()
         {
-            let dependances = crate::lymaille::interactive::activation::toolset_json_dependencies(brute);
+            let dependances = crate::lymaille::interactive::activation::toolset_json_dependencies(brute)
+                .map_err(|_cause| HookError::new(Self::PANNE_AUTORISATION))?;
             identity::check_grants(&caller, &dependances, reserved).map_err(|cause| match cause {
                 // Le message interne de `Forbidden` nomme le module ; son affichage porterait un
                 // code `MRD-*` (`Must not`), seule la charge utile traverse.
@@ -244,35 +245,39 @@ impl MiryadResource for Entity {
 
     /// Valide les versions, contrôle les dépendances réservées déclarées et dérive `toolset_id` et
     /// `version` — voir `Entity::sauvegarde_avec`.
-    fn before_create<C>(
+    async fn before_create<C>(
         db: &C,
         active: Self::ActiveModel,
         principal: &AuthPrincipal,
-    ) -> impl std::future::Future<Output = Result<Self::ActiveModel, HookError>> + Send
+    ) -> Result<Self::ActiveModel, HookError>
     where
         C: sea_orm::ConnectionTrait,
     {
-        Entity::sauvegarde_avec(db, active, None, principal, identity::ADMIN_ONLY_MODULES)
+        // Amendement du 2026-12-12 (issue #118, DSD `lymaille#DEC-35`) : la liste brute est
+        // lue à la sauvegarde — `identity::raw_admin_only_modules()`, seule source de la
+        // crate, jamais une copie.
+        let brut = identity::raw_admin_only_modules();
+        let reserved: Vec<&str> = brut.iter().map(String::as_str).collect();
+        Entity::sauvegarde_avec(db, active, None, principal, &reserved).await
     }
 
     /// Mêmes étapes que [`Self::before_create`], plus l'identité : un `toolset_id` qui change est
     /// refusé.
-    fn before_update<C>(
+    async fn before_update<C>(
         db: &C,
         active: Self::ActiveModel,
         existing: &Self::Model,
         principal: &AuthPrincipal,
-    ) -> impl std::future::Future<Output = Result<Self::ActiveModel, HookError>> + Send
+    ) -> Result<Self::ActiveModel, HookError>
     where
         C: sea_orm::ConnectionTrait,
     {
-        Entity::sauvegarde_avec(
-            db,
-            active,
-            Some(existing),
-            principal,
-            identity::ADMIN_ONLY_MODULES,
-        )
+        // Amendement du 2026-12-12 (issue #118, DSD `lymaille#DEC-35`) : la liste brute est
+        // lue à la sauvegarde — `identity::raw_admin_only_modules()`, seule source de la
+        // crate, jamais une copie.
+        let brut = identity::raw_admin_only_modules();
+        let reserved: Vec<&str> = brut.iter().map(String::as_str).collect();
+        Entity::sauvegarde_avec(db, active, Some(existing), principal, &reserved).await
     }
 
     // `before_delete` volontairement non surdéclaré : aucun contrôle d'usage, le défaut identité
@@ -413,6 +418,28 @@ mod tests {
                 .expect("la dependance de fixture se declare"),
         )
         .expect("le toolset de fixture se serialise")
+    }
+
+    /// Version **tableau positionnel** de `name` en `version` déclarant la dépendance
+    /// `dependance` — l'autre forme que `lymaille::Toolset` se désérialise depuis :
+    /// `[name, description, version, source, skills, requirements, params, roles, dependencies]`,
+    /// l'ordre des champs du `Record` de sa derive `Deserialize` (source lymaille 0.7.0,
+    /// `toolsets/toolset.rs`). Défaut du 2026-12-12 (issue #118) : l'extraction partagée des
+    /// dépendances lisait la clé `dependencies` sur la forme brute — absente d'un tableau — et
+    /// rendait une liste vide, ouvrant la sauvegarde d'un toolset privé dépendant d'un module
+    /// brut à un non-admin.
+    fn version_tableau_avec_dependance(name: &str, version: &str, dependance: &str) -> serde_json::Value {
+        serde_json::json!([
+            name,
+            "toolset de test",
+            version,
+            SOURCE_VALIDE,
+            {},
+            {},
+            {},
+            {},
+            [dependance],
+        ])
     }
 
     /// Verrou d'un refus de module réservé : `HookError` sans code, nommant le module, ne citant
@@ -830,6 +857,145 @@ mod tests {
         )
         .await
         .expect("un toolset sans dependance reservee passe pour un non-admin");
+    }
+
+    /// Scenario « un non-admin ne sauvegarde pas un toolset privé qui dépend de host »
+    /// (amendement du 2026-12-12, issue #118, DSD `lymaille#DEC-35`) : par la **fonction
+    /// publique** du hook, une création puis une mise à jour dont une version déclare `host` en
+    /// dépendance refusent un non-admin (`HookError` sans code nommant `host`, jamais la
+    /// source), et rien n'est écrit ; un administrateur réussit avec la même définition.
+    #[tokio::test]
+    async fn sauvegarde_refuse_a_un_non_admin_un_toolset_prive_dependant_de_host() {
+        let db = db_avec_compte("alice").await;
+        let principal = principal_sujet("alice");
+        let dependant = toolset_avec_dependance("git", "2.0.0", "host");
+        let refus_creation =
+            Entity::before_create(&db, active_avec(Some(dependant.clone()), None), &principal).await;
+        match refus_creation {
+            Err(erreur) => {
+                assert!(erreur.code.is_none(), "aucun code `MRD-*` : {erreur:?}");
+                assert!(
+                    erreur.message.contains("host"),
+                    "le refus nomme le module brut : {erreur:?}"
+                );
+                assert!(
+                    !erreur.message.contains("fn ping"),
+                    "le source des modules ne traverse jamais : {erreur:?}"
+                );
+            }
+            Ok(_) => panic!(
+                "un non-admin ne sauvegarde pas un toolset privé dépendant de `host` : la \
+                 liste brute est fermée aux toolsets privés d'un non-admin (DEC-35)"
+            ),
+        }
+        let refus_mise_a_jour = Entity::before_update(
+            &db,
+            active_avec(Some(dependant.clone()), None),
+            &modele(1, "git"),
+            &principal,
+        )
+        .await;
+        match refus_mise_a_jour {
+            Err(erreur) => {
+                assert!(erreur.code.is_none(), "aucun code `MRD-*` : {erreur:?}");
+                assert!(
+                    erreur.message.contains("host"),
+                    "le refus nomme le module brut : {erreur:?}"
+                );
+            }
+            Ok(_) => panic!("la mise à jour par un non-admin est refusée comme la création"),
+        }
+        let lignes = Entity::find()
+            .all(&db)
+            .await
+            .expect("relecture de la table privée");
+        assert!(
+            lignes.is_empty(),
+            "le hook refuse avant toute écriture, rien n'est écrit : {lignes:?}"
+        );
+        // Un administrateur réussit avec la même définition.
+        let db_admin = db_migree_sans_compte().await;
+        let root = resolve_user(&db_admin, "root", None)
+            .await
+            .expect("compte local de root");
+        crate::users::membership::sync_group_memberships(&db_admin, root.id, &["admin".to_string()])
+            .await
+            .expect("root membre du groupe admin");
+        Entity::before_create(
+            &db_admin,
+            active_avec(Some(dependant), None),
+            &principal_sujet("root"),
+        )
+        .await
+        .expect("un administrateur sauvegarde un toolset dépendant de `host`");
+    }
+
+    /// Scenario « un non-admin ne sauvegarde pas un toolset privé en forme tableau qui dépend de
+    /// host » (amendement du 2026-12-12, issue #118, défaut de lecture des dépendances) :
+    /// `lymaille::Toolset` se désérialise aussi depuis un tableau positionnel ; les dépendances
+    /// doivent se lire sur le `Toolset` désérialisé, pas sur la clé `dependencies` de la forme
+    /// brute. Par le **hook public**, la forme tableau d'un toolset dépendant de `host` est
+    /// refusée à un non-admin — en `draft` comme en `active` (`HookError` sans code nommant
+    /// `host`, jamais la source), et rien n'est écrit ; un administrateur réussit avec la même
+    /// définition.
+    #[tokio::test]
+    async fn sauvegarde_refuse_a_un_non_admin_un_toolset_prive_en_forme_tableau_dependant_de_host() {
+        let db = db_avec_compte("alice").await;
+        let principal = principal_sujet("alice");
+        for colonne in ["draft", "active"] {
+            let dependant = version_tableau_avec_dependance("git", "2.0.0", "host");
+            let (active, draft) = if colonne == "active" {
+                (Some(dependant.clone()), None)
+            } else {
+                (None, Some(dependant.clone()))
+            };
+            let refus_creation =
+                Entity::before_create(&db, active_avec(active.clone(), draft.clone()), &principal).await;
+            match refus_creation {
+                Err(erreur) => {
+                    assert!(erreur.code.is_none(), "aucun code `MRD-*` : {erreur:?}");
+                    assert!(
+                        erreur.message.contains("host"),
+                        "le refus nomme le module brut : {erreur:?}"
+                    );
+                    assert!(
+                        !erreur.message.contains("fn ping"),
+                        "le source des modules ne traverse jamais : {erreur:?}"
+                    );
+                }
+                Ok(_) => panic!(
+                    "un non-admin ne sauvegarde pas un toolset privé en forme tableau dépendant \
+                     de `host` (colonne {colonne}) : la dépendance se lit sur le Toolset \
+                     désérialisé (issue #118)"
+                ),
+            }
+        }
+        let lignes = Entity::find()
+            .all(&db)
+            .await
+            .expect("relecture de la table privée");
+        assert!(
+            lignes.is_empty(),
+            "le hook refuse avant toute écriture, rien n'est écrit : {lignes:?}"
+        );
+        // Un administrateur réussit avec la même définition.
+        let db_admin = db_migree_sans_compte().await;
+        let root = resolve_user(&db_admin, "root", None)
+            .await
+            .expect("compte local de root");
+        crate::users::membership::sync_group_memberships(&db_admin, root.id, &["admin".to_string()])
+            .await
+            .expect("root membre du groupe admin");
+        Entity::before_create(
+            &db_admin,
+            active_avec(
+                Some(version_tableau_avec_dependance("git", "2.0.0", "host")),
+                None,
+            ),
+            &principal_sujet("root"),
+        )
+        .await
+        .expect("un administrateur sauvegarde un toolset en forme tableau dépendant de `host`");
     }
 
     /// Scenario « une panne de lecture est un refus fermé sans détail » (amendement du

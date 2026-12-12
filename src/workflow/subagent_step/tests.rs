@@ -300,6 +300,38 @@ async fn put_active_toolset(db: &DatabaseConnection, toolset: &Toolset) {
         .expect("ligne active de toolset insérée");
 }
 
+/// Écrit la version active d'un toolset **privé** à la table privée
+/// (`miryad_lymaille_toolsets`, amendement du 2026-12-12, issue #118) : la fixture du
+/// `Scenario` « un step subagent refuse à un non-admin un toolset privé qui dépend d'un
+/// module brut » — la sauvegarde refuse désormais cette dépendance par le hook de
+/// `../lymaille/definitions/private_toolset.sdd`, le step la refuse en défense en profondeur.
+async fn put_active_toolset_prive(db: &DatabaseConnection, owner_id: i32, toolset: &Toolset) {
+    let active = serde_json::to_value(toolset).expect("l'actif se sérialise");
+    let mut insert = sea_orm::sea_query::Query::insert();
+    insert
+        .into_table(sea_orm::sea_query::Alias::new("miryad_lymaille_toolsets"))
+        .columns([
+            sea_orm::sea_query::Alias::new("owner_id"),
+            sea_orm::sea_query::Alias::new("toolset_id"),
+            sea_orm::sea_query::Alias::new("version"),
+            sea_orm::sea_query::Alias::new("active"),
+            sea_orm::sea_query::Alias::new("draft"),
+            sea_orm::sea_query::Alias::new("created_at"),
+        ])
+        .values(vec![
+            sea_orm::sea_query::Expr::val(owner_id),
+            sea_orm::sea_query::Expr::val(toolset.name()),
+            sea_orm::sea_query::Expr::val(toolset.version().to_string()),
+            sea_orm::sea_query::Expr::val(active),
+            sea_orm::sea_query::Expr::val(serde_json::Value::Null),
+            sea_orm::sea_query::Expr::val(chrono::Utc::now()),
+        ])
+        .expect("les colonnes et valeurs de fixture correspondent");
+    db.execute(&insert)
+        .await
+        .expect("ligne active de toolset privé insérée");
+}
+
 /// Écrit un agent au catalogue par `root`.
 async fn put_catalog_agent(db: &DatabaseConnection, definition: &AgentDefinition) {
     LymailleStores::new(db.clone(), "root")
@@ -2741,11 +2773,11 @@ async fn sans_defaut_de_profil_le_step_echoue_sans_retry() {
 
 // ── Migration `lymaille` 0.4.0 (DSD `DEC-32`) : dépendances des toolsets ──────────────────
 
-/// Modules réservés à l'admin posés par la couture de test : la constante de production
-/// `ADMIN_ONLY_MODULES` est vide au lot 1 (`../lymaille/identity.sdd`, amendement du
-/// 2026-11-11) et le `Given` du `Scenario` — un module réellement réservé — n'existe pas
-/// encore ; la couture `with_admin_only` le pose comme `inference` et `mcp`, sans changer le
-/// chemin de production.
+/// Modules réservés à l'admin posés par la couture de test : le `Given` du `Scenario` — un
+/// module réellement réservé — n'est pas un nom compilé de `lymaille` (la liste brute
+/// `raw_admin_only_modules()` de la production, amendement du 2026-12-12, issue #118, ne le
+/// porte pas) ; la couture `with_admin_only` le pose comme `inference` et `mcp`, sans changer
+/// le chemin de production.
 const ADMIN_RESERVE: &[&str] = &["admin_secrets"];
 
 /// Scenario « un toolset à dépendance réservée admin échoue sans exécution » (2026-11-22) :
@@ -2784,6 +2816,85 @@ async fn un_toolset_a_dependance_reservee_admin_echoue_sans_execution() {
              {error}"
     );
     assert!(provider.requests().is_empty(), "aucune inférence, aucun tour");
+}
+
+/// Scenario « un step subagent refuse à un non-admin un toolset privé qui dépend d'un module
+/// brut » (amendement du 2026-12-12, issue #118, DSD `lymaille#DEC-35`) : sous un
+/// déclencheur non-admin, un contexte qui nomme son toolset privé dépendant de `host` fait
+/// échouer le step avant tout tour — `StepError` non retryable nommant `host`, aucune requête
+/// au fournisseur (même règle de liste réservée que l'étape 4 bis de
+/// `../lymaille/interactive/assemble.sdd`).
+#[tokio::test(flavor = "multi_thread")]
+async fn un_step_subagent_refuse_a_un_non_admin_un_toolset_prive_dependant_dun_module_brut() {
+    let db = test_db().await;
+    let alice = resolve_user(&db, "alice", None)
+        .await
+        .expect("compte local d'alice");
+    user(&db, "root", true).await;
+    wire_catalog(&db).await;
+    put_active_toolset_prive(
+        &db,
+        alice.id,
+        &toolset_depends("mon_env", "fn ping() { 1 }", &["host"]),
+    )
+    .await;
+    put_catalog_agent(&db, &sub_agent("G_sub", "tu rends un verdict")).await;
+    lier_contexte_avec_toolsets(&db, "alice", &["mon_env"], &[]).await;
+    let provider = Arc::new(ScriptedProvider::new(vec![Ok(pad_call(SUBMIT_OK))]));
+    let step = step_with(db, Arc::new(ScriptFactory(Arc::clone(&provider))));
+
+    let error = step
+        .run(
+            &run_info("t-module-brut", "s1", Some("alice")),
+            config("G_sub", "inspecter"),
+            HashMap::new(),
+        )
+        .await
+        .expect_err("un toolset privé dépendant d'un module brut échoue sous un non-admin");
+
+    assert!(!error.retryable, "le refus est définitif : {error}");
+    assert!(
+        error.message.contains("host"),
+        "le refus nomme le module brut : {error}"
+    );
+    assert!(provider.requests().is_empty(), "aucune requête au fournisseur");
+}
+
+/// Scenario « un toolset du catalogue garde ses dépendances brutes pour un non-admin »
+/// (amendement du 2026-12-12, issue #118, DSD `lymaille#DEC-35`) : la liste brute
+/// `raw_admin_only_modules()` ne lie que les toolsets **dont le déclencheur est propriétaire**
+/// — un toolset `G_…` du catalogue (dépendances choisies par l'admin) conserve ses dépendances
+/// brutes pour tous. Sous un déclencheur non-admin, un contexte qui nomme son toolset catalogue
+/// `G_env` dépendant de `host` **passe** au step : il s'exécute, atteint le fournisseur et rend
+/// sa sortie validée — `check_grants` ne nomme pas `host` (exemption `G_…`/`H_…` de
+/// `prepare_run`, même règle que l'étape 4 bis de `../lymaille/interactive/assemble.sdd`).
+/// Verrou de non-régression : ce test échoue si l'exemption du catalogue est retirée.
+#[tokio::test(flavor = "multi_thread")]
+async fn un_toolset_du_catalogue_dependant_dun_module_brut_passe_au_step_pour_un_non_admin() {
+    let db = test_db().await;
+    user(&db, "alice", false).await;
+    user(&db, "root", true).await;
+    wire_catalog(&db).await;
+    put_active_toolset(&db, &toolset_depends("G_env", "fn ping() { 1 }", &["host"])).await;
+    put_catalog_agent(&db, &sub_agent("G_sub", "tu rends un verdict")).await;
+    lier_contexte_avec_toolsets(&db, "alice", &["G_env"], &[]).await;
+    let provider = Arc::new(ScriptedProvider::new(vec![Ok(pad_call(SUBMIT_OK))]));
+    let step = step_with(db, Arc::new(ScriptFactory(Arc::clone(&provider))));
+
+    let output = step
+        .run(
+            &run_info("t-catalogue-brut", "s1", Some("alice")),
+            config("G_sub", "inspecter"),
+            HashMap::new(),
+        )
+        .await
+        .expect("un toolset du catalogue dépendant d'un module brut passe au step pour un non-admin");
+
+    assert_eq!(output, json!({ "verdict": "ok" }), "la sortie validée est rendue");
+    assert!(
+        !provider.requests().is_empty(),
+        "le step a atteint le fournisseur, aucun refus avant tour"
+    );
 }
 
 // ── Scenario: un toolset à dépendance amont AdminOnly échoue sans exécution pour un non-admin ──
@@ -3476,9 +3587,10 @@ fn capture_traces() -> (tracing::subscriber::DefaultGuard, CapturedTraces) {
 /// `Scenario` « le principal est celui du sujet de la session, reconstruit à chaque appel »
 /// (case 3/4 (a)) : sous `run_delegated`, un toolset du contexte **donné** dont une dépendance
 /// est réservée à l'admin est refusé pour un non-admin (`check_grants` sur les dépendances,
-/// liste `ADMIN_ONLY_MODULES` ∪ `upstream.reserved_names()` posée ici par la couture), sans
-/// requête au fournisseur ; le même run, une fois le sujet promu admin, aboutit — le principal
-/// est reconstruit de la table à chaque appel, jamais mis en cache.
+/// liste posée ici par la couture `with_admin_only` ; le toolset étant du catalogue, la liste
+/// brute `raw_admin_only_modules()` ne s'y ajoute pas), sans requête au fournisseur ; le même
+/// run, une fois le sujet promu admin, aboutit — le principal est reconstruit de la table à
+/// chaque appel, jamais mis en cache.
 #[tokio::test(flavor = "multi_thread")]
 async fn un_run_delegue_refuse_un_module_reserve_admin_pour_un_non_admin() {
     let db = test_db().await;

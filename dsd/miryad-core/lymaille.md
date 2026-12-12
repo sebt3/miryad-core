@@ -588,6 +588,13 @@ et appels d'MCP externes depuis les scripts.
     - **Consequences:** une surface `UpstreamModules` (`SpecDD /src/lymaille/upstream.sdd`) construite par l'application et passée aux dépendances d'assemblage, de script et du step `subagent` ; features `lymaille-prometheus`, `lymaille-loki`, `lymaille-feeds` ; un module amont retiré à un utilisateur par retrait de groupe n'est refusé qu'à la prochaine ouverture de session (`OI-16`).
     - **Source:** user instruction, 2026-11-23 (client au montage, politique par module fournie par l'hôte) ; `AdminOnly` par défaut : proposition Claude, à approuver
 
+- **DEC-35 - Capacités brutes fermées aux toolsets d'un non-admin** (2026-12-12, amende `FR-9`, `DEC-32` ; issue #118)
+    - **Context:** depuis `DEC-32`, `Capabilities::compiled()` entre dans chaque session et contient toujours `host` (`get_env`). La liste réservée était vide : un non-admin lisait l'environnement du processus (secrets compris) par un toolset privé. Constaté dans la 0.5.0 publiée.
+    - **Decision:** (1) pour un toolset **privé**, tout nom de `Capabilities::compiled()` est réservé aux administrateurs — liste calculée, jamais écrite : un futur module est fermé d'office ; (2) `feeds`, `prometheus`, `loki` et les modules d'hôte gardent la politique choisie par l'application (`DEC-34`) ; (3) un toolset du catalogue ou d'hôte n'est **pas** soumis à (1) : `FR-9` borne les dépendances aux droits du **propriétaire**, et la règle inverse casserait les toolsets publiés par un administrateur pour ses utilisateurs.
+    - **Alternatives:** interdire le seul `host` (écarté : `http`, `oci` et tout futur module s'ouvriraient d'office) ; appliquer la liste à l'appelant pour tout toolset (écarté, voir (3)).
+    - **Consequences:** un non-admin perd aussi les `log_*` de `host` dans ses toolsets privés ; une session dont le contexte nomme un toolset privé déjà stocké avec une telle dépendance est refusée (`Forbidden`) ; correctif livré en 0.5.1.
+    - **Source:** user instruction, 2026-12-12
+
 ## Contour du lot 2
 
 Le lot 2 est **un seul lot, sans sous-découpage** (arbitré le 2026-11-03 : la spec Matrix n'a pas besoin du code REST). Il est **spécifié et réalisé**
