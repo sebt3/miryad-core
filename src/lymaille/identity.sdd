@@ -25,8 +25,11 @@ Must:
     `subject` est égal (**sans la créer**, à la différence de `resolve_user`) puis `is_admin(db, user_id)` ; aucune ligne →
     `UnknownSubject` (jamais un principal vide ni par défaut) ; `DbErr` → `Store(<texte du DbErr>)`. Un utilisateur retiré du groupe
     admin entre deux appels est non-admin au second (DSD `AC-5`).
-  `pub(crate) const ADMIN_ONLY_MODULES: &[&str] = &[];` (amendement 2026-11-11) : la **seule** liste des modules réservés à l'admin, vide au lot 1, mécanisme présent (DSD `FR-9`). Tous les contrôles
-    de droits d'accord la lisent ici (`check_grants` de l'assemblage, de l'activation, du step `subagent` et des hooks de sauvegarde) ; aucun autre fichier n'en déclare une copie.
+  `pub(crate) fn raw_admin_only_modules() -> Vec<String>` (amendement 2026-12-12, issue #118, DSD `lymaille#DEC-35` ; remplace la constante `ADMIN_ONLY_MODULES`, vide) : les capacités brutes
+    qu'un non-admin ne peut pas déclarer en dépendance d'un toolset **dont il est propriétaire**. La liste est **tous les noms** de `lymaille::Capabilities::compiled()`, lus à l'appel : aucun nom n'est
+    écrit en dur, un module ajouté par une montée de `lymaille` ou par l'unification de features est donc fermé d'office. Seule exception : `feeds` est retiré sous la feature `lymaille-feeds`, où sa
+    politique appartient à ./upstream.sdd (`AdminOnly` par défaut, appliquée à l'assemblage). `resources`, les modules d'hôte et les modules amont `prometheus`/`loki` n'y figurent jamais : les deux
+    derniers ont leur propre politique d'accès. **Seule** source de cette liste dans la crate (assemblage, activation, step `subagent`, hooks de sauvegarde) ; aucun autre fichier n'en déclare une copie.
   `pub async fn caller_of<C: ConnectionTrait>(db: &C, subject: &str) -> Result<CallerPrincipal, LymailleError>` (amendement 2026-11-11, `hooks-async#DEC-7`) : le corps de `resolve`, sur une connexion
     générique (un hook reçoit `&impl ConnectionTrait`, pas la `DatabaseConnection` d'`Identity`) ; mêmes erreurs. `Identity::resolve` y délègue.
   `pub enum IdKind { Catalog, Private, Host }` et `pub fn classify(id: &str) -> Result<IdKind, LymailleError>` (pure) :
@@ -55,7 +58,7 @@ Depends on:
   ./error.rs, ../users/user.rs, ../users/group.rs, @sea_orm
 
 Exposes:
-  `CallerPrincipal`, `Identity::{new, resolve}`, `caller_of`, `ADMIN_ONLY_MODULES`, `IdKind`, `classify`, `check_write`, `check_grants`
+  `CallerPrincipal`, `Identity::{new, resolve}`, `caller_of`, `raw_admin_only_modules`, `IdKind`, `classify`, `check_write`, `check_grants`
   **Amendement 2026-11-24 (DSD `miryad-core/triggers#DEC-3`)** : `Identity::resolve(subject)` refuse `users::user::SYSTEM_SUBJECT` par `UnknownSubject` **avant** toute requête : un run interne ne peut ni emprunter les droits d'un utilisateur ni en avoir de propres ; le kind `subagent` et les modules d'hôte, qui résolvent par `Identity`, le refusent donc sans changement de leur propre spec.
 
 Tasks:
@@ -106,6 +109,7 @@ Tasks:
     `resolve` : les hooks (`ConnectionTrait` générique) et le kind `subagent` héritent du refus sans changement de leur spec.
     Combinaison `lymaille` : tests 17 suites vertes (dont `lymaille::identity` 12/12), clippy `--all-targets -D warnings` sans warning ;
     `--all-features` 1880 tests verts, clippy `--all-features --all-targets -D warnings` sans warning, fmt propre.
+  [ ] #118 (2026-12-12) : remplacer `ADMIN_ONLY_MODULES` par `raw_admin_only_modules()` ; adapter le test de déclaration unique et ses quatre consommateurs ; `Scenario` « tout module brut de lymaille est réservé à l'admin », test d'abord.
 
 Done when:
   Les `Scenario` sont verts sous `lymaille` ; la spec est relue et approuvée avant ./identity.rs.
@@ -145,9 +149,14 @@ Scenario: caller_of rend le principal de resolve sur une connexion générique
   When `caller_of(db, "alice")` est appelé avec chacune, puis après retrait du groupe admin
   Then les deux rendent le même `CallerPrincipal` (`is_admin` vrai) que `Identity::resolve`, puis `is_admin` faux ; un `subject` sans compte rend `UnknownSubject`
 
+Scenario: tout module brut de lymaille est réservé à l'admin
+  Given la liste rendue par `raw_admin_only_modules()`
+  When on la compare aux noms de `Capabilities::compiled()`
+  Then elle contient `host` et chaque autre nom compilé, `feeds` excepté sous la feature `lymaille-feeds`, et ni `resources`, ni `prometheus`, ni `loki`
+
 Scenario: la liste des modules réservés à l'admin n'a qu'une déclaration
   Given l'arbre `src/` après consolidation
-  When une recherche du motif `const ADMIN_ONLY` est faite
+  When une recherche du motif `fn raw_admin_only_modules` est faite
   Then une seule déclaration existe, dans ./identity.rs, et ./interactive/assemble.rs, ./interactive/activation.rs, ../workflow/subagent_step.rs et le hook de sauvegarde ./definitions/private_toolset.rs l'importent
 
 Scenario: un identifiant hôte accepte le tiret
