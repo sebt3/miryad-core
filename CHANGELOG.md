@@ -3,6 +3,26 @@
 Format inspiré de [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). L'API reste
 instable avant `1.0` : un changement de version mineure peut être cassant.
 
+## [0.5.1] — 2026-12-12
+
+Correctif de sécurité. Les hôtes en 0.5.0 sont invités à monter.
+
+### Sécurité
+
+- `lymaille` : un utilisateur non administrateur pouvait lire l'environnement du processus hôte (secrets compris) au moyen d'un
+  toolset privé dépendant du module `host` (#118). Toutes les capacités brutes compilées de `lymaille` sont désormais fermées aux
+  toolsets privés d'un non-administrateur.
+- `lymaille` : un script exécuté par `ScriptRunner` (dont les widgets scriptés des tableaux de bord) pouvait importer des fichiers
+  `.rhai` du serveur (#120). Tout `import` est refusé ; `print` et `debug` n'écrivent plus rien.
+
+### Changements de comportement
+
+- Un non-administrateur ne peut plus enregistrer, activer ni utiliser un toolset privé qui dépend d'un module brut (`host`, y compris
+  ses fonctions de journal, `http`, `oci`, etc.). Une session dont le contexte nomme un tel toolset, déjà enregistré, est refusée.
+- Les toolsets du catalogue (`G_…`) et de l'hôte (`H_…`) gardent leurs dépendances ; les modules d'hôte et les modules amont gardent
+  la politique d'accès choisie par l'application.
+- Les scripts d'hôte appellent les modules montés par leur nom qualifié (`resources::…`), sans `import`.
+
 ## [0.5.0] — 2026-12-10
 
 Migration sur `lymaille` 0.7.0 et `vynil-core` 0.10.1 (DSD `miryad-core/lymaille#DEC-32`, `OI-19`), la mémoire et l'outil `skill` des
